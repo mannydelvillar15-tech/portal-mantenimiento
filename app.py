@@ -1,5 +1,9 @@
+import base64
+import html
+import json
 import re
-from datetime import datetime
+import calendar
+from datetime import datetime, date
 import pandas as pd
 import streamlit as st
 
@@ -7,42 +11,613 @@ import database as db
 import logic
 import charts
 import unicodedata
+import urllib.parse
 
 st.set_page_config(
     page_title="Dashboard de Mantenimiento",
     page_icon="🔧",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
-# Inicializar base de datos al arrancar
+st.markdown("""
+    <style>
+        .block-container {
+            padding-top: 1.2rem !important;
+            padding-bottom: 1rem !important;
+        }
+        hr {
+            margin-top: 0.4rem !important;
+            margin-bottom: 0.6rem !important;
+        }
+    </style>
+""", unsafe_allow_html=True)
+
+# Inicializar base de datos al arrancar (incluye migración automática Rev. 2.1)
 db.init_db()
 
-# Estilos CSS ligeros para tarjetas KPI y estética limpia
+# ==========================================
+# TEMA GLOBAL: CLARO INDUSTRIAL PULIDO (ENERGY & CONTROL)
+# ==========================================
 st.markdown("""
 <style>
+    /* Lienzo principal gris técnico perla y tipografía corporativa */
+    .stApp,
+    [data-testid="stAppViewContainer"] {
+        background-color: #f1f5f9 !important;
+        color: #0f172a;
+    }
+    [data-testid="stHeader"] {
+        background-color: rgba(241, 245, 249, 0.88) !important;
+        backdrop-filter: blur(6px);
+    }
+    /* Barra lateral blanca pulida */
+    section[data-testid="stSidebar"] {
+        background-color: #ffffff !important;
+        border-right: 1px solid #e2e8f0 !important;
+        box-shadow: 2px 0 12px rgba(15, 23, 42, 0.03) !important;
+    }
+    section[data-testid="stSidebar"] div.stButton > button {
+        justify-content: flex-start !important;
+        text-align: left !important;
+        padding: 0.58rem 0.9rem !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        margin-bottom: 3px !important;
+        transition: all 0.18s ease !important;
+    }
+    section[data-testid="stSidebar"] div.stButton > button p {
+        text-align: left !important;
+        width: 100%;
+    }
+    section[data-testid="stSidebar"] button[kind="secondary"],
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"] {
+        background-color: #ffffff !important;
+        border: 1px solid #e2e8f0 !important;
+        color: #334155 !important;
+    }
+    section[data-testid="stSidebar"] button[kind="secondary"]:hover,
+    section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"]:hover {
+        background-color: #f0f9ff !important;
+        border-color: #7dd3fc !important;
+        color: #0369a1 !important;
+    }
+    /* Botones primarios globales (Azul Marino / Cian Energy & Control en lugar de rojo) */
+    button[kind="primary"],
+    button[data-testid="stBaseButton-primary"] {
+        background: linear-gradient(135deg, #0f294a 0%, #0284c7 100%) !important;
+        border: none !important;
+        color: #ffffff !important;
+        border-radius: 10px !important;
+        font-weight: 700 !important;
+        box-shadow: 0 3px 10px rgba(2, 132, 199, 0.22) !important;
+        transition: all 0.18s ease !important;
+    }
+    button[kind="primary"] p,
+    button[data-testid="stBaseButton-primary"] p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+    }
+    button[kind="primary"]:hover,
+    button[data-testid="stBaseButton-primary"]:hover {
+        filter: brightness(1.07);
+        box-shadow: 0 5px 14px rgba(2, 132, 199, 0.30) !important;
+    }
+    /* Botones secundarios globales (Blancos limpios con acento azul al hover) */
+    button[kind="secondary"],
+    button[data-testid="stBaseButton-secondary"] {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        color: #1e293b !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+        transition: all 0.18s ease !important;
+    }
+    button[kind="secondary"]:hover,
+    button[data-testid="stBaseButton-secondary"]:hover {
+        background-color: #f8fafc !important;
+        border-color: #0284c7 !important;
+        color: #0369a1 !important;
+    }
+    /* Tarjetas KPI métricas uniformes en todas las pestañas */
     div[data-testid="stMetric"] {
+        background-color: #ffffff !important;
+        border: 1px solid #e2e8f0 !important;
+        border-top: 3px solid #0284c7 !important;
+        padding: 15px 18px !important;
+        border-radius: 12px !important;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
+    }
+    div[data-testid="stMetric"] label,
+    div[data-testid="stMetricLabel"] {
+        color: #475569 !important;
+        font-weight: 600 !important;
+    }
+    div[data-testid="stMetricValue"] {
+        color: #0f172a !important;
+        font-weight: 800 !important;
+    }
+    /* Contenedores con borde (Tarjetas blancas sobre fondo #f1f5f9) */
+    div[data-testid="stVerticalBlockBorderWrapper"] {
         background-color: #ffffff;
-        border: 1px solid #e2e8f0;
-        padding: 15px 20px;
-        border-radius: 12px;
-        box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+        border-color: #e2e8f0 !important;
+        border-radius: 14px !important;
+    }
+    /* Campos de entrada y selectboxes con fondo blanco limpio */
+    div[data-baseweb="select"] > div,
+    div[data-baseweb="input"] > div,
+    div[data-baseweb="textarea"] > div {
+        background-color: #ffffff !important;
+        border-color: #cbd5e1 !important;
+        border-radius: 9px !important;
+    }
+    div[data-baseweb="select"] > div:focus-within,
+    div[data-baseweb="input"] > div:focus-within {
+        border-color: #0284c7 !important;
+        box-shadow: 0 0 0 1px rgba(2, 132, 199, 0.25) !important;
     }
     .kpi-box {
-        background: #f8fafc;
-        border: 1px solid #cbd5e1;
-        border-radius: 10px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
         padding: 14px;
         margin-bottom: 10px;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+    }
+    /* Expanders con borde corporativo azul (elimina el borde rojo por defecto de Streamlit) */
+    [data-testid="stExpander"] details {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        border-radius: 12px !important;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03) !important;
+    }
+    [data-testid="stExpander"] details[open],
+    [data-testid="stExpander"] details:hover {
+        border-color: #0284c7 !important;
+    }
+    [data-testid="stExpander"] summary {
+        background-color: #f8fafc !important;
+        color: #0f294a !important;
+        font-weight: 700 !important;
+        border-radius: 11px !important;
+    }
+    [data-testid="stExpander"] summary:hover,
+    [data-testid="stExpander"] summary:hover svg {
+        color: #0284c7 !important;
+        fill: #0284c7 !important;
+    }
+    /* Tarjeta con tonalidad sutil azul-pizarra para el gráfico de Dona (Relación Mantenimiento) */
+    div[data-testid="stElementContainer"]:has(.ec-donut-marker),
+    div.element-container:has(.ec-donut-marker) {
+        height: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"] > div > div[data-testid="stMarkdown"] .ec-donut-marker),
+    div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .ec-donut-marker),
+    div[data-testid="stVerticalBlock"]:has(> div > div.stMarkdown .ec-donut-marker) {
+        background: linear-gradient(180deg, #ffffff 0%, #eef6ff 100%) !important;
+        border: 1px solid #bfdbfe !important;
+        border-top: 3px solid #0284c7 !important;
+        border-radius: 14px !important;
+        padding: 18px 20px 10px 20px !important;
+        box-shadow: 0 3px 12px rgba(15, 41, 74, 0.06) !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] > div > div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .ec-donut-marker) {
+        border: none !important;
+        padding: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    /* Tarjetas contenedoras de gráficos generales (blancas limpias sobre fondo #f1f5f9) */
+    div[data-testid="stElementContainer"]:has(.ec-card-marker),
+    div.element-container:has(.ec-card-marker) {
+        height: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"] > div > div[data-testid="stMarkdown"] .ec-card-marker),
+    div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .ec-card-marker),
+    div[data-testid="stVerticalBlock"]:has(> div > div.stMarkdown .ec-card-marker) {
+        background-color: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        border-top: 3px solid #0284c7 !important;
+        border-radius: 14px !important;
+        padding: 16px 18px 12px 18px !important;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04) !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] > div > div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .ec-card-marker) {
+        border: none !important;
+        padding: 0 !important;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+    /* Tablas Corporativas Energy & Control (Encabezado Azul Marino + Columna Áreas destacada) */
+    .ec-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        overflow-y: auto;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        margin-bottom: 8px;
+    }
+    .ec-table {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 13px;
+        color: #1e293b;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    .ec-table thead th {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        background: linear-gradient(180deg, #0f294a 0%, #163b69 100%);
+        color: #ffffff;
+        font-weight: 700;
+        font-size: 12px;
+        letter-spacing: 0.3px;
+        text-align: left;
+        padding: 11px 13px;
+        border-bottom: 2px solid #0284c7;
+        border-right: 1px solid rgba(255, 255, 255, 0.12);
+        white-space: nowrap;
+    }
+    .ec-table thead th:last-child {
+        border-right: none;
+    }
+    .ec-table tbody td {
+        padding: 9px 13px;
+        border-bottom: 1px solid #e2e8f0;
+        border-right: 1px solid #f1f5f9;
+        color: #1e293b;
+        vertical-align: middle;
+        white-space: nowrap;
+    }
+    .ec-table tbody td:last-child {
+        border-right: none;
+    }
+    .ec-table tbody tr:last-child td {
+        border-bottom: none;
+    }
+    .ec-table tbody tr:nth-child(even) td {
+        background-color: #f8fafc;
+    }
+    .ec-table tbody tr:hover td {
+        background-color: #f0f9ff;
+    }
+    /* Columna fija destacada de Áreas en la Matriz de Cumplimiento */
+    .ec-table thead th.ec-th-area {
+        position: sticky;
+        left: 0;
+        z-index: 4;
+        background: linear-gradient(180deg, #0b1f3a 0%, #0f294a 100%);
+        border-right: 2px solid #38bdf8;
+    }
+    .ec-table tbody td.ec-col-area {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background-color: #e0f2fe !important;
+        color: #0f294a !important;
+        font-weight: 800 !important;
+        border-right: 2px solid #7dd3fc !important;
+        border-bottom: 1px solid #bae6fd !important;
+    }
+    .ec-table tbody tr:hover td.ec-col-area {
+        background-color: #bae6fd !important;
+    }
+    /* Botones de acción con código de color en Plan de Mantenimiento (Verde / Amarillo / Azul / Rojo) */
+    div[class*="st-key-pm_btn_exec_"] button,
+    div[class*="st-key-pm_btn_exec_"] button[kind="secondary"],
+    div[class*="st-key-pm_btn_exec_"] button[data-testid="stBaseButton-secondary"] {
+        background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
+        border: 1px solid #15803d !important;
+        color: #ffffff !important;
+        border-radius: 8px !important;
+        padding: 0.32rem 0.5rem !important;
+        min-height: 36px !important;
+        box-shadow: 0 2px 6px rgba(22, 163, 74, 0.22) !important;
+    }
+    div[class*="st-key-pm_btn_exec_"] button p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+    }
+    div[class*="st-key-pm_btn_exec_"] button:hover {
+        filter: brightness(1.07) !important;
+        box-shadow: 0 4px 10px rgba(22, 163, 74, 0.30) !important;
+    }
+
+    div[class*="st-key-pm_btn_pend_"] button,
+    div[class*="st-key-pm_btn_pend_"] button[kind="secondary"],
+    div[class*="st-key-pm_btn_pend_"] button[data-testid="stBaseButton-secondary"] {
+        background: linear-gradient(135deg, #facc15 0%, #eab308 100%) !important;
+        border: 1px solid #ca8a04 !important;
+        color: #0f172a !important;
+        border-radius: 8px !important;
+        padding: 0.32rem 0.5rem !important;
+        min-height: 36px !important;
+        box-shadow: 0 2px 6px rgba(234, 179, 8, 0.25) !important;
+    }
+    div[class*="st-key-pm_btn_pend_"] button p {
+        color: #0f172a !important;
+        font-weight: 800 !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+    }
+    div[class*="st-key-pm_btn_pend_"] button:hover {
+        filter: brightness(1.05) !important;
+        box-shadow: 0 4px 10px rgba(234, 179, 8, 0.35) !important;
+    }
+
+    div[class*="st-key-pm_btn_reprog_"] button,
+    div[class*="st-key-pm_btn_reprog_"] button[kind="secondary"],
+    div[class*="st-key-pm_btn_reprog_"] button[data-testid="stBaseButton-secondary"] {
+        background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%) !important;
+        border: 1px solid #0369a1 !important;
+        color: #ffffff !important;
+        border-radius: 8px !important;
+        padding: 0.32rem 0.5rem !important;
+        min-height: 36px !important;
+        box-shadow: 0 2px 6px rgba(2, 132, 199, 0.22) !important;
+    }
+    div[class*="st-key-pm_btn_reprog_"] button p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+    }
+    div[class*="st-key-pm_btn_reprog_"] button:hover {
+        filter: brightness(1.07) !important;
+        box-shadow: 0 4px 10px rgba(2, 132, 199, 0.32) !important;
+    }
+
+    div[class*="st-key-pm_btn_del_"] button,
+    div[class*="st-key-pm_btn_del_"] button[kind="secondary"],
+    div[class*="st-key-pm_btn_del_"] button[data-testid="stBaseButton-secondary"] {
+        background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%) !important;
+        border: 1px solid #b91c1c !important;
+        color: #ffffff !important;
+        border-radius: 8px !important;
+        padding: 0.32rem 0.5rem !important;
+        min-height: 36px !important;
+        box-shadow: 0 2px 6px rgba(220, 38, 38, 0.22) !important;
+    }
+    div[class*="st-key-pm_btn_del_"] button p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+    }
+    div[class*="st-key-pm_btn_del_"] button:hover {
+        filter: brightness(1.07) !important;
+        box-shadow: 0 4px 10px rgba(220, 38, 38, 0.32) !important;
+    }
+    div[class*="st-key-pm_btn_fecha_"] button,
+    div[class*="st-key-pm_btn_fecha_"] button[kind="secondary"],
+    div[class*="st-key-pm_btn_fecha_"] button[data-testid="stBaseButton-secondary"] {
+        background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%) !important;
+        border: 1px solid #4338ca !important;
+        color: #ffffff !important;
+        border-radius: 8px !important;
+        padding: 0.32rem 0.5rem !important;
+        min-height: 36px !important;
+        box-shadow: 0 2px 6px rgba(79, 70, 229, 0.22) !important;
+    }
+    div[class*="st-key-pm_btn_fecha_"] button p {
+        color: #ffffff !important;
+        font-weight: 700 !important;
+        font-size: 12px !important;
+        white-space: nowrap !important;
+    }
+    div[class*="st-key-pm_btn_fecha_"] button:hover {
+        filter: brightness(1.07) !important;
+        box-shadow: 0 4px 10px rgba(79, 70, 229, 0.32) !important;
+    }
+    /* Botón rojo de confirmación para limpieza administrativa de datos de prueba */
+    .st-key-btn_admin_limpiar_datos button:not(:disabled) {
+        background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
+        border: 1px solid #991b1b !important;
+        color: #ffffff !important;
+        border-radius: 10px !important;
+        font-weight: 800 !important;
+        box-shadow: 0 3px 10px rgba(220, 38, 38, 0.28) !important;
+    }
+    .st-key-btn_admin_limpiar_datos button:not(:disabled) p {
+        color: #ffffff !important;
+        font-weight: 800 !important;
+    }
+    .st-key-btn_admin_limpiar_datos button:not(:disabled):hover {
+        filter: brightness(1.06) !important;
+        box-shadow: 0 5px 14px rgba(220, 38, 38, 0.36) !important;
     }
 </style>
 """, unsafe_allow_html=True)
+
+# Opciones del menú lateral (en orden descendente)
+SECCIONES_MENU = [
+    "📝 Registro de Solicitudes",
+    "📋 Visor de Solicitudes",
+    "🔍 Análisis de Fallas",
+    "🗓️ Plan de Mantenimiento",
+    "✅ Visor Cumplimiento Prev.",
+    "📊 Visor de Resultados",
+    "📡 Monitorización en Vivo",
+    "🤖 Centro de Autonomía",
+]
+
+# Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
+WIDGETS_POR_PESTANA = [
+    ("📝 Registro de Solicitudes", [
+        ("reg_cierre", "🟢 Cierre de Solicitud (Completar Ticket)"),
+        ("reg_activas", "🔵 Tabla de Solicitudes Activas (Pendientes)"),
+    ]),
+    ("📋 Visor de Solicitudes", [
+        ("vs_kpis", "📊 Tarjetas KPI (Creadas / Resueltas / Pendientes / Tasa)"),
+        ("vs_graf_mensual", "📈 Gráfica Tendencia Mensual"),
+        ("vs_graf_area", "📊 Gráfica Distribución por Áreas"),
+        ("vs_historial", "🟢 Tabla Historial de Solicitudes Resueltas"),
+    ]),
+    ("🔍 Análisis de Fallas", [
+        ("af_var_global", "🧮 Variables Operativas Globales"),
+        ("af_var_area", "🏭 Variables Operativas Específicas por Área"),
+        ("af_top_criticos", "🚨 Tarjeta Top Equipos Críticos"),
+        ("af_dist_fallas", "📊 Gráfica Distribución por Tipo de Falla"),
+        ("af_registro", "📋 Tabla Registro Detallado de Averías"),
+        ("af_malos_actores", "🕵️ Detector de Malos Actores y 5 Porqués (RCA)"),
+    ]),
+    ("🗓️ Plan de Mantenimiento", [
+        ("pm_resumen", "📊 Tarjetas KPI y Distribución de Frecuencias del Mes"),
+        ("pm_autoprogramador", "🤖 Autoprogramador con Producción y Botón Ejemplos"),
+        ("pm_agenda_visual", "📅 Agenda Fechada del Mes (Gráfica Gantt + Tabla + Reubicación)"),
+    ]),
+    ("✅ Visor Cumplimiento Prev.", [
+        ("pmp_graf_global", "📊 Gráfica Tendencia Global de Cumplimiento PMP"),
+        ("pmp_mapa_calor", "🗺️ Matriz de Cumplimiento por Área (Mapa de Calor)"),
+        ("pmp_graf_lineas", "📈 Gráfica de Líneas: Evolución por Área"),
+    ]),
+    ("📊 Visor de Resultados", [
+        ("res_kpis_conf", "⏱️ KPIs de Confiabilidad (MTTF, MTTR, MTBF)"),
+        ("res_kpis_gest", "✅ KPIs de Gestión (Disponibilidad, PMP, Backlog)"),
+        ("res_donut", "🍩 Gráfica Relación Mantenimiento (Preventivo vs Correctivo)"),
+        ("res_desempeno", "🏆 Tarjeta Evaluación de Desempeño Técnico"),
+        ("res_pdf_ejecutivo", "📄 Reporte Ejecutivo Mensual en PDF (1 Clic)"),
+    ]),
+    ("🤖 Centro de Autonomía", [
+        ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
+        ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
+        ("auto_notifs", "🔔 Despacho 48h, Escalamiento MTTR y Auto-OT IoT"),
+        ("auto_checklists_hist", "📋 Historial y Plantillas de Checklists Digitales PM"),
+    ]),
+]
+
+
+def get_user_role(user):
+    """Retorna el rol normalizado del usuario actual: 'superadmin', 'admin_interno' o 'usuario'."""
+    if not user:
+        return "usuario"
+    if (user.get("username") or "").strip().lower() == "admin":
+        return "superadmin"
+    r = (user.get("role") or "usuario").strip().lower()
+    return r if r in ("superadmin", "admin_interno", "usuario") else "usuario"
+
+
+def get_grupo_departamento(user):
+    """Clasifica al usuario en las dos condiciones de visibilidad: 'mantenimiento' o 'otros'."""
+    dept = (user.get("departamento") or "").strip().lower() if user else ""
+    return "mantenimiento" if dept == "mantenimiento" else "otros"
+
+
+def _norm_par_dept(val, default=True):
+    """Normaliza un permiso (booleano heredado o dict) a {'mantenimiento': bool, 'otros': bool}."""
+    if isinstance(val, dict):
+        return {
+            "mantenimiento": bool(val.get("mantenimiento", default)),
+            "otros": bool(val.get("otros", default)),
+        }
+    if val is None:
+        return {"mantenimiento": bool(default), "otros": bool(default)}
+    b = bool(val)
+    return {"mantenimiento": b, "otros": b}
+
+
+def get_permisos_portal(cfg=None):
+    """
+    Retorna los permisos normalizados de pestañas y widgets configurados por el Administrador Principal,
+    diferenciando las 2 condiciones de audiencia:
+      - 'mantenimiento': usuarios del departamento Mantenimiento
+      - 'otros': usuarios de los demás departamentos (Producción, Calidad, Almacén, etc.)
+    Compatible con configuraciones previas (booleano único).
+    """
+    if cfg is None:
+        cfg = db.get_config()
+    raw = cfg.get("permisos_portal") or {}
+    raw_tabs = raw.get("tabs") or {}
+    raw_widgets = raw.get("widgets") or {}
+
+    tabs = {sec: _norm_par_dept(raw_tabs.get(sec, True), True) for sec in SECCIONES_MENU}
+    for grp in ("mantenimiento", "otros"):
+        if not any(tabs[sec][grp] for sec in SECCIONES_MENU):
+            tabs[SECCIONES_MENU[0]][grp] = True
+
+    widgets = {}
+    for _, items_w in WIDGETS_POR_PESTANA:
+        for wk, _ in items_w:
+            widgets[wk] = _norm_par_dept(raw_widgets.get(wk, True), True)
+
+    modo = raw.get("modo_bloqueo", "ocultar")
+    if modo not in ("ocultar", "bloquear"):
+        modo = "ocultar"
+
+    return {
+        "modo_bloqueo": modo,
+        "ocultar_iot_en_maestros": bool(raw.get("ocultar_iot_en_maestros", True)),
+        "tabs": tabs,
+        "widgets": widgets,
+    }
+
+
+def resolver_permisos_usuario(permisos, user):
+    """Resuelve los mapas planos de pestañas y widgets aplicables al usuario actual según su departamento."""
+    grp = get_grupo_departamento(user)
+    tabs_u = {sec: bool(permisos["tabs"][sec][grp]) for sec in SECCIONES_MENU}
+    if not any(tabs_u.values()):
+        tabs_u[SECCIONES_MENU[0]] = True
+    widgets_u = {wk: bool(permisos["widgets"][wk][grp]) for wk in permisos["widgets"]}
+    return grp, tabs_u, widgets_u
+
+
+def _iot_habilitado_global(permisos):
+    """True si Monitorización en Vivo está habilitada para al menos un grupo de departamentos."""
+    mon_cfg = permisos["tabs"].get(SECCIONES_MENU[6], {"mantenimiento": True, "otros": True})
+    return bool(mon_cfg.get("mantenimiento", True) or mon_cfg.get("otros", True))
+
+
+def _iot_visible_en_portal(permisos, user=None):
+    """Indica si las funciones/etiquetas de Telemetría IoT deben mostrarse para el usuario o portal."""
+    if user is not None:
+        grp = get_grupo_departamento(user)
+        mon_user = bool(permisos["tabs"].get(SECCIONES_MENU[6], {}).get(grp, True))
+        if mon_user:
+            return True
+        return not permisos.get("ocultar_iot_en_maestros", True)
+    if _iot_habilitado_global(permisos):
+        return True
+    return not permisos.get("ocultar_iot_en_maestros", True)
 
 # Estado de sesión
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 if "current_user" not in st.session_state:
     st.session_state.current_user = None
+if "seccion_activa" not in st.session_state or st.session_state.seccion_activa not in SECCIONES_MENU:
+    st.session_state.seccion_activa = SECCIONES_MENU[0]
+
+# Capturar parámetros QR desde el celular (?qr_modo=ticket|hoja_vida&area=...&sala=...&equipo=...&codigo=...)
+try:
+    _qp = st.query_params
+    _qr_modo = str(_qp.get("qr_modo", "")).strip().lower()
+    if _qr_modo in ("ticket", "hoja_vida"):
+        st.session_state["qr_pending_action"] = {
+            "modo": _qr_modo,
+            "area": str(_qp.get("area", "")).strip(),
+            "sala": str(_qp.get("sala", "")).strip(),
+            "equipo": str(_qp.get("equipo", "")).strip(),
+            "codigo": str(_qp.get("codigo", "")).strip(),
+        }
+        st.query_params.clear()
+except Exception:
+    pass
 
 
 # ==========================================
@@ -63,12 +638,14 @@ def render_auth_screen():
                 Portal de <span style="color: #818cf8;">Mantenimiento</span>
             </h1>
             <p style="color: #cbd5e1; font-size: 1.05rem; line-height: 1.6;">
-                Gestión inteligente de activos, control de averías y planificación preventiva centralizada en una sola plataforma sincronizada.
+                Gestión inteligente de activos, control de averías, telemetría IoT Universal (Rev. 2.1) y planificación preventiva centralizada en una sola plataforma sincronizada.
             </p>
-            <hr style="border-color: #334155; margin: 28px 0;">
-            <p style="color: #94a3b8; font-size: 0.85rem;">
-                💡 Pista inicial — Usuario: <b>admin</b> | Contraseña: <b>123</b>
-            </p>
+           <div style="margin-top:28px; padding:12px 16px; background:rgba(251, 191, 36, 0.12); border:1px solid rgba(251, 191, 36, 0.4); border-radius:10px; display:flex; align-items:center; gap:10px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="#fbbf24" style="flex-shrink:0;">
+                    <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
+                </svg>
+                <span style="color:#fef3c7; font-size:0.95rem; font-weight:600;">Acceso exclusivo para personal autorizado de planta.</span>
+            </div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -117,6 +694,7 @@ def render_auth_screen():
                 st.session_state["reg_u_depto"] = ""
                 st.session_state["reg_u_user"] = ""
                 st.session_state["reg_u_pin"] = ""
+                st.session_state["reg_u_cod"] = ""
 
             if st.session_state.get("reg_user_msg"):
                 st.success(st.session_state.pop("reg_user_msg"))
@@ -150,8 +728,13 @@ def render_auth_screen():
                 key="reg_u_pin"
             )
             st.caption("• Mínimo y máximo de 4 dígitos numéricos (PIN).")
-
+            codigo_inv = st.text_input("🔑 Código de Invitación (Planta)", type="password", placeholder="Solicítalo al Administrador", key="reg_u_cod")
             if st.button("Registrar Usuario", type="primary", use_container_width=True):
+                codigo_correcto = cfg.get("codigo_invitacion", "PLANTA2026")
+
+                if codigo_inv.strip() != codigo_correcto.strip():
+                    st.error("❌ Código de invitación incorrecto. Solicítalo al Administrador.")
+                    st.stop()
                 if len(r_nombre.strip().split()) < 2 or not usuario_generado:
                     st.error("Ingresa al menos un Nombre y un Apellido (ej. Juan Pérez) para generar el usuario.")
                 elif not r_depto:
@@ -159,7 +742,7 @@ def render_auth_screen():
                 elif len(r_pin) != 4 or not r_pin.isdigit():
                     st.error("El PIN debe contener exactamente 4 dígitos numéricos.")
                 else:
-                    ok, msg = db.register_user(r_nombre.strip(), r_depto, usuario_generado, r_pin)
+                    ok, msg = db.register_user(usuario_generado, r_pin, r_nombre.strip(), r_depto)
                     if ok:
                         st.session_state["limpiar_registro_user"] = True
                         st.session_state["reg_user_msg"] = f"¡Usuario '{usuario_generado}' registrado exitosamente! Ahora puedes iniciar sesión."
@@ -167,19 +750,41 @@ def render_auth_screen():
                     else:
                         st.error(msg)
 
+
 def _cerrar_modal_activos():
     st.session_state["modal_activos_abierto"] = False
     st.session_state["confirm_delete"] = None
+    st.session_state["edit_baliza_id"] = None
+    st.session_state["edit_perfil_key"] = None
+    st.session_state["edit_master_item"] = None
+
 
 @st.dialog("➕ Gestión de Registros Maestros", width="large", on_dismiss=_cerrar_modal_activos)
 def modal_gestion_activos():
+    cur_u_act = st.session_state.get("current_user") or {}
+    es_super_act = (get_user_role(cur_u_act) == "superadmin")
     cfg = db.get_config()
+    permisos_act = get_permisos_portal(cfg)
+    # Solo el Administrador Principal puede gestionar Balizas, Perfiles IoT y Logo
+    mostrar_iot_maestros = es_super_act and _iot_visible_en_portal(permisos_act)
     base_areas = list(cfg["equiposPorArea"].keys())
+    perfiles_all = db.get_all_perfiles()
 
-    # Selector de sección persistente en session_state (no se resetea al recargar)
+    if es_super_act:
+        secciones_maestros = (
+            ["🔧 Equipo", "👷 Técnicos", "📡 Balizas", "🧩 Perfiles", "🚪 Sala", "📍 Área", "🏢 Departamento", "🖼️ Logo"]
+            if mostrar_iot_maestros else
+            ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área", "🏢 Departamento", "🖼️ Logo"]
+        )
+    else:
+        secciones_maestros = ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área", "🏢 Departamento"]
+        st.caption("👔 **Modo Administrador Interno:** puedes gestionar equipos, salas, áreas y departamentos de planta. La configuración de Balizas, Perfiles y Logo está reservada al Administrador Principal.")
+    if st.session_state.get("tab_modal_activos") not in secciones_maestros:
+        st.session_state["tab_modal_activos"] = secciones_maestros[0]
+
     seccion = st.radio(
         "Sección",
-        ["🔧 Equipo", "🚪 Sala", "📍 Área", "🏢 Departamento"],
+        secciones_maestros,
         horizontal=True,
         label_visibility="collapsed",
         key="tab_modal_activos"
@@ -198,10 +803,17 @@ def modal_gestion_activos():
                 st.session_state["confirm_delete"] = None
                 st.rerun()
 
+    if st.session_state.get("master_edit_msg"):
+        st.success(st.session_state.pop("master_edit_msg"))
+
     if seccion == "🔧 Equipo":
+        if st.session_state.get("add_eq_area") not in base_areas:
+            st.session_state.pop("add_eq_area", None)
         c_sel1, c_sel2 = st.columns(2)
         area_sel = c_sel1.selectbox("Área a la que pertenece", base_areas, key="add_eq_area")
         salas_area_sel = cfg["salasPorArea"].get(area_sel, [])
+        if st.session_state.get("add_eq_sala") not in ([""] + salas_area_sel):
+            st.session_state.pop("add_eq_sala", None)
         sala_eq_sel = c_sel2.selectbox(
             "Sala / Ubicación",
             [""] + salas_area_sel,
@@ -209,9 +821,25 @@ def modal_gestion_activos():
             key="add_eq_sala"
         )
 
-        c1, c2 = st.columns(2)
-        eq_name = c1.text_input("Nombre del Equipo / Activo", placeholder="Ej. Empacadora 3000")
-        eq_code = c2.text_input("Código del Equipo", placeholder="Ej. EMP-001 (Opcional)")
+        perfil_keys = list(perfiles_all.keys())
+        default_eq_idx = perfil_keys.index("motor") if "motor" in perfil_keys else 0
+        if mostrar_iot_maestros:
+            c1, c2, c3 = st.columns([1.4, 1, 1.3])
+            eq_name = c1.text_input("Nombre del Equipo / Activo", placeholder="Ej. Caldera Vapor 150 BHP")
+            eq_code = c2.text_input("Código del Equipo", placeholder="Ej. CAL-01 (Opcional)")
+            eq_perfil = c3.selectbox(
+                "Perfil Baliza IoT (Rev. 2.1)",
+                perfil_keys,
+                index=default_eq_idx,
+                format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
+                key="add_eq_perfil"
+            )
+        else:
+            c1, c2 = st.columns([1.5, 1.0])
+            eq_name = c1.text_input("Nombre del Equipo / Activo", placeholder="Ej. Caldera Vapor 150 BHP")
+            eq_code = c2.text_input("Código del Equipo", placeholder="Ej. CAL-01 (Opcional)")
+            eq_perfil = "motor"
+
         if st.button("Agregar Equipo", type="primary", use_container_width=True):
             if not eq_name.strip():
                 st.error("Completa el nombre del equipo.")
@@ -221,21 +849,92 @@ def modal_gestion_activos():
                 cfg["equiposPorArea"][area_sel].append({
                     "nombre": eq_name.strip(),
                     "codigo": eq_code.strip(),
-                    "sala": sala_eq_sel
+                    "sala": sala_eq_sel,
+                    "perfil": eq_perfil
                 })
                 db.save_config(cfg)
-                st.success("Equipo agregado correctamente.")
+                st.session_state["master_edit_msg"] = f"✅ Equipo '{eq_name.strip()}' agregado correctamente."
                 st.rerun()
 
         st.markdown(f"**Equipos Registrados en {area_sel}:**")
-        for eq in cfg["equiposPorArea"].get(area_sel, []):
-            del_id = f"eq_{area_sel}_{eq['nombre']}_{eq.get('sala', '')}"
-            ca, cb = st.columns([5, 1])
+        for idx_eq, eq in enumerate(cfg["equiposPorArea"].get(area_sel, [])):
+            del_id = f"eq_{idx_eq}_{area_sel}_{eq['nombre']}_{eq.get('sala', '')}"
+            edit_key = f"edit_eq_{idx_eq}_{area_sel}"
+            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
             sala_tag = f" — 📍 *{eq['sala']}*" if eq.get("sala") else ""
-            ca.write(f"• **{eq['nombre']}** `{eq.get('codigo', '')}`{sala_tag}")
-            if cb.button("🗑️", key=f"btn_{del_id}"):
-                st.session_state["confirm_delete"] = del_id
+            if mostrar_iot_maestros:
+                p_cfg = db.get_perfil_config(eq.get("perfil", "motor"))
+                ca.write(f"• {p_cfg['icono']} **{eq['nombre']}** `{eq.get('codigo', '')}`{sala_tag} · _{p_cfg['nombre']}_")
+            else:
+                ca.write(f"• 🔧 **{eq['nombre']}** `{eq.get('codigo', '')}`{sala_tag}")
+            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar '{eq['nombre']}'"):
+                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
+                st.session_state["confirm_delete"] = None
                 st.rerun()
+            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar '{eq['nombre']}'"):
+                st.session_state["confirm_delete"] = del_id
+                st.session_state["edit_master_item"] = None
+                st.rerun()
+
+            if st.session_state.get("edit_master_item") == edit_key:
+                with st.container(border=True):
+                    st.caption(f"✏️ Editando **{eq['nombre']}** — Los cambios se sincronizarán automáticamente en tickets, fallas, plan anual y balizas.")
+                    ec_a, ec_s = st.columns(2)
+                    idx_a_cur = base_areas.index(area_sel) if area_sel in base_areas else 0
+                    ed_area = ec_a.selectbox("Área", base_areas, index=idx_a_cur, key=f"inp_eq_area_{edit_key}")
+                    salas_ed_opts = list(cfg["salasPorArea"].get(ed_area, []))
+                    cur_eq_sala = (eq.get("sala") or "").strip()
+                    if cur_eq_sala and cur_eq_sala not in salas_ed_opts and ed_area == area_sel:
+                        salas_ed_opts.append(cur_eq_sala)
+                    opts_sala_full = [""] + salas_ed_opts
+                    idx_s_cur = opts_sala_full.index(cur_eq_sala) if cur_eq_sala in opts_sala_full else 0
+                    ed_sala = ec_s.selectbox(
+                        "Sala / Ubicación",
+                        opts_sala_full,
+                        index=idx_s_cur,
+                        format_func=lambda x: "Todas / Sin sala específica" if x == "" else x,
+                        key=f"inp_eq_sala_{edit_key}"
+                    )
+                    cur_p_key = eq.get("perfil", "motor")
+                    if mostrar_iot_maestros:
+                        ec1, ec2, ec3 = st.columns([1.4, 1.0, 1.3])
+                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
+                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
+                        idx_p_cur = perfil_keys.index(cur_p_key) if cur_p_key in perfil_keys else default_eq_idx
+                        ed_perf = ec3.selectbox(
+                            "Perfil Baliza IoT",
+                            perfil_keys,
+                            index=idx_p_cur,
+                            format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
+                            key=f"inp_eq_perf_{edit_key}"
+                        )
+                    else:
+                        ec1, ec2 = st.columns([1.5, 1.0])
+                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
+                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
+                        ed_perf = cur_p_key
+                    b_sv, b_cn = st.columns(2)
+                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
+                        ok_u, msg_u = db.update_equipo_maestro_cascada(
+                            old_area=area_sel,
+                            old_nombre=eq["nombre"],
+                            old_codigo=eq.get("codigo", ""),
+                            old_sala=eq.get("sala", ""),
+                            new_area=ed_area,
+                            new_nombre=ed_nom,
+                            new_codigo=ed_cod,
+                            new_sala=ed_sala,
+                            new_perfil=ed_perf,
+                        )
+                        if ok_u:
+                            st.session_state["edit_master_item"] = None
+                            st.session_state["master_edit_msg"] = f"✅ {msg_u}"
+                            st.rerun()
+                        else:
+                            st.error(msg_u)
+                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
+                        st.session_state["edit_master_item"] = None
+                        st.rerun()
 
             def _borrar_eq(a=area_sel, target=eq):
                 cfg["equiposPorArea"][a] = [e for e in cfg["equiposPorArea"][a] if e != target]
@@ -243,28 +942,653 @@ def modal_gestion_activos():
 
             render_confirmacion_borrado(del_id, f"el equipo '{eq['nombre']}'", _borrar_eq)
 
+    elif seccion == "📡 Balizas":
+        # Inicializar o cargar formulario ANTES de dibujar los widgets
+        if st.session_state.pop("blz_reset_form", False):
+            st.session_state["edit_baliza_id"] = None
+            for k_clr in ["blz_area", "blz_sala", "blz_equipo", "blz_id", "blz_cod_eq", "blz_perfil", "blz_volt", "blz_ct", "blz_pm", "blz_horo",
+                          "blz_vfd_marca", "blz_slave_id",
+                          "blz_mod_electrico", "blz_mod_analogico", "blz_mod_tanque", "blz_mod_rtd", "blz_mod_vibracion", "blz_mod_digital", "blz_mod_modbus"]:
+                st.session_state.pop(k_clr, None)
+
+        payload_edit = st.session_state.pop("blz_load_payload", None)
+        if payload_edit:
+            st.session_state["edit_baliza_id"] = payload_edit["baliza_id"]
+            st.session_state["blz_area"] = payload_edit["area"]
+            st.session_state["blz_sala"] = payload_edit.get("sala", "")
+            st.session_state["blz_equipo"] = payload_edit["equipo"]
+            st.session_state["blz_id"] = payload_edit["baliza_id"]
+            st.session_state["blz_cod_eq"] = payload_edit.get("codigo_equipo", "")
+            st.session_state["blz_perfil"] = payload_edit.get("perfil_equipo", "motor")
+            st.session_state["blz_volt"] = float(payload_edit.get("voltaje_nom", 480.0))
+            st.session_state["blz_ct"] = payload_edit.get("ct_ratio", "100A / 333mV")
+            st.session_state["blz_pm"] = float(payload_edit.get("pm_intervalo_hrs", 2000.0))
+            st.session_state["blz_horo"] = float(payload_edit.get("horometro_base", 0.0))
+            st.session_state["blz_vfd_marca"] = payload_edit.get("vfd_marca", "ninguno")
+            st.session_state["blz_slave_id"] = int(payload_edit.get("modbus_slave_id") or 1)
+            mods_ed = payload_edit.get("modulos") or db.get_default_modulos(payload_edit.get("perfil_equipo", "motor"))
+            for mk in ["electrico", "analogico", "tanque", "rtd", "vibracion", "digital", "modbus"]:
+                st.session_state[f"blz_mod_{mk}"] = bool(mods_ed.get(mk, False))
+
+        if st.session_state.get("blz_feedback_msg"):
+            st.success(st.session_state.pop("blz_feedback_msg"))
+
+        balizas_reg = db.get_balizas_config(solo_activas=False)
+        demo_count = sum(1 for b in balizas_reg if b.get("es_demo", 0) == 1)
+
+        # Barra superior de resumen y controles de Modo Demo Comercial
+        top_b1, top_b2, top_b3 = st.columns([2.2, 1.15, 1.15], vertical_alignment="center")
+        top_b1.markdown(f"**📡 Balizas IoT Vinculadas:** `{len(balizas_reg)}` registradas ({len(balizas_reg) - demo_count} reales • {demo_count} demo)")
+        if top_b2.button("🧪 Cargar 6 Demo", use_container_width=True, help="Carga los 6 activos industriales de demostración comercial"):
+            db.cargar_balizas_demo(n_puntos=14)
+            st.session_state["blz_feedback_msg"] = "✅ Se cargaron las 6 balizas industriales de demostración."
+            st.rerun()
+        if top_b3.button("🧹 Quitar Demo", disabled=(demo_count == 0), use_container_width=True, help="Elimina solo las balizas demo, conservando los equipos reales del cliente"):
+            eliminadas = db.vaciar_balizas_demo()
+            st.session_state["blz_reset_form"] = True
+            st.session_state["blz_feedback_msg"] = f"🧹 Se eliminaron {eliminadas} balizas de demostración. Tus balizas reales siguen intactas."
+            st.rerun()
+
+        st.divider()
+
+        edit_id = st.session_state.get("edit_baliza_id")
+        if edit_id:
+            ed_col1, ed_col2 = st.columns([3.5, 1.2], vertical_alignment="center")
+            ed_col1.info(f"✏️ **Editando Baliza:** `{edit_id}` — Modifica el equipo asignado, parámetros eléctricos o módulos de sensores.")
+            if ed_col2.button("❌ Cancelar Edición", use_container_width=True, key="btn_cancel_edit_blz"):
+                st.session_state["blz_reset_form"] = True
+                st.rerun()
+        else:
+            st.markdown("**➕ Vincular Nueva Baliza a un Equipo de la Planta**")
+
+        # Catálogo dinámico Área -> Sala -> Equipo (incluye área del equipo editado si no está en maestros)
+        areas_opts = list(base_areas)
+        cur_area_val = st.session_state.get("blz_area", "")
+        if cur_area_val and cur_area_val not in areas_opts:
+            areas_opts.append(cur_area_val)
+
+        if not areas_opts:
+            st.warning("Primero registra al menos un Área y un Equipo en las pestañas correspondientes.")
+        else:
+            bc1, bc2, bc3 = st.columns(3)
+            b_area = bc1.selectbox("Área *", areas_opts, key="blz_area")
+
+            salas_b = list(cfg["salasPorArea"].get(b_area, []))
+            cur_sala_val = st.session_state.get("blz_sala", "")
+            if cur_sala_val and cur_sala_val not in salas_b:
+                salas_b.append(cur_sala_val)
+            b_sala = bc2.selectbox(
+                "Sala / Ubicación",
+                [""] + salas_b,
+                format_func=lambda x: "Todas las salas" if x == "" else x,
+                key="blz_sala"
+            )
+
+            eqs_area = cfg["equiposPorArea"].get(b_area, [])
+            eqs_filtrados = [
+                e for e in eqs_area
+                if (not b_sala) or (e.get("sala") == b_sala) or (not e.get("sala"))
+            ]
+            nombres_eq_b = [e["nombre"] for e in eqs_filtrados]
+            cur_eq_val = st.session_state.get("blz_equipo", "")
+            if cur_eq_val and cur_eq_val not in nombres_eq_b:
+                nombres_eq_b.insert(0, cur_eq_val)
+
+            if nombres_eq_b:
+                b_equipo = bc3.selectbox("Equipo / Activo *", nombres_eq_b, key="blz_equipo")
+            else:
+                b_equipo = bc3.text_input("Equipo / Activo *", placeholder="Ej. Compresor Principal", key="blz_equipo")
+
+            eq_meta = next((e for e in eqs_filtrados if e["nombre"] == b_equipo), {})
+            cod_sug = eq_meta.get("codigo", "")
+            perfil_sug = eq_meta.get("perfil", "motor")
+
+            # Sugerencia automática de ID y código solo al crear nueva baliza
+            if not edit_id:
+                slug_id = re.sub(r"[^A-Z0-9]", "", (cod_sug or b_equipo or "EQ01").upper())[:10] or "EQ01"
+                id_default = f"B3P-UNI-{slug_id}"
+                if "blz_id" not in st.session_state or not st.session_state["blz_id"]:
+                    st.session_state["blz_id"] = id_default
+                if cod_sug and st.session_state.get("blz_last_eq_auto") != b_equipo:
+                    st.session_state["blz_cod_eq"] = cod_sug
+                    st.session_state["blz_id"] = id_default
+                    st.session_state["blz_perfil"] = perfil_sug if perfil_sug in perfiles_all else ("motor" if "motor" in perfiles_all else next(iter(perfiles_all.keys())))
+                    defs_p = db.get_default_modulos(st.session_state["blz_perfil"])
+                    for mk, mv in defs_p.items():
+                        st.session_state[f"blz_mod_{mk}"] = mv
+                    st.session_state["blz_last_eq_auto"] = b_equipo
+
+            def _on_blz_perfil_change():
+                p_sel = st.session_state.get("blz_perfil", "motor")
+                defs_m = db.get_default_modulos(p_sel)
+                for mk, mv in defs_m.items():
+                    st.session_state[f"blz_mod_{mk}"] = mv
+
+            perfil_keys_b = list(perfiles_all.keys())
+            if st.session_state.get("blz_perfil") not in perfil_keys_b:
+                st.session_state["blz_perfil"] = "motor" if "motor" in perfil_keys_b else perfil_keys_b[0]
+            # Garantizar valores iniciales de checkboxes
+            for mk, mv in db.get_default_modulos(st.session_state["blz_perfil"]).items():
+                st.session_state.setdefault(f"blz_mod_{mk}", mv)
+
+            br2_1, br2_2, br2_3 = st.columns([1.25, 1.0, 1.45])
+            b_id = br2_1.text_input("ID Baliza Hardware *", placeholder="Ej. B3P-UNI-EMP01", key="blz_id")
+            b_cod_eq = br2_2.text_input("Código Equipo", placeholder="Ej. EMP-001", key="blz_cod_eq")
+            b_perfil = br2_3.selectbox(
+                "Perfil de Sensores *",
+                perfil_keys_b,
+                format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
+                on_change=_on_blz_perfil_change,
+                key="blz_perfil"
+            )
+
+            ct_opts = list(db.CT_RATIOS_OPCIONES)
+            if st.session_state.get("blz_ct") and st.session_state["blz_ct"] not in ct_opts:
+                ct_opts.append(st.session_state["blz_ct"])
+            volt_opts = list(db.VOLTAJES_NOM_OPCIONES)
+            if st.session_state.get("blz_volt") and float(st.session_state["blz_volt"]) not in volt_opts:
+                volt_opts.append(float(st.session_state["blz_volt"]))
+
+            st.session_state.setdefault("blz_volt", 480.0)
+            st.session_state.setdefault("blz_ct", "100A / 333mV")
+            st.session_state.setdefault("blz_horo", 0.0)
+            st.session_state.setdefault("blz_pm", 2000.0)
+
+            br3_1, br3_2, br3_3, br3_4 = st.columns(4)
+            b_volt = br3_1.selectbox("Tensión Nominal", volt_opts, format_func=lambda v: f"{int(v)} V 3Φ", key="blz_volt")
+            b_ct = br3_2.selectbox("Relación CT (333 mV)", ct_opts, key="blz_ct")
+            b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
+            b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
+
+            st.markdown("**🧩 Módulos de Sensores Habilitados en esta Máquina** *(solo se mostrarán en Monitorización los marcados)*")
+            mc1, mc2, mc3, mc4 = st.columns(4)
+            m_elec = mc1.checkbox("⚡ Eléctrico 3Φ", key="blz_mod_electrico")
+            m_ana = mc2.checkbox("🎛️ Analógicas 4–20 mA", key="blz_mod_analogico")
+            m_tanq = mc3.checkbox("🛢️ Visor Tanque/Nivel", disabled=not m_ana, key="blz_mod_tanque")
+            m_rtd = mc4.checkbox("🌡️ Temp. RTD PT100", key="blz_mod_rtd")
+
+            mc5, mc6, mc7, _ = st.columns(4)
+            m_vib = mc5.checkbox("📳 Vibración ISO 20816", key="blz_mod_vibracion")
+            m_dig = mc6.checkbox("🔌 Digitales DI1–DI4", key="blz_mod_digital")
+            m_mod = mc7.checkbox("🔗 Bus RS-485 Modbus", key="blz_mod_modbus")
+
+            vfd_keys = list(db.VFD_MARCAS_MODBUS.keys())
+            if st.session_state.get("blz_vfd_marca") not in vfd_keys:
+                st.session_state["blz_vfd_marca"] = "abb_acs" if b_perfil == "motor_vfd" else "ninguno"
+            st.session_state.setdefault("blz_slave_id", 1)
+
+            if m_mod or b_perfil == "motor_vfd":
+                vf1, vf2 = st.columns([2.4, 0.9])
+                b_vfd_marca = vf1.selectbox(
+                    "🎛️ Marca / Serie de Variador VFD (RS-485 Modbus RTU)",
+                    vfd_keys,
+                    format_func=lambda k: f"{db.VFD_MARCAS_MODBUS[k]['nombre']} ({db.VFD_MARCAS_MODBUS[k]['series']})",
+                    key="blz_vfd_marca"
+                )
+                b_slave_id = vf2.number_input("Slave ID Modbus", min_value=1, max_value=247, step=1, key="blz_slave_id")
+                vfd_sel_info = db.VFD_MARCAS_MODBUS[b_vfd_marca]
+                if b_vfd_marca != "ninguno":
+                    st.caption(
+                        f"🔧 **Firmware ESP32-S3:** selecciona `#define VFD_MARCA_SELECCIONADA {vfd_sel_info['fw_define']}` • "
+                        f"Parámetros RS-485 recomendados: `{vfd_sel_info['baud']}` • `MODBUS_SLAVE_ID = {int(b_slave_id)}`."
+                    )
+            else:
+                b_vfd_marca = "ninguno"
+                b_slave_id = 1
+
+            btn_save_lbl = "💾 Guardar Cambios de Baliza" if edit_id else "➕ Vincular Baliza al Equipo"
+            if st.button(btn_save_lbl, type="primary", use_container_width=True, key="btn_save_baliza_cfg"):
+                mods_payload = {
+                    "electrico": bool(m_elec),
+                    "analogico": bool(m_ana),
+                    "tanque": bool(m_tanq and m_ana),
+                    "rtd": bool(m_rtd),
+                    "vibracion": bool(m_vib),
+                    "digital": bool(m_dig),
+                    "modbus": bool(m_mod),
+                }
+                sala_guardar = b_sala or eq_meta.get("sala", "")
+                ok_b, msg_b = db.save_baliza_config({
+                    "baliza_id": b_id,
+                    "codigo_equipo": b_cod_eq,
+                    "equipo": b_equipo,
+                    "area": b_area,
+                    "sala": sala_guardar,
+                    "perfil_equipo": b_perfil,
+                    "voltaje_nom": b_volt,
+                    "ct_ratio": b_ct,
+                    "pm_intervalo_hrs": b_pm,
+                    "horometro_base": b_horo,
+                    "modulos": mods_payload,
+                    "vfd_marca": b_vfd_marca,
+                    "modbus_slave_id": int(b_slave_id),
+                    "es_demo": 0 if not edit_id else (db.get_baliza_by_id(edit_id) or {}).get("es_demo", 0),
+                    "activa": 1,
+                }, old_baliza_id=edit_id)
+                if ok_b:
+                    st.session_state["blz_reset_form"] = True
+                    st.session_state["blz_feedback_msg"] = f"✅ {msg_b}"
+                    st.rerun()
+                else:
+                    st.error(msg_b)
+
+        st.divider()
+        st.markdown("**📋 Balizas Registradas en el Portal:**")
+        if not balizas_reg:
+            st.info("No hay balizas vinculadas todavía. Selecciona un equipo arriba para vincular tu primera baliza o pulsa **'🧪 Cargar 6 Demo'** para presentaciones comerciales.")
+        else:
+            etiquetas_mod = [
+                ("electrico", "3Φ"), ("analogico", "4-20mA"), ("tanque", "Tanque"),
+                ("rtd", "PT100"), ("vibracion", "Vib"), ("digital", "DI"), ("modbus", "RS-485")
+            ]
+            for b in balizas_reg:
+                p_c = db.get_perfil_config(b["perfil_equipo"])
+                mods_act = [lbl for mk, lbl in etiquetas_mod if b["modulos"].get(mk)]
+                mods_str = " · ".join(mods_act) if mods_act else "Solo ambiente SHT40"
+                demo_tag = " `[DEMO]`" if b.get("es_demo", 0) == 1 else ""
+                sala_txt = f" • {b['sala']}" if b.get("sala") else ""
+
+                del_id = f"blz_{b['baliza_id']}"
+                col_info, col_ed, col_del = st.columns([5.2, 0.7, 0.7], vertical_alignment="center")
+                vfd_m_k = b.get("vfd_marca", "ninguno")
+                vfd_tag = ""
+                if vfd_m_k and vfd_m_k != "ninguno" and vfd_m_k in db.VFD_MARCAS_MODBUS:
+                    vfd_tag = f" | 🎛️ {db.VFD_MARCAS_MODBUS[vfd_m_k]['nombre']} (ID {b.get('modbus_slave_id', 1)})"
+                col_info.markdown(
+                    f"{p_c['icono']} **{b['equipo']}** `{b['baliza_id']}`{demo_tag}  \n"
+                    f"<span style='font-size:12px; color:#475569;'>📍 {b['area']}{sala_txt} | ⚡ {int(b['voltaje_nom'])}V • CT {b['ct_ratio']}{vfd_tag} | 🧩 {mods_str}</span>",
+                    unsafe_allow_html=True
+                )
+                if col_ed.button("✏️", key=f"edit_{del_id}", help=f"Editar {b['baliza_id']}"):
+                    st.session_state["blz_load_payload"] = b
+                    st.rerun()
+                if col_del.button("🗑️", key=f"btn_{del_id}", help=f"Desvincular {b['baliza_id']}"):
+                    st.session_state["confirm_delete"] = del_id
+                    st.rerun()
+
+                def _borrar_blz(target_id=b["baliza_id"]):
+                    db.delete_baliza_config(target_id, borrar_telemetria=True)
+                    if st.session_state.get("edit_baliza_id") == target_id:
+                        st.session_state["edit_baliza_id"] = None
+
+                render_confirmacion_borrado(del_id, f"la baliza '{b['baliza_id']}' ({b['equipo']})", _borrar_blz)
+
+    elif seccion == "🧩 Perfiles":
+        iconos_lista = [ic for ic, _ in db.ICONOS_PERFILES]
+        iconos_desc = {ic: desc for ic, desc in db.ICONOS_PERFILES}
+        di_type_labels = {
+            "alarm_on": "🔴 Alarma al activarse (1)",
+            "alarm_off": "🔴 Alarma al perder señal (0)",
+            "warn_on": "🟡 Aviso al activarse (1)",
+            "info": "🟢 Solo estado / Informativa",
+        }
+        di_type_keys = list(di_type_labels.keys())
+
+        def _cargar_perfil_en_estado(p_obj, modo_edicion=False):
+            st.session_state["edit_perfil_key"] = p_obj["perfil_key"] if modo_edicion else None
+            st.session_state["pf_nombre"] = p_obj["nombre"] if modo_edicion else f"{p_obj['nombre']} (Copia)"
+            ic_obj = p_obj.get("icono", "⚙️")
+            if ic_obj in iconos_lista:
+                st.session_state["pf_icono_sel"] = ic_obj
+                st.session_state["pf_icono_custom"] = ""
+            else:
+                st.session_state["pf_icono_sel"] = "⚙️"
+                st.session_state["pf_icono_custom"] = ic_obj
+            st.session_state["pf_widget_tipo"] = "tank" if p_obj.get("widget_tipo") == "tank" else "pressure"
+            st.session_state["pf_widget_titulo"] = p_obj.get("widget_titulo", "NIVEL PROCESO")
+            st.session_state["pf_tank_low_lbl"] = p_obj.get("tank_low_label", "BAJO")
+            st.session_state["pf_tank_high_lbl"] = p_obj.get("tank_high_label", "ALTO")
+            st.session_state["pf_modbus_label"] = p_obj.get("modbus_label", "Controlador Industrial")
+            st.session_state["pf_modbus_meta"] = p_obj.get("modbus_meta", "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01")
+
+            for ak in ["ai1", "ai2", "ai3", "ai4"]:
+                ca = (p_obj.get("ai") or {}).get(ak, {})
+                st.session_state[f"pf_{ak}_lbl"] = ca.get("label", f"Entrada {ak.upper()}")
+                st.session_state[f"pf_{ak}_unit"] = ca.get("unit", "%")
+                st.session_state[f"pf_{ak}_min"] = float(ca.get("min", 0.0))
+                st.session_state[f"pf_{ak}_max"] = float(ca.get("max", 100.0))
+                st.session_state[f"pf_{ak}_alo"] = float(ca["alarm_low"]) if ca.get("alarm_low") is not None else None
+                st.session_state[f"pf_{ak}_ahi"] = float(ca["alarm_high"]) if ca.get("alarm_high") is not None else None
+
+            for pk, def_l in [("pt100_1", "Temp. Principal"), ("pt100_2", "Temp. Secundaria")]:
+                cp = (p_obj.get("pt100") or {}).get(pk, {})
+                st.session_state[f"pf_{pk}_lbl"] = cp.get("label", def_l)
+                st.session_state[f"pf_{pk}_alo"] = float(cp["alarm_low"]) if cp.get("alarm_low") is not None else None
+                st.session_state[f"pf_{pk}_wlo"] = float(cp["warn_low"]) if cp.get("warn_low") is not None else None
+                st.session_state[f"pf_{pk}_whi"] = float(cp["warn_high"]) if cp.get("warn_high") is not None else None
+                st.session_state[f"pf_{pk}_ahi"] = float(cp["alarm_high"]) if cp.get("alarm_high") is not None else None
+
+            for dk in ["di1", "di2", "di3", "di4"]:
+                cd = (p_obj.get("di") or {}).get(dk, {})
+                st.session_state[f"pf_{dk}_lbl"] = cd.get("label", f"Entrada {dk.upper()}")
+                st.session_state[f"pf_{dk}_type"] = cd.get("type", "info") if cd.get("type") in di_type_keys else "info"
+
+            mods_d = p_obj.get("modulos_default") or db.get_default_modulos(p_obj.get("perfil_key", "motor"))
+            for mk in ["electrico", "analogico", "tanque", "rtd", "vibracion", "digital", "modbus"]:
+                st.session_state[f"pf_mod_{mk}"] = bool(mods_d.get(mk, False))
+
+        # Limpieza o precarga ANTES de dibujar widgets
+        if st.session_state.pop("pf_reset_form", False):
+            st.session_state["edit_perfil_key"] = None
+            for k_state in list(st.session_state.keys()):
+                if k_state.startswith("pf_"):
+                    st.session_state.pop(k_state, None)
+
+        req_load = st.session_state.pop("pf_load_request", None)
+        if req_load:
+            _cargar_perfil_en_estado(req_load["obj"], modo_edicion=req_load["edit"])
+
+        # Inicializar valores por defecto si el formulario está vacío
+        if "pf_nombre" not in st.session_state:
+            st.session_state["pf_nombre"] = ""
+            st.session_state["pf_icono_sel"] = "🥛"
+            st.session_state["pf_icono_custom"] = ""
+            st.session_state["pf_widget_tipo"] = "tank"
+            st.session_state["pf_widget_titulo"] = "VARIABLE PRINCIPAL"
+            st.session_state["pf_tank_low_lbl"] = "BAJO"
+            st.session_state["pf_tank_high_lbl"] = "ALTO"
+            st.session_state["pf_modbus_label"] = "Controlador Industrial"
+            st.session_state["pf_modbus_meta"] = "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01"
+            for idx_a, (ak, def_lbl, def_u) in enumerate([
+                ("ai1", "Nivel / Variable Principal", "%"),
+                ("ai2", "Presión de Proceso", "bar"),
+                ("ai3", "Caudal / Flujo", "L/min"),
+                ("ai4", "Variable Auxiliar", "%"),
+            ]):
+                st.session_state[f"pf_{ak}_lbl"] = def_lbl
+                st.session_state[f"pf_{ak}_unit"] = def_u
+                st.session_state[f"pf_{ak}_min"] = 0.0
+                st.session_state[f"pf_{ak}_max"] = 100.0 if def_u == "%" else 16.0
+                st.session_state[f"pf_{ak}_alo"] = 20.0 if idx_a == 0 else None
+                st.session_state[f"pf_{ak}_ahi"] = 85.0 if idx_a == 0 else None
+            for pk, def_l, ahi_d in [("pt100_1", "Temp. Producto / Proceso", 85.0), ("pt100_2", "Temp. Cámara / Retorno", 40.0)]:
+                st.session_state[f"pf_{pk}_lbl"] = def_l
+                st.session_state[f"pf_{pk}_alo"] = None
+                st.session_state[f"pf_{pk}_wlo"] = None
+                st.session_state[f"pf_{pk}_whi"] = round(ahi_d - 8.0, 1)
+                st.session_state[f"pf_{pk}_ahi"] = ahi_d
+            for dk, dl, dt in [
+                ("di1", "Alarma Crítica Proceso", "alarm_on"),
+                ("di2", "Puerta / Seguridad", "warn_on"),
+                ("di3", "Equipo en Marcha", "info"),
+                ("di4", "Bomba / Auxiliar", "info"),
+            ]:
+                st.session_state[f"pf_{dk}_lbl"] = dl
+                st.session_state[f"pf_{dk}_type"] = dt
+            for mk, mv in [("electrico", True), ("analogico", True), ("tanque", False), ("rtd", True), ("vibracion", True), ("digital", True), ("modbus", False)]:
+                st.session_state[f"pf_mod_{mk}"] = mv
+
+        if st.session_state.get("pf_feedback_msg"):
+            st.success(st.session_state.pop("pf_feedback_msg"))
+        if st.session_state.get("pf_error_msg"):
+            st.error(st.session_state.pop("pf_error_msg"))
+
+        # Barra superior
+        ptop1, ptop2 = st.columns([2.6, 1.4], vertical_alignment="center")
+        ptop1.markdown(f"**🧩 Perfiles de Sensores Configurados:** `{len(perfiles_all)}` perfiles disponibles")
+        if ptop2.button("🔄 Restaurar Plantillas Base", use_container_width=True, help="Recupera los perfiles base eliminados sin sobrescribir tus perfiles personalizados"):
+            rest = db.restaurar_perfiles_base()
+            if rest > 0:
+                st.session_state["pf_feedback_msg"] = f"✅ Se restauraron {rest} perfil(es) base."
+            else:
+                st.session_state["pf_feedback_msg"] = "ℹ️ Todos los perfiles base de fábrica ya están activos."
+            st.rerun()
+
+        st.divider()
+
+        edit_p_key = st.session_state.get("edit_perfil_key")
+        if edit_p_key and edit_p_key in perfiles_all:
+            ep1, ep2 = st.columns([3.4, 1.3], vertical_alignment="center")
+            ep1.info(f"✏️ **Editando Perfil:** {perfiles_all[edit_p_key]['icono']} **{perfiles_all[edit_p_key]['nombre']}** (`{edit_p_key}`)")
+            if ep2.button("❌ Cancelar Edición", use_container_width=True, key="btn_cancel_edit_pf"):
+                st.session_state["pf_reset_form"] = True
+                st.rerun()
+        else:
+            st.markdown("**➕ Crear Nuevo Perfil de Sensores** *(ideal para industria alimentaria, química, HVAC, energía, etc.)*")
+            cl1, cl2 = st.columns([2.7, 1.3], vertical_alignment="bottom")
+            p_keys_cl = list(perfiles_all.keys())
+            plantilla_cl = cl1.selectbox(
+                "Basarse en una plantilla existente (opcional)",
+                p_keys_cl,
+                format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
+                key="pf_clone_src"
+            )
+            if cl2.button("📋 Clonar Plantilla", use_container_width=True, key="btn_clone_pf_tpl"):
+                st.session_state["pf_load_request"] = {"obj": perfiles_all[plantilla_cl], "edit": False}
+                st.rerun()
+
+        # Identidad + Selector de Ícono representativo
+        pi1, pi2, pi3 = st.columns([1.8, 1.8, 1.0])
+        pf_nombre = pi1.text_input("Nombre del Perfil *", placeholder="Ej. Pasteurizador HTST / Cámara Fría", key="pf_nombre")
+        pf_icono_sel = pi2.selectbox(
+            "Ícono Representativo",
+            iconos_lista,
+            format_func=lambda ic: f"{ic}  {iconos_desc.get(ic, '')}",
+            key="pf_icono_sel"
+        )
+        pf_icono_custom = pi3.text_input("Otro Emoji (opc.)", max_chars=4, placeholder="Ej. 🥩", key="pf_icono_custom")
+        icono_final = pf_icono_custom.strip() if pf_icono_custom.strip() else pf_icono_sel
+
+        st.markdown(
+            f'<div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:9px; padding:7px 12px; margin-bottom:10px; font-size:13px; color:#0f294a;">'
+            f'Vista previa en menús: &nbsp; <b style="font-size:14px;">{html.escape(icono_final)} {html.escape(pf_nombre or "Nuevo Perfil de Sensores")}</b>'
+            f'</div>',
+            unsafe_allow_html=True
+        )
+
+        # Configuración del visor lateral AI1
+        pw1, pw2, pw3, pw4 = st.columns([1.2, 1.4, 1.0, 1.0])
+        pf_widget_tipo = pw1.selectbox(
+            "Estilo Visor AI1",
+            ["tank", "pressure"],
+            format_func=lambda x: "🛢️ Tanque / Nivel" if x == "tank" else "🎛️ Proceso / Presión",
+            key="pf_widget_tipo"
+        )
+        pf_widget_titulo = pw2.text_input("Título Visor AI1", placeholder="Ej. NIVEL TANQUE", key="pf_widget_titulo")
+        pf_tank_low_lbl = pw3.text_input("Etiqueta Límite Bajo", placeholder="Ej. BAJO 20%", key="pf_tank_low_lbl")
+        pf_tank_high_lbl = pw4.text_input("Etiqueta Límite Alto", placeholder="Ej. ALTO 85%", key="pf_tank_high_lbl")
+
+        # Expander 1: Canales Analógicos 4–20 mA (AI1–AI4)
+        with st.expander("🎛️ Canales Analógicos 4–20 mA (AI1–AI4)", expanded=False):
+            st.caption("Define el nombre, unidad, escala y umbrales de alarma opcionales para cada lazo 4–20 mA.")
+            for ak in ["ai1", "ai2", "ai3", "ai4"]:
+                st.markdown(f"**Canal {ak.upper()}**")
+                ac1, ac2, ac3, ac4, ac5, ac6 = st.columns([1.8, 0.85, 0.85, 0.85, 0.95, 0.95])
+                ac1.text_input("Nombre", key=f"pf_{ak}_lbl", label_visibility="visible")
+                ac2.text_input("Unidad", key=f"pf_{ak}_unit")
+                ac3.number_input("Mín (4mA)", step=1.0, key=f"pf_{ak}_min")
+                ac4.number_input("Máx (20mA)", step=1.0, key=f"pf_{ak}_max")
+                ac5.number_input("Alarma Baja", value=st.session_state.get(f"pf_{ak}_alo"), step=1.0, placeholder="Opcional", key=f"pf_{ak}_alo")
+                ac6.number_input("Alarma Alta", value=st.session_state.get(f"pf_{ak}_ahi"), step=1.0, placeholder="Opcional", key=f"pf_{ak}_ahi")
+
+        # Expander 2: Sondas RTD PT100 (con Mínimo y Máximo para HACCP / Alimentos)
+        with st.expander("🌡️ Sondas RTD PT100 (PT100-1 y PT100-2 — Umbrales Mín/Máx HACCP)", expanded=True):
+            st.caption("Admite alarmas por temperatura baja (ej. pasteurizador < 72 °C) y alta (ej. cámara fría > 4 °C o > -15 °C). Deja vacío un campo para no usarlo.")
+            for pk, tag_pt in [("pt100_1", "PT100-1"), ("pt100_2", "PT100-2")]:
+                st.markdown(f"**Sonda {tag_pt}**")
+                pc1, pc2, pc3, pc4, pc5 = st.columns([1.8, 0.95, 0.95, 0.95, 0.95])
+                pc1.text_input("Nombre Sonda", key=f"pf_{pk}_lbl")
+                pc2.number_input("Alarma Mín °C", value=st.session_state.get(f"pf_{pk}_alo"), step=1.0, placeholder="Opcional", key=f"pf_{pk}_alo")
+                pc3.number_input("Adv. Mín °C", value=st.session_state.get(f"pf_{pk}_wlo"), step=1.0, placeholder="Opcional", key=f"pf_{pk}_wlo")
+                pc4.number_input("Adv. Máx °C", value=st.session_state.get(f"pf_{pk}_whi"), step=1.0, placeholder="Opcional", key=f"pf_{pk}_whi")
+                pc5.number_input("Alarma Máx °C", value=st.session_state.get(f"pf_{pk}_ahi"), step=1.0, placeholder="Opcional", key=f"pf_{pk}_ahi")
+
+        # Expander 3: Entradas Digitales DI1–DI4
+        with st.expander("🔌 Entradas Digitales Optoacopladas (DI1–DI4)", expanded=False):
+            for dk in ["di1", "di2", "di3", "di4"]:
+                dc1, dc2 = st.columns([1.6, 1.4])
+                dc1.text_input(f"Nombre {dk.upper()}", key=f"pf_{dk}_lbl")
+                dc2.selectbox(
+                    f"Comportamiento {dk.upper()}",
+                    di_type_keys,
+                    format_func=lambda x: di_type_labels[x],
+                    key=f"pf_{dk}_type"
+                )
+
+        # Expander 4: RS-485 y Módulos por defecto
+        with st.expander("🔗 Bus RS-485 Modbus y Módulos Activos por Defecto", expanded=False):
+            rm1, rm2 = st.columns(2)
+            rm1.text_input("Nombre del Controlador RS-485", placeholder="Ej. Controlador Dixell / Carel", key="pf_modbus_label")
+            rm2.text_input("Parámetros de Bus", placeholder="SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01", key="pf_modbus_meta")
+            st.caption("Módulos que se marcarán automáticamente al vincular una baliza con este perfil:")
+            pm1, pm2, pm3, pm4 = st.columns(4)
+            pm1.checkbox("⚡ Eléctrico 3Φ", key="pf_mod_electrico")
+            pm2.checkbox("🎛️ Analógicas 4–20 mA", key="pf_mod_analogico")
+            pm3.checkbox("🛢️ Visor Tanque", disabled=not st.session_state.get("pf_mod_analogico", False), key="pf_mod_tanque")
+            pm4.checkbox("🌡️ Temp. PT100", key="pf_mod_rtd")
+            pm5, pm6, pm7, _ = st.columns(4)
+            pm5.checkbox("📳 Vibración", key="pf_mod_vibracion")
+            pm6.checkbox("🔌 Digitales DI", key="pf_mod_digital")
+            pm7.checkbox("🔗 RS-485 Modbus", key="pf_mod_modbus")
+
+        btn_pf_lbl = "💾 Guardar Cambios del Perfil" if edit_p_key else "➕ Crear Perfil de Sensores"
+        if st.button(btn_pf_lbl, type="primary", use_container_width=True, key="btn_save_perfil_cfg"):
+            ai_payload = {}
+            for ak in ["ai1", "ai2", "ai3", "ai4"]:
+                ai_payload[ak] = {
+                    "label": st.session_state.get(f"pf_{ak}_lbl", f"Entrada {ak.upper()}"),
+                    "unit": st.session_state.get(f"pf_{ak}_unit", "%"),
+                    "min": st.session_state.get(f"pf_{ak}_min", 0.0),
+                    "max": st.session_state.get(f"pf_{ak}_max", 100.0),
+                    "alarm_low": st.session_state.get(f"pf_{ak}_alo"),
+                    "alarm_high": st.session_state.get(f"pf_{ak}_ahi"),
+                }
+            pt_payload = {}
+            for pk in ["pt100_1", "pt100_2"]:
+                ahi_v = st.session_state.get(f"pf_{pk}_ahi")
+                alo_v = st.session_state.get(f"pf_{pk}_alo")
+                max_sc = max(50.0, float(ahi_v) * 1.25) if ahi_v is not None else 150.0
+                pt_payload[pk] = {
+                    "label": st.session_state.get(f"pf_{pk}_lbl", pk.upper()),
+                    "alarm_low": alo_v,
+                    "warn_low": st.session_state.get(f"pf_{pk}_wlo"),
+                    "warn_high": st.session_state.get(f"pf_{pk}_whi"),
+                    "alarm_high": ahi_v,
+                    "max_scale": max_sc,
+                }
+            di_payload = {}
+            for dk in ["di1", "di2", "di3", "di4"]:
+                di_payload[dk] = {
+                    "label": st.session_state.get(f"pf_{dk}_lbl", dk.upper()),
+                    "type": st.session_state.get(f"pf_{dk}_type", "info"),
+                }
+            mods_def_payload = {
+                "electrico": bool(st.session_state.get("pf_mod_electrico", True)),
+                "analogico": bool(st.session_state.get("pf_mod_analogico", False)),
+                "tanque": bool(st.session_state.get("pf_mod_tanque", False) and st.session_state.get("pf_mod_analogico", False)),
+                "rtd": bool(st.session_state.get("pf_mod_rtd", True)),
+                "vibracion": bool(st.session_state.get("pf_mod_vibracion", True)),
+                "digital": bool(st.session_state.get("pf_mod_digital", True)),
+                "modbus": bool(st.session_state.get("pf_mod_modbus", False)),
+            }
+            ok_p, msg_p, _ = db.save_perfil_config({
+                "nombre": pf_nombre,
+                "icono": icono_final,
+                "widget_tipo": pf_widget_tipo,
+                "widget_titulo": pf_widget_titulo,
+                "tank_low_label": pf_tank_low_lbl,
+                "tank_high_label": pf_tank_high_lbl,
+                "ai": ai_payload,
+                "pt100": pt_payload,
+                "di": di_payload,
+                "modbus_label": st.session_state.get("pf_modbus_label", "Controlador Industrial"),
+                "modbus_meta": st.session_state.get("pf_modbus_meta", "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01"),
+            }, modulos_default=mods_def_payload, old_perfil_key=edit_p_key)
+
+            if ok_p:
+                st.session_state["pf_reset_form"] = True
+                st.session_state["pf_feedback_msg"] = f"✅ {msg_p}"
+                st.rerun()
+            else:
+                st.error(msg_p)
+
+        st.divider()
+        st.markdown("**📋 Perfiles de Sensores Registrados:**")
+        for pk_item, p_obj in perfiles_all.items():
+            uso = db.get_uso_perfil(pk_item)
+            n_blz, n_eq = len(uso["balizas"]), len(uso["equipos"])
+            ai1_lbl = p_obj["ai"]["ai1"]["label"]
+            pt1_lbl = p_obj["pt100"]["pt100_1"]["label"]
+            del_id = f"perf_{pk_item}"
+
+            c_inf, c_ed, c_cl, c_del = st.columns([4.6, 0.65, 0.65, 0.75], vertical_alignment="center")
+            c_inf.markdown(
+                f"{p_obj['icono']} **{p_obj['nombre']}** `{pk_item}`  \n"
+                f"<span style='font-size:12px; color:#475569;'>AI1: {ai1_lbl} | PT1: {pt1_lbl} | En uso: {n_blz} baliza(s), {n_eq} equipo(s)</span>",
+                unsafe_allow_html=True
+            )
+            if c_ed.button("✏️", key=f"ed_{del_id}", help=f"Editar perfil {p_obj['nombre']}"):
+                st.session_state["pf_load_request"] = {"obj": p_obj, "edit": True}
+                st.rerun()
+            if c_cl.button("📋", key=f"cl_{del_id}", help=f"Clonar perfil {p_obj['nombre']}"):
+                st.session_state["pf_load_request"] = {"obj": p_obj, "edit": False}
+                st.rerun()
+
+            if pk_item == "motor":
+                c_del.caption("🔒 Base")
+            else:
+                if c_del.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar perfil {p_obj['nombre']}"):
+                    st.session_state["confirm_delete"] = del_id
+                    st.rerun()
+
+                def _borrar_perfil(target_pk=pk_item):
+                    ok_del, msg_del = db.delete_perfil_config(target_pk)
+                    if ok_del:
+                        st.session_state["pf_feedback_msg"] = f"🗑️ {msg_del}"
+                        if st.session_state.get("edit_perfil_key") == target_pk:
+                            st.session_state["pf_reset_form"] = True
+                    else:
+                        st.session_state["pf_error_msg"] = f"⚠️ {msg_del}"
+
+                render_confirmacion_borrado(del_id, f"el perfil '{p_obj['icono']} {p_obj['nombre']}'", _borrar_perfil)
+
     elif seccion == "🚪 Sala":
+        if st.session_state.get("add_sala_area") not in base_areas:
+            st.session_state.pop("add_sala_area", None)
         area_sala = st.selectbox("Área a la que pertenece", base_areas, key="add_sala_area")
-        sala_name = st.text_input("Nombre de la Sala / Ubicación", placeholder="Ej. Sala de Mezclado 1")
+        sala_name = st.text_input("Nombre de la Sala / Ubicación", placeholder="Ej. Cuarto de Calderas")
         if st.button("Agregar Sala", type="primary", use_container_width=True):
             if not sala_name.strip():
                 st.error("Completa el nombre de la sala.")
-            elif sala_name.strip() in cfg["salasPorArea"].get(area_sala, []):
+            elif any(x.strip().lower() == sala_name.strip().lower() for x in cfg["salasPorArea"].get(area_sala, [])):
                 st.error("La sala ya existe en esta área.")
             else:
                 cfg["salasPorArea"].setdefault(area_sala, []).append(sala_name.strip())
                 db.save_config(cfg)
-                st.success("Sala agregada correctamente.")
+                st.session_state["master_edit_msg"] = f"✅ Sala '{sala_name.strip()}' agregada correctamente."
                 st.rerun()
 
         st.markdown(f"**Salas Registradas en {area_sala}:**")
-        for s in cfg["salasPorArea"].get(area_sala, []):
-            del_id = f"sala_{area_sala}_{s}"
-            ca, cb = st.columns([5, 1])
+        for idx_s, s in enumerate(cfg["salasPorArea"].get(area_sala, [])):
+            del_id = f"sala_{idx_s}_{area_sala}_{s}"
+            edit_key = f"edit_sala_{idx_s}_{area_sala}"
+            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
             ca.write(f"• {s}")
-            if cb.button("🗑️", key=f"btn_{del_id}"):
-                st.session_state["confirm_delete"] = del_id
+            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar sala '{s}'"):
+                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
+                st.session_state["confirm_delete"] = None
                 st.rerun()
+            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar sala '{s}'"):
+                st.session_state["confirm_delete"] = del_id
+                st.session_state["edit_master_item"] = None
+                st.rerun()
+
+            if st.session_state.get("edit_master_item") == edit_key:
+                with st.container(border=True):
+                    st.caption(f"✏️ Editando sala **{s}** — Se actualizará automáticamente en los equipos, tickets, fallas, plan y balizas de **{area_sala}**.")
+                    ed_sala_nom = st.text_input("Nuevo nombre de la Sala *", value=s, key=f"inp_sala_{edit_key}")
+                    b_sv, b_cn = st.columns(2)
+                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
+                        ok_s, msg_s = db.rename_sala_cascada(area_sala, s, ed_sala_nom)
+                        if ok_s:
+                            st.session_state["edit_master_item"] = None
+                            st.session_state["master_edit_msg"] = f"✅ {msg_s}"
+                            st.rerun()
+                        else:
+                            st.error(msg_s)
+                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
+                        st.session_state["edit_master_item"] = None
+                        st.rerun()
 
             def _borrar_sala(a=area_sala, target=s):
                 cfg["salasPorArea"][a] = [x for x in cfg["salasPorArea"][a] if x != target]
@@ -273,28 +1597,51 @@ def modal_gestion_activos():
             render_confirmacion_borrado(del_id, f"la sala '{s}'", _borrar_sala)
 
     elif seccion == "📍 Área":
-        area_new = st.text_input("Nombre de la Nueva Área", placeholder="Ej. Inyectables")
+        area_new = st.text_input("Nombre de la Nueva Área", placeholder="Ej. Servicios Industriales")
         if st.button("Agregar Área", type="primary", use_container_width=True):
             if not area_new.strip():
                 st.error("Ingresa el nombre del área.")
-            elif area_new.strip() in cfg["equiposPorArea"]:
+            elif any(x.strip().lower() == area_new.strip().lower() for x in cfg["equiposPorArea"].keys()):
                 st.error("El área ya existe.")
             else:
                 cfg["equiposPorArea"][area_new.strip()] = []
                 cfg["salasPorArea"][area_new.strip()] = []
                 db.save_config(cfg)
                 db.add_area_to_matriz(area_new.strip())
-                st.success("Área agregada correctamente.")
+                st.session_state["master_edit_msg"] = f"✅ Área '{area_new.strip()}' agregada correctamente."
                 st.rerun()
 
         st.markdown("**Áreas Registradas:**")
-        for a in base_areas:
-            del_id = f"area_{a}"
-            ca, cb = st.columns([5, 1])
+        for idx_a, a in enumerate(base_areas):
+            del_id = f"area_{idx_a}_{a}"
+            edit_key = f"edit_area_{idx_a}"
+            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
             ca.write(f"• {a}")
-            if cb.button("🗑️", key=f"btn_{del_id}"):
-                st.session_state["confirm_delete"] = del_id
+            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar área '{a}'"):
+                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
+                st.session_state["confirm_delete"] = None
                 st.rerun()
+            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar área '{a}'"):
+                st.session_state["confirm_delete"] = del_id
+                st.session_state["edit_master_item"] = None
+                st.rerun()
+
+            if st.session_state.get("edit_master_item") == edit_key:
+                with st.container(border=True):
+                    st.caption(f"✏️ Editando área **{a}** — Se renombrará automáticamente en el catálogo, tickets, fallas, plan anual, matriz PMP, metas MTTR y balizas.")
+                    ed_area_nom = st.text_input("Nuevo nombre del Área *", value=a, key=f"inp_area_{edit_key}")
+                    b_sv, b_cn = st.columns(2)
+                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
+                        ok_a, msg_a = db.rename_area_cascada(a, ed_area_nom)
+                        if ok_a:
+                            st.session_state["edit_master_item"] = None
+                            st.session_state["master_edit_msg"] = f"✅ {msg_a}"
+                            st.rerun()
+                        else:
+                            st.error(msg_a)
+                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
+                        st.session_state["edit_master_item"] = None
+                        st.rerun()
 
             def _borrar_area(target=a):
                 cfg["equiposPorArea"].pop(target, None)
@@ -308,22 +1655,48 @@ def modal_gestion_activos():
         if st.button("Agregar Departamento", type="primary", use_container_width=True):
             if not dept_new.strip():
                 st.error("Ingresa el nombre del departamento.")
-            elif dept_new.strip() in cfg["departamentos"]:
+            elif any(x.strip().lower() == dept_new.strip().lower() for x in cfg["departamentos"]):
                 st.error("El departamento ya existe.")
             else:
                 cfg["departamentos"].append(dept_new.strip())
                 db.save_config(cfg)
-                st.success("Departamento agregado correctamente.")
+                st.session_state["master_edit_msg"] = f"✅ Departamento '{dept_new.strip()}' agregado correctamente."
                 st.rerun()
 
         st.markdown("**Departamentos Registrados:**")
-        for d in cfg["departamentos"]:
-            del_id = f"dept_{d}"
-            ca, cb = st.columns([5, 1])
+        for idx_d, d in enumerate(cfg["departamentos"]):
+            del_id = f"dept_{idx_d}_{d}"
+            edit_key = f"edit_dept_{idx_d}"
+            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
             ca.write(f"• {d}")
-            if cb.button("🗑️", key=f"btn_{del_id}"):
-                st.session_state["confirm_delete"] = del_id
+            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar departamento '{d}'"):
+                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
+                st.session_state["confirm_delete"] = None
                 st.rerun()
+            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar departamento '{d}'"):
+                st.session_state["confirm_delete"] = del_id
+                st.session_state["edit_master_item"] = None
+                st.rerun()
+
+            if st.session_state.get("edit_master_item") == edit_key:
+                with st.container(border=True):
+                    st.caption(f"✏️ Editando departamento **{d}** — Se actualizará automáticamente en usuarios, historial de accesos y tickets registrados.")
+                    ed_dept_nom = st.text_input("Nuevo nombre del Departamento *", value=d, key=f"inp_dept_{edit_key}")
+                    b_sv, b_cn = st.columns(2)
+                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
+                        ok_d, msg_d = db.rename_departamento_cascada(d, ed_dept_nom)
+                        if ok_d:
+                            cur_u = st.session_state.get("current_user")
+                            if cur_u and cur_u.get("departamento") == d:
+                                cur_u["departamento"] = ed_dept_nom.strip()
+                            st.session_state["edit_master_item"] = None
+                            st.session_state["master_edit_msg"] = f"✅ {msg_d}"
+                            st.rerun()
+                        else:
+                            st.error(msg_d)
+                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
+                        st.session_state["edit_master_item"] = None
+                        st.rerun()
 
             def _borrar_dept(target=d):
                 cfg["departamentos"] = [x for x in cfg["departamentos"] if x != target]
@@ -331,8 +1704,557 @@ def modal_gestion_activos():
 
             render_confirmacion_borrado(del_id, f"el departamento '{d}'", _borrar_dept)
 
-@st.dialog("📜 Historial de Accesos (Auditoría)", width="large")
+    elif seccion == "👷 Técnicos":
+        st.markdown("**👷 Equipo Técnico de Mantenimiento (Especialidad y Vacaciones / Ausencias)**")
+        st.caption(
+            "El autoprogramador asignará cada equipo al técnico con la especialidad adecuada y saltará automáticamente "
+            "los días registrados como vacaciones o permisos."
+        )
+        tc_c1, tc_c2, tc_c3 = st.columns([1.6, 1.3, 1.1])
+        new_t_nom = tc_c1.text_input("Nombre del Técnico *", placeholder="Ej. Ing. Marcos Ramírez", key="add_tec_nom")
+        new_t_esp = tc_c2.selectbox("Especialidad *", db.ESPECIALIDADES_TECNICOS, key="add_tec_esp")
+        new_t_tur = tc_c3.selectbox("Turno", ["Diurno 08:00-17:00", "Mixto", "Fin de Semana"], key="add_tec_tur")
+
+        if st.button("➕ Agregar Técnico al Equipo", type="primary", use_container_width=True, key="btn_add_tec_planta"):
+            ok_t, msg_t = db.save_tecnico_planta(new_t_nom, new_t_esp, new_t_tur, activo=1)
+            if ok_t:
+                st.session_state["master_edit_msg"] = f"✅ {msg_t}"
+                st.rerun()
+            else:
+                st.error(msg_t)
+
+        st.divider()
+        tecs_all = db.get_tecnicos_planta(solo_activos=False)
+        if not tecs_all:
+            st.info("No hay técnicos registrados todavía.")
+        else:
+            for t_obj in tecs_all:
+                tid = t_obj["id"]
+                est_lbl = "🟢 Activo" if t_obj["activo"] else "⚪ Inactivo"
+                aus_list = t_obj.get("ausencias") or []
+                aus_tag = f" • 🏖️ {len(aus_list)} ausencia(s)" if aus_list else ""
+                with st.expander(f"👷 {t_obj['nombre']} — {t_obj['especialidad']} ({est_lbl}{aus_tag})", expanded=False):
+                    te1, te2, te3 = st.columns([1.5, 1.3, 1.0])
+                    ed_tn = te1.text_input("Nombre", value=t_obj["nombre"], key=f"ed_t_nom_{tid}")
+                    idx_esp = db.ESPECIALIDADES_TECNICOS.index(t_obj["especialidad"]) if t_obj["especialidad"] in db.ESPECIALIDADES_TECNICOS else 0
+                    ed_te = te2.selectbox("Especialidad", db.ESPECIALIDADES_TECNICOS, index=idx_esp, key=f"ed_t_esp_{tid}")
+                    ed_ta = te3.checkbox("Activo", value=bool(t_obj["activo"]), key=f"ed_t_act_{tid}")
+
+                    tb1, tb2 = st.columns([1.4, 0.8])
+                    if tb1.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"sv_t_{tid}"):
+                        ok_ut, msg_ut = db.save_tecnico_planta(ed_tn, ed_te, t_obj["turno"], 1 if ed_ta else 0, aus_list, tecnico_id=tid)
+                        if ok_ut:
+                            st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
+                            st.rerun()
+                        else:
+                            st.error(msg_ut)
+                    if tb2.button("🗑️ Eliminar", use_container_width=True, key=f"del_t_{tid}"):
+                        db.delete_tecnico_planta(tid)
+                        st.session_state["master_edit_msg"] = f"🗑️ Técnico '{t_obj['nombre']}' eliminado."
+                        st.rerun()
+
+                    st.markdown("**🏖️ Vacaciones / Ausencias Programadas:**")
+                    if aus_list:
+                        for idx_au, au in enumerate(aus_list):
+                            ac1, ac2 = st.columns([4.2, 0.8], vertical_alignment="center")
+                            ac1.caption(f"• Del **{au.get('desde','')}** al **{au.get('hasta','')}** — {au.get('motivo','Ausencia')}")
+                            if ac2.button("✖️", key=f"del_aus_{tid}_{idx_au}", help="Quitar ausencia"):
+                                db.delete_ausencia_tecnico(tid, idx_au)
+                                st.rerun()
+                    else:
+                        st.caption("Sin ausencias registradas.")
+
+                    au1, au2, au3, au4 = st.columns([1.1, 1.1, 1.3, 0.9], vertical_alignment="bottom")
+                    f_au1 = au1.date_input("Desde", value=date.today(), key=f"au_d1_{tid}")
+                    f_au2 = au2.date_input("Hasta", value=date.today(), key=f"au_d2_{tid}")
+                    mot_au = au3.text_input("Motivo", value="Vacaciones", key=f"au_mot_{tid}")
+                    if au4.button("➕ Añadir", use_container_width=True, key=f"btn_add_aus_{tid}"):
+                        db.add_ausencia_tecnico(tid, f_au1.strftime("%Y-%m-%d"), f_au2.strftime("%Y-%m-%d"), mot_au)
+                        st.rerun()
+
+    elif seccion == "🖼️ Logo":
+        st.markdown("**Personalizar Logo del Portal**")
+        archivo_logo = st.file_uploader(
+            "Sube tu logo (PNG, JPG o WEBP — recomendado fondo transparente)",
+            type=["png", "jpg", "jpeg", "webp"]
+        )
+        tamano_logo = st.slider(
+            "Altura del logo (px)",
+            min_value=40, max_value=280,
+            value=cfg.get("logo_height", 140)
+        )
+        margen_izq = st.slider(
+            "Desplazamiento a la derecha (px)",
+            min_value=0, max_value=300,
+            value=cfg.get("logo_margin_left", 0)
+        )
+
+        c_l1, c_l2 = st.columns(2)
+        if c_l1.button("💾 Guardar Logo", type="primary", use_container_width=True):
+            if archivo_logo is not None:
+                b64 = base64.b64encode(archivo_logo.read()).decode("utf-8")
+                mime = archivo_logo.type or "image/png"
+                cfg["logo_data"] = f"data:{mime};base64,{b64}"
+            cfg["logo_height"] = tamano_logo
+            cfg["logo_margin_left"] = margen_izq
+            db.save_config(cfg)
+            st.success("Logo actualizado correctamente.")
+            st.rerun()
+
+        if c_l2.button("🗑️ Quitar Logo (Volver al título)", use_container_width=True):
+            cfg.pop("logo_data", None)
+            db.save_config(cfg)
+            st.success("Se restauró el título por defecto.")
+            st.rerun()
+
+
+def _cerrar_modal_accesos():
+    st.session_state["modal_accesos_abierto"] = False
+    st.session_state.pop("admin_confirm_limpiar_txt", None)
+    for k_mod in list(st.session_state.keys()):
+        if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "new_ai_")):
+            st.session_state.pop(k_mod, None)
+
+
+@st.dialog("🛡️ Administración, Módulos y Usuarios", width="large", on_dismiss=_cerrar_modal_accesos)
 def modal_historial_accesos():
+    cur_u = st.session_state.get("current_user") or {}
+    cur_role = get_user_role(cur_u)
+    es_superadmin = (cur_role == "superadmin")
+
+    # Resetear campos ANTES de dibujar widgets si se acaba de ejecutar limpieza o alta de admin interno
+    if st.session_state.pop("admin_reset_confirm_limpiar", False):
+        st.session_state["admin_confirm_limpiar_txt"] = ""
+    if st.session_state.pop("admin_reset_new_ai", False):
+        for k_ai in ("new_ai_nombre", "new_ai_user", "new_ai_pass", "new_ai_depto"):
+            st.session_state.pop(k_ai, None)
+
+    cleanup_msg = st.session_state.pop("admin_cleanup_msg", None)
+    if cleanup_msg:
+        st.success(cleanup_msg)
+    ai_msg = st.session_state.pop("admin_ai_msg", None)
+    if ai_msg:
+        st.success(ai_msg)
+    ai_err = st.session_state.pop("admin_ai_err", None)
+    if ai_err:
+        st.error(ai_err)
+
+    if not es_superadmin:
+        st.info(
+            "👔 **Sesión de Administrador Interno (Planta):** puedes gestionar el código de invitación, "
+            "usuarios estándar y consultar el historial de accesos. El control de módulos/gráficos, limpieza de datos "
+            "de prueba, balizas, perfiles y logo corresponden al Administrador Principal."
+        )
+
+    cfg = db.get_config()
+    departamentos_cfg = cfg.get("departamentos", db.DEFAULT_DEPARTAMENTOS)
+
+    st.markdown("**🔑 Código de Invitación para Nuevos Usuarios**")
+    c_cod1, c_cod2 = st.columns([2, 1], vertical_alignment="bottom")
+    nuevo_codigo = c_cod1.text_input(
+        "Código vigente",
+        value=cfg.get("codigo_invitacion", "PLANTA2026"),
+        key="input_codigo_inv"
+    )
+    if c_cod2.button("💾 Actualizar", type="primary", use_container_width=True):
+        if nuevo_codigo.strip():
+            cfg["codigo_invitacion"] = nuevo_codigo.strip()
+            db.save_config(cfg)
+            st.success(f"Código actualizado a: {nuevo_codigo.strip()}")
+        else:
+            st.warning("El código no puede estar vacío.")
+
+    # =========================================================================
+    # SECCIONES EXCLUSIVAS DEL ADMINISTRADOR PRINCIPAL (SUPERADMIN)
+    # =========================================================================
+    if es_superadmin:
+        st.divider()
+
+        # --- A. CREAR Y GESTIONAR ADMINISTRADORES INTERNOS DE PLANTA ---
+        usuarios_all_pre = db.get_all_users()
+        admins_internos = [u for u in usuarios_all_pre if u["role"] == "admin_interno"]
+        with st.expander(
+            f"👔 Administradores Internos de Planta ({len(admins_internos)} activos)",
+            expanded=bool(ai_msg or ai_err)
+        ):
+            st.caption(
+                "Crea la cuenta de la persona que administrará internamente el portal dentro de la industria "
+                "(equipos, salas, áreas, departamentos, plan anual, autoprogramación, metas MTTR, Excel y usuarios estándar). "
+                "**No tendrá acceso** a limpieza de datos de prueba, control de módulos/pestañas/gráficos, balizas, perfiles IoT ni logo."
+            )
+
+            ai_c1, ai_c2 = st.columns(2)
+            ai_nombre = ai_c1.text_input(
+                "Nombre Completo *",
+                placeholder="Ej. Carlos López",
+                key="new_ai_nombre"
+            )
+            dept_default_idx = departamentos_cfg.index("Mantenimiento") if "Mantenimiento" in departamentos_cfg else 0
+            ai_depto = ai_c2.selectbox(
+                "Departamento *",
+                departamentos_cfg,
+                index=dept_default_idx,
+                key="new_ai_depto"
+            )
+
+            # Sugerencia automática de usuario a partir del nombre (editable)
+            partes_ai = " ".join(ai_nombre.strip().split()).split(" ")
+            sug_u_ai = ""
+            if len(partes_ai) >= 2:
+                sug_u_ai = "".join(
+                    c for c in unicodedata.normalize("NFD", f"{partes_ai[0][0].upper()}.{partes_ai[1].capitalize()}")
+                    if unicodedata.category(c) != "Mn"
+                )
+            if sug_u_ai and not st.session_state.get("new_ai_user"):
+                st.session_state["new_ai_user"] = sug_u_ai
+
+            ai_c3, ai_c4 = st.columns(2)
+            ai_user = ai_c3.text_input(
+                "Usuario de Acceso *",
+                placeholder="Ej. C.Lopez",
+                key="new_ai_user"
+            )
+            ai_pass = ai_c4.text_input(
+                "Contraseña / PIN (mín. 4 caracteres) *",
+                type="password",
+                placeholder="••••",
+                key="new_ai_pass"
+            )
+
+            if st.button("➕ Crear Administrador Interno", type="primary", use_container_width=True, key="btn_crear_admin_interno"):
+                ok_ai, msg_ai = db.create_admin_interno(ai_user, ai_pass, ai_nombre, ai_depto)
+                if ok_ai:
+                    st.session_state["admin_reset_new_ai"] = True
+                    st.session_state["admin_ai_msg"] = f"✅ {msg_ai}"
+                    st.rerun()
+                else:
+                    st.session_state["admin_ai_err"] = f"❌ {msg_ai}"
+                    st.rerun()
+
+            if admins_internos:
+                st.markdown("**Administradores Internos actuales:**")
+                for adm in admins_internos:
+                    ac1, ac2, ac3, ac4 = st.columns([1.3, 1.7, 1.2, 1.1], vertical_alignment="center")
+                    ac1.markdown(f"👔 **`{adm['username']}`**")
+                    ac2.write(adm["name"])
+                    ac3.caption(adm["departamento"])
+                    if ac4.button(
+                        "⬇️ Quitar rol",
+                        key=f"demote_ai_{adm['username']}",
+                        help="Convertir nuevamente en Usuario Estándar",
+                        use_container_width=True
+                    ):
+                        ok_dm, msg_dm = db.update_user_role(adm["username"], "usuario")
+                        if ok_dm:
+                            st.session_state["admin_ai_msg"] = f"✅ {msg_dm}"
+                        else:
+                            st.session_state["admin_ai_err"] = f"❌ {msg_dm}"
+                        st.rerun()
+
+        st.divider()
+
+        # --- B. CONTROL DE MÓDULOS, PESTAÑAS Y GRÁFICOS POR CONDICIÓN DE DEPARTAMENTO ---
+        perm_cur = get_permisos_portal(cfg)
+        mod_msg = st.session_state.pop("admin_modulos_msg", None)
+        if mod_msg:
+            st.success(mod_msg)
+
+        preset_req = st.session_state.pop("admin_mod_preset_req", None)
+        if preset_req:
+            st.session_state["mod_cfg_modo"] = preset_req["modo_bloqueo"]
+            st.session_state["mod_cfg_iot_maestros"] = preset_req["ocultar_iot_en_maestros"]
+            for idx_s, sec_n in enumerate(SECCIONES_MENU):
+                par_t = _norm_par_dept(preset_req["tabs"].get(sec_n, True), True)
+                st.session_state[f"mod_tab_{idx_s}_m"] = par_t["mantenimiento"]
+                st.session_state[f"mod_tab_{idx_s}_o"] = par_t["otros"]
+            for _, items_w in WIDGETS_POR_PESTANA:
+                for wk, _ in items_w:
+                    par_w = _norm_par_dept(preset_req["widgets"].get(wk, True), True)
+                    st.session_state[f"mod_w_{wk}_m"] = par_w["mantenimiento"]
+                    st.session_state[f"mod_w_{wk}_o"] = par_w["otros"]
+
+        if "mod_cfg_modo" not in st.session_state:
+            st.session_state["mod_cfg_modo"] = perm_cur["modo_bloqueo"]
+        if "mod_cfg_iot_maestros" not in st.session_state:
+            st.session_state["mod_cfg_iot_maestros"] = perm_cur["ocultar_iot_en_maestros"]
+        for idx_s, sec_n in enumerate(SECCIONES_MENU):
+            st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
+            st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
+        for _, items_w in WIDGETS_POR_PESTANA:
+            for wk, _ in items_w:
+                st.session_state.setdefault(f"mod_w_{wk}_m", perm_cur["widgets"][wk]["mantenimiento"])
+                st.session_state.setdefault(f"mod_w_{wk}_o", perm_cur["widgets"][wk]["otros"])
+
+        n_tabs_m = sum(1 for v in perm_cur["tabs"].values() if v["mantenimiento"])
+        n_tabs_o = sum(1 for v in perm_cur["tabs"].values() if v["otros"])
+
+        with st.expander(
+            f"🎛️ Control de Módulos, Pestañas y Gráficos (Mant.: {n_tabs_m}/{len(SECCIONES_MENU)} • Demás deptos.: {n_tabs_o}/{len(SECCIONES_MENU)})",
+            expanded=bool(mod_msg or preset_req)
+        ):
+            st.caption(
+                "Activa o bloquea pestañas completas y gráficos específicos diferenciando entre **🔧 Mantenimiento** "
+                "y **🏢 Demás departamentos** (Producción, Calidad, Almacén, etc.). "
+                "Si desmarcas *Monitorización en Vivo* en ambos grupos, se oculta por completo el módulo IoT para ese cliente."
+            )
+
+            # Plantillas rápidas de Plan Comercial
+            st.markdown("**⚡ Plantillas Rápidas de Plan Comercial:**")
+            pr1, pr2, pr3, pr4 = st.columns(4)
+            if pr1.button("🚀 Completo (Todos)", use_container_width=True, key="btn_preset_full", help="Todo activo para Mantenimiento y Demás departamentos"):
+                st.session_state["admin_mod_preset_req"] = {
+                    "modo_bloqueo": st.session_state.get("mod_cfg_modo", "ocultar"),
+                    "ocultar_iot_en_maestros": True,
+                    "tabs": {s: {"mantenimiento": True, "otros": True} for s in SECCIONES_MENU},
+                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+                }
+                st.rerun()
+            if pr2.button("💼 Solo Portal (Sin IoT)", use_container_width=True, key="btn_preset_cmms", help="Desactiva Monitorización en Vivo y Balizas para toda la planta"):
+                st.session_state["admin_mod_preset_req"] = {
+                    "modo_bloqueo": "ocultar",
+                    "ocultar_iot_en_maestros": True,
+                    "tabs": {s: {"mantenimiento": (s != SECCIONES_MENU[6]), "otros": (s != SECCIONES_MENU[6])} for s in SECCIONES_MENU},
+                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+                }
+                st.rerun()
+            if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y QR/Hoja de Vida"):
+                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[7]}
+                w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs", "auto_checklists_hist"}
+                st.session_state["admin_mod_preset_req"] = {
+                    "modo_bloqueo": "ocultar",
+                    "ocultar_iot_en_maestros": True,
+                    "tabs": {s: {"mantenimiento": True, "otros": (s in tabs_otros_ok)} for s in SECCIONES_MENU},
+                    "widgets": {wk: {"mantenimiento": True, "otros": (wk not in w_otros_off)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+                }
+                st.rerun()
+            if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento para todos"):
+                esenciales = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3]}
+                st.session_state["admin_mod_preset_req"] = {
+                    "modo_bloqueo": "ocultar",
+                    "ocultar_iot_en_maestros": True,
+                    "tabs": {s: {"mantenimiento": (s in esenciales), "otros": (s in esenciales)} for s in SECCIONES_MENU},
+                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+                }
+                st.rerun()
+
+            st.markdown("---")
+            mc_top1, mc_top2 = st.columns([1.25, 1.35], vertical_alignment="center")
+            modo_sel = mc_top1.radio(
+                "Visualización de pestañas bloqueadas",
+                ["ocultar", "bloquear"],
+                format_func=lambda x: "🙈 Ocultar del menú lateral" if x == "ocultar" else "🔒 Mostrar bloqueadas (con candado)",
+                horizontal=True,
+                key="mod_cfg_modo"
+            )
+            ocultar_iot_m = mc_top2.checkbox(
+                "📡 Ocultar también 'Balizas', 'Perfiles' y 'Rev. 2.1' si Monitorización está bloqueada",
+                key="mod_cfg_iot_maestros"
+            )
+
+            st.markdown("**1. Pestañas del Menú Lateral por Departamento**")
+            th1, th2, th3 = st.columns([2.4, 1.0, 1.1])
+            th1.caption("**Pestaña / Módulo**")
+            th2.caption("**🔧 Mantenimiento**")
+            th3.caption("**🏢 Demás deptos.**")
+
+            nuevos_tabs = {}
+            for idx_s, sec_n in enumerate(SECCIONES_MENU):
+                tr1, tr2, tr3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
+                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{sec_n}</span>", unsafe_allow_html=True)
+                v_m = tr2.checkbox("Mantenimiento", label_visibility="collapsed", key=f"mod_tab_{idx_s}_m")
+                v_o = tr3.checkbox("Demás deptos.", label_visibility="collapsed", key=f"mod_tab_{idx_s}_o")
+                nuevos_tabs[sec_n] = {"mantenimiento": bool(v_m), "otros": bool(v_o)}
+
+            st.markdown("**2. Gráficos, Tablas y Secciones por Pestaña y Departamento** *(control fino)*")
+            w_tabs_ui = st.tabs([
+                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🤖 Autonomía"
+            ])
+            nuevos_widgets = {}
+            for idx_wt, (tab_title, items_w) in enumerate(WIDGETS_POR_PESTANA):
+                with w_tabs_ui[idx_wt]:
+                    tab_on_m = nuevos_tabs[tab_title]["mantenimiento"]
+                    tab_on_o = nuevos_tabs[tab_title]["otros"]
+                    if not tab_on_m and not tab_on_o:
+                        st.caption(f"🔒 La pestaña **{tab_title}** está bloqueada para ambos grupos arriba.")
+                    wh1, wh2, wh3 = st.columns([2.5, 1.0, 1.1])
+                    wh1.caption("**Sección / Gráfico**")
+                    wh2.caption("**🔧 Mantenimiento**")
+                    wh3.caption("**🏢 Demás deptos.**")
+                    for wk, wlbl in items_w:
+                        wr1, wr2, wr3 = st.columns([2.5, 1.0, 1.1], vertical_alignment="center")
+                        wr1.markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>", unsafe_allow_html=True)
+                        wm = wr2.checkbox("Mant.", disabled=not tab_on_m, label_visibility="collapsed", key=f"mod_w_{wk}_m")
+                        wo = wr3.checkbox("Otros", disabled=not tab_on_o, label_visibility="collapsed", key=f"mod_w_{wk}_o")
+                        nuevos_widgets[wk] = {"mantenimiento": bool(wm), "otros": bool(wo)}
+
+            if st.button("💾 Guardar Configuración de Módulos y Gráficos", type="primary", use_container_width=True, key="btn_save_modulos_portal"):
+                if not any(v["mantenimiento"] for v in nuevos_tabs.values()):
+                    st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Mantenimiento**.")
+                elif not any(v["otros"] for v in nuevos_tabs.values()):
+                    st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Demás departamentos**.")
+                else:
+                    cfg["permisos_portal"] = {
+                        "modo_bloqueo": modo_sel,
+                        "ocultar_iot_en_maestros": bool(ocultar_iot_m),
+                        "tabs": nuevos_tabs,
+                        "widgets": nuevos_widgets,
+                    }
+                    db.save_config(cfg)
+                    grp_cur = get_grupo_departamento(cur_u)
+                    if not nuevos_tabs.get(st.session_state.get("seccion_activa"), {}).get(grp_cur, True):
+                        primera_on = next((s for s in SECCIONES_MENU if nuevos_tabs[s][grp_cur]), SECCIONES_MENU[0])
+                        st.session_state.seccion_activa = primera_on
+                    nm = sum(1 for v in nuevos_tabs.values() if v["mantenimiento"])
+                    no = sum(1 for v in nuevos_tabs.values() if v["otros"])
+                    st.session_state["admin_modulos_msg"] = (
+                        f"✅ Configuración guardada — **Mantenimiento:** {nm}/{len(SECCIONES_MENU)} pestañas • "
+                        f"**Demás deptos.:** {no}/{len(SECCIONES_MENU)} pestañas."
+                    )
+                    st.rerun()
+
+    st.divider()
+
+    # --- C. USUARIOS REGISTRADOS ---
+    usuarios = db.get_all_users()
+    with st.expander(f"👥 Usuarios Registrados ({len(usuarios)})", expanded=False):
+        for u in usuarios:
+            u_role = u.get("role", "usuario")
+            if u_role == "superadmin":
+                rol_badge = "👑 Principal"
+            elif u_role == "admin_interno":
+                rol_badge = "👔 Admin Int."
+            else:
+                rol_badge = "👤 Usuario"
+
+            if es_superadmin:
+                cu1, cu2, cu3, cu4, cu5, cu6 = st.columns([1.2, 1.5, 1.1, 0.95, 0.65, 0.55], vertical_alignment="center")
+                cu1.markdown(f"**`{u['username']}`**")
+                cu2.write(u["name"])
+                cu3.caption(u["departamento"])
+                cu4.caption(rol_badge)
+                if u_role == "superadmin":
+                    cu5.caption("🔒")
+                    cu6.write("")
+                else:
+                    if u_role == "usuario":
+                        if cu5.button("👔", key=f"prom_user_{u['username']}", help=f"Promover a {u['username']} como Administrador Interno"):
+                            ok_pr, msg_pr = db.update_user_role(u["username"], "admin_interno")
+                            st.session_state["admin_ai_msg"] = f"✅ {msg_pr}" if ok_pr else msg_pr
+                            st.rerun()
+                    else:
+                        if cu5.button("👤", key=f"dem_user_{u['username']}", help=f"Cambiar a {u['username']} a Usuario Estándar"):
+                            ok_dm, msg_dm = db.update_user_role(u["username"], "usuario")
+                            st.session_state["admin_ai_msg"] = f"✅ {msg_dm}" if ok_dm else msg_dm
+                            st.rerun()
+
+                    if cu6.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
+                        db.delete_user(u["username"], requester_role="superadmin")
+                        st.success(f"Usuario '{u['username']}' eliminado.")
+                        st.rerun()
+            else:
+                # Administrador Interno solo puede eliminar usuarios estándar
+                cu1, cu2, cu3, cu4, cu5 = st.columns([1.2, 1.6, 1.2, 1.0, 0.65], vertical_alignment="center")
+                cu1.markdown(f"**`{u['username']}`**")
+                cu2.write(u["name"])
+                cu3.caption(u["departamento"])
+                cu4.caption(rol_badge)
+                if u_role == "usuario":
+                    if cu5.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
+                        db.delete_user(u["username"], requester_role="admin_interno")
+                        st.success(f"Usuario '{u['username']}' eliminado.")
+                        st.rerun()
+                else:
+                    cu5.caption("🔒")
+
+    # --- D. ZONA PROTEGIDA: LIMPIEZA DE DATOS DE PRUEBA (SOLO ADMINISTRADOR PRINCIPAL) ---
+    if es_superadmin:
+        resumen_op = db.get_resumen_datos_operativos()
+        with st.expander("🧹 Limpieza de Datos de Prueba (Preparar Portal para Producción)", expanded=bool(cleanup_msg)):
+            st.markdown(_html_compact(f"""
+            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px; margin-bottom:10px;">
+                <div style="font-size:12px; font-weight:700; color:#0f294a; margin-bottom:6px;">Estado actual de registros operativos en base de datos:</div>
+                <div style="display:flex; flex-wrap:wrap; gap:7px;">
+                    <span style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">🎫 Tickets: {resumen_op['tickets_total']} ({resumen_op['tickets_abiertos']} abiertos • {resumen_op['tickets_cerrados']} cerrados)</span>
+                    <span style="background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">🚨 Averías: {resumen_op['historial_fallas']}</span>
+                    <span style="background:#dcfce7; border:1px solid #86efac; color:#166534; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">🗓️ Plan ejecutados: {resumen_op['plan_items_ejecutados']}/{resumen_op['plan_items_total']}</span>
+                    <span style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">📜 Accesos: {resumen_op['login_history']}</span>
+                    <span style="background:#eef2ff; border:1px solid #c7d2fe; color:#4338ca; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">📡 Telemetría: {resumen_op['telemetria_equipos']}</span>
+                </div>
+            </div>
+            """), unsafe_allow_html=True)
+
+            st.info(
+                "🛡️ **Qué se conserva siempre intacto:** tu catálogo maestro (Áreas, Salas, Equipos, Departamentos y Logo), "
+                "el **Plan Anual de Mantenimiento (FOR-MAN-102)**, las **Balizas IoT**, los **Perfiles de Sensores**, los **Usuarios** y las **Metas MTTR**."
+            )
+
+            chk_tkt = st.checkbox(
+                "🎫 Eliminar todos los Tickets (Activos/Cerrados) y el Registro de Averías — reinicia KPIs y el contador a TKT-001",
+                value=True,
+                key="admin_chk_clean_tickets"
+            )
+            chk_plan_st = st.checkbox(
+                "🔄 Devolver a 'Pendiente' las tareas del Plan Anual marcadas como Ejecutadas (conserva todo el cronograma anual)",
+                value=False,
+                key="admin_chk_reset_plan_exec"
+            )
+            chk_acc = st.checkbox(
+                "📜 Limpiar el Historial de Accesos (Auditoría)",
+                value=False,
+                key="admin_chk_clean_accesos"
+            )
+            chk_tel = st.checkbox(
+                "📡 Limpiar el historial acumulado de telemetría IoT (conserva las balizas vinculadas)",
+                value=False,
+                key="admin_chk_clean_tel"
+            )
+
+            st.warning("⚠️ **Acción irreversible:** esta limpieza eliminará permanentemente los datos marcados arriba.")
+            cf1, cf2 = st.columns([1.45, 1.35], vertical_alignment="bottom")
+            txt_confirm = cf1.text_input(
+                "Escribe LIMPIAR para habilitar la acción",
+                placeholder="LIMPIAR",
+                key="admin_confirm_limpiar_txt"
+            )
+
+            alguna_opc = any([chk_tkt, chk_plan_st, chk_acc, chk_tel])
+            habilitado_clean = alguna_opc and (txt_confirm.strip().upper() == "LIMPIAR")
+
+            if cf2.button(
+                "⚠️ Confirmar y Ejecutar Limpieza",
+                disabled=not habilitado_clean,
+                use_container_width=True,
+                key="btn_admin_limpiar_datos"
+            ):
+                res_cl = db.limpiar_datos_operativos(
+                    limpiar_tickets_y_fallas=chk_tkt,
+                    reiniciar_ejecutados_plan=chk_plan_st,
+                    limpiar_accesos=chk_acc,
+                    limpiar_telemetria_hist=chk_tel,
+                )
+                st.session_state["ticket_encontrado"] = None
+                st.session_state["cierre_busq_msg"] = None
+                st.session_state["cierre_busq"] = ""
+                st.session_state["scada_ots_sesion"] = 0
+                st.session_state["admin_reset_confirm_limpiar"] = True
+
+                partes_res = []
+                if chk_tkt:
+                    partes_res.append(f"{res_cl['tickets_eliminados']} ticket(s) y {res_cl['fallas_eliminadas']} avería(s) eliminados")
+                if chk_plan_st:
+                    partes_res.append(f"{res_cl['plan_reiniciados']} tarea(s) del Plan devueltas a Pendiente")
+                if chk_acc:
+                    partes_res.append(f"{res_cl['accesos_eliminados']} registro(s) de acceso eliminados")
+                if chk_tel:
+                    partes_res.append(f"{res_cl['telemetria_eliminada']} lectura(s) de telemetría eliminadas")
+
+                st.session_state["admin_cleanup_msg"] = (
+                    f"✅ Limpieza completada ({res_cl['db_type']}): " + " • ".join(partes_res)
+                    + ". Catálogo maestro, Plan Anual, Balizas y Usuarios conservados intactos."
+                )
+                st.rerun()
+
+    st.divider()
     conn, db_type = db.get_connection()
     logs = pd.DataFrame()
     try:
@@ -358,10 +2280,46 @@ def modal_historial_accesos():
     finally:
         conn.close()
 
-    if logs.empty:
-        st.info("No hay registros de acceso todavía.")
+    with st.expander(f"📜 Historial de Accesos (Auditoría — últimos {len(logs)})", expanded=True):
+        if logs.empty:
+            st.info("No hay registros de acceso todavía.")
+        else:
+            _render_tabla_industrial(logs, max_height=320)
+
+
+@st.dialog("⚡ Fórmula y Umbrales (NEMA MG-1 / Baliza Rev. 2.1)", width="large")
+def modal_info_trifasica(tipo):
+    if tipo == "tension":
+        st.subheader("⚡ Desequilibrio de Tensión (% Des. Volt)")
+        st.write("Mide la desviación máxima de las tensiones entre fases respecto al voltaje promedio del sistema trifásico.")
+        st.latex(r"\%\text{Desequilibrio}_V = \frac{\max(|V_{L1-L2} - V_{\text{prom}}|,\; |V_{L2-L3} - V_{\text{prom}}|,\; |V_{L3-L1} - V_{\text{prom}}|)}{V_{\text{prom}}} \times 100")
+        st.markdown("""
+        **Umbrales de Tensión (Norma NEMA MG-1):**
+        * 🟢 **Normal:** `< 1%`
+        * 🟡 **Advertencia:** `1% – 2%` (Aumento de pérdidas térmicas en el motor)
+        * 🔴 **Alarma Crítica:** `> 2%` (Riesgo de sobrecalentamiento severo; requiere reducción de carga o inspección)
+        """)
+    elif tipo == "corriente":
+        st.subheader("🔌 Desbalance de Corriente (% Desb. Corr)")
+        st.write("Mide la asimetría de consumo entre las tres fases del motor o equipo en operación.")
+        st.latex(r"\%\text{Desbalance}_I = \frac{\max(|I_{L1} - I_{\text{prom}}|,\; |I_{L2} - I_{\text{prom}}|,\; |I_{L3} - I_{\text{prom}}|)}{I_{\text{prom}}} \times 100")
+        st.markdown("""
+        **Umbrales de Corriente:**
+        * 🟢 **Normal:** `< 5%`
+        * 🟡 **Advertencia:** `5% – 10%` (Revisar conexiones, contactores o carga mecánica)
+        * 🔴 **Alarma Crítica:** `> 10%` (Posible daño en devanado, contacto quemado o pérdida parcial de fase)
+        """)
     else:
-        st.dataframe(logs, use_container_width=True, hide_index=True)
+        st.subheader("💧 Punto de Rocío y Condensación en Tablero (SHT40)")
+        st.write("La baliza Rev. 2.1 calcula continuamente la temperatura de punto de rocío dentro del gabinete eléctrico usando el sensor SHT40.")
+        st.latex(r"T_{\text{rocío}} = \frac{237.7 \cdot \gamma}{17.27 - \gamma}, \quad \gamma = \frac{17.27 \cdot T}{237.7 + T} + \ln\left(\frac{HR}{100}\right)")
+        st.markdown("""
+        **Umbrales de Margen de Condensación ($\Delta = T_{\text{tablero}} - T_{\text{rocío}}$):**
+        * 🟢 **Seguro:** `> 5.0 °C`
+        * 🟡 **Humedad Alta:** `2.5 – 5.0 °C` (Verificar sellos o resistencia calefactora del tablero)
+        * 🔴 **Riesgo de Condensación:** `≤ 2.5 °C` (Riesgo inminente de humedad en borneras y variadores)
+        """)
+
 
 @st.dialog("ℹ️ Detalle y Fórmula del Indicador (KPI)", width="large")
 def modal_info_kpi(kpi_id):
@@ -412,6 +2370,79 @@ def modal_info_kpi(kpi_id):
         st.code(graphic, language="text")
 
 
+def _cerrar_modal_ejemplos_prod():
+    st.session_state["modal_ejemplos_prod_abierto"] = False
+
+
+@st.dialog("📖 Formatos Aceptados para Cronograma de Producción", width="large", on_dismiss=_cerrar_modal_ejemplos_prod)
+def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None):
+    st.markdown(
+        "El portal detecta **automáticamente** cualquiera de estos **2 formatos** en Excel (`.xlsx`) o CSV (`.csv`). "
+        "El personal de Producción solo debe estructurar su archivo siguiendo una de estas dos plantillas para poder subirlo y cruzarlo con el Plan de Mantenimiento:"
+    )
+
+    tab_f1, tab_f2 = st.tabs(["📄 Formato 1: Lista de Corridas con Fechas", "📅 Formato 2: Tabla Matriz Días 1 al 31"])
+
+    with tab_f1:
+        st.markdown("**Ideal cuando Producción exporta lotes desde un ERP o maneja horarios exactos por corrida.**")
+        df_ej1 = pd.DataFrame([
+            {"Fecha Inicio": "02/11/2026", "Fecha Fin": "03/11/2026", "Hora Inicio": "08:00", "Hora Fin": "17:00", "Área": "Sólido", "Sala": "Compresión 1", "Código": "TAB-01", "Equipo": "Tableteadora 1", "Actividad / Lote": "Corrida Lote 26-104"},
+            {"Fecha Inicio": "04/11/2026", "Fecha Fin": "04/11/2026", "Hora Inicio": "08:00", "Hora Fin": "12:00", "Área": "Sólido", "Sala": "Compresión 1", "Código": "TAB-01", "Equipo": "Tableteadora 1", "Actividad / Lote": "Limpieza y Despeje"},
+            {"Fecha Inicio": "02/11/2026", "Fecha Fin": "06/11/2026", "Hora Inicio": "08:00", "Hora Fin": "17:00", "Área": "Empaque", "Sala": "Área de Estuchado", "Código": "EST-A-01", "Equipo": "Estuchadora A", "Actividad / Lote": "Acondicionamiento L-104"},
+            {"Fecha Inicio": "05/11/2026", "Fecha Fin": "05/11/2026", "Hora Inicio": "13:00", "Hora Fin": "17:00", "Área": "Líquido", "Sala": "Preparación 1", "Código": "TML-01", "Equipo": "Tanque Mezclador L1", "Actividad / Lote": "Fabricación L-26-88"},
+        ])
+        _render_tabla_industrial(df_ej1, center_cols=["Fecha Inicio", "Fecha Fin", "Hora Inicio", "Hora Fin", "Código"], max_height=240)
+        st.markdown("""
+        **Cómo lo lee el software:**
+        * Cada fila indica un bloque en el que el equipo (o sala) estará **OCUPADO** por Producción.
+        * Si `Fecha Fin` se deja vacía, se toma solo el día de `Fecha Inicio`.
+        * Si `Hora Inicio` / `Hora Fin` se dejan vacías, se bloquea la jornada completa (`08:00–17:00`). También se aceptan `AM` (`08:00–12:00`), `PM` (`13:00–17:00`) o formato `8:00 AM` / `5:00 PM`.
+        * El cruce busca coincidencias por **Código**, luego por **Nombre de Equipo** y opcionalmente por **Sala completa**.
+        """)
+        st.download_button(
+            f"📥 Descargar Plantilla Excel — Formato 1 ({mes_plan} {anio_plan})",
+            data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+            file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+            key="dl_tpl_prod_f1_modal"
+        )
+
+    with tab_f2:
+        st.markdown("**Ideal para llenar rápido a mano en Excel con vista mensual completa (similar al FOR-MAN-102).**")
+        df_ej2 = pd.DataFrame([
+            {"Código": "TAB-01", "Equipo / Sala": "Tableteadora 1", "Sala": "Compresión 1", "Área": "Sólido", "1": "", "2": "L-104", "3": "L-104", "4": "AM", "5": "", "6 (Sáb)": "", "7 (Dom)": "", "8": "L-109"},
+            {"Código": "EST-A-01", "Equipo / Sala": "Estuchadora A", "Sala": "Área de Estuchado", "Área": "Empaque", "1": "", "2": "X", "3": "X", "4": "X", "5": "X", "6 (Sáb)": "", "7 (Dom)": "", "8": "X"},
+            {"Código": "TML-01", "Equipo / Sala": "Tanque Mezclador L1", "Sala": "Preparación 1", "Área": "Líquido", "1": "", "2": "", "3": "", "4": "", "5": "PM", "6 (Sáb)": "", "7 (Dom)": "", "8": ""},
+            {"Código": "CAL-01", "Equipo / Sala": "Caldera Industrial", "Sala": "Sala de Calderas", "Área": "Servicios Ind.", "1": "X", "2": "X", "3": "X", "4": "X", "5": "X", "6 (Sáb)": "", "7 (Dom)": "", "8": "X"},
+        ])
+        _render_tabla_industrial(df_ej2, center_cols=["Código", "1", "2", "3", "4", "5", "6 (Sáb)", "7 (Dom)", "8"], max_height=240)
+        st.markdown("""
+        **Códigos admitidos en cada celda del día (1 al 31):**
+        * **Celda vacía** (o `-` / `Libre`): equipo **disponible** todo el día (`08:00–17:00`).
+        * **`X`, número de lote (`L-104`) o cualquier texto**: ocupado jornada completa (`08:00–17:00`).
+        * **`AM`**: ocupado solo en la mañana (`08:00–12:00`), dejando la tarde libre (`13:00–17:00`).
+        * **`PM`**: ocupado solo en la tarde (`13:00–17:00`), dejando la mañana libre (`08:00–12:00`).
+        * **Rango horario exacto** (ej. `09:00-14:00`): bloquea únicamente esas horas.
+        """)
+        st.download_button(
+            f"📥 Descargar Plantilla Excel — Formato 2 Matriz 1–31 ({mes_plan} {anio_plan})",
+            data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+            file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+            key="dl_tpl_prod_f2_modal"
+        )
+
+    st.info(
+        "⚙️ **Reglas del motor automático:** trabaja con **5 técnicos simultáneos** por defecto, prioriza horarios laborales "
+        "de **Lunes a Viernes (08:00–17:00)**, balancea la carga en todo el mes y utiliza **Sábado y Domingo (08:00–17:00)** "
+        "cuando un equipo está ocupado toda la semana por Producción."
+    )
+
+
 @st.dialog("📊 Centro de Exportación Nativo (XLSX + Gráficos)", width="large")
 def modal_exportar_excel():
     matriz = db.get_matriz_solicitudes()
@@ -428,12 +2459,10 @@ def modal_exportar_excel():
     c1, c2 = st.columns(2)
 
     with c1:
-        # 1. Activas
         h1 = ['Código Ticket', 'Fecha Ingreso', 'Hora Ingreso', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Departamento', 'Solicitante', 'Descripción']
         r1 = [[t['codigo'], t['fecha_visual'], t['hora_visual'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['origen'], t['solicitante'], t['descripcion']] for t in t_activos]
         st.download_button("📥 1. Solicitudes Activas (.xlsx)", charts.build_excel_buffer(h1, r1, "Activas"), "Solicitudes_Activas.xlsx", use_container_width=True)
 
-        # 3. Matriz General
         h3 = ['Año', 'Mes', 'Área', 'Creadas', 'Resueltas', 'Pendientes']
         r3 = []
         for a in anios:
@@ -444,7 +2473,6 @@ def modal_exportar_excel():
                     r3.append([a, m, item['area'], cre, res, max(0, cre - res)])
         st.download_button("📥 3. Matriz General Solicitudes (.xlsx)", charts.build_excel_buffer(h3, r3, "Matriz_General"), "Matriz_Solicitudes_General.xlsx", use_container_width=True)
 
-        # 5. Matriz PMP
         h5 = [f"Área \\ Mes ({sel_year})"] + logic.NOMBRES_MESES
         r5 = []
         for area in base_areas:
@@ -457,12 +2485,10 @@ def modal_exportar_excel():
         st.download_button(f"📥 5. Matriz Cumplimiento PMP {sel_year} (.xlsx)", charts.build_excel_buffer(h5, r5, "Matriz_PMP"), f"Matriz_Cumplimiento_PMP_{sel_year}.xlsx", use_container_width=True)
 
     with c2:
-        # 2. Resueltas
         h2 = ['Código Ticket', 'Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Tipo Tarea', 'Tipo Falla', 'Tiempo Total', 'Técnico']
         r2 = [[t['codigo'], t['mes'], t['anio'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['tipo_tarea'], t['tipo_falla'], t['tiempo_total'], t['tecnico']] for t in t_resueltos]
         st.download_button("📥 2. Solicitudes Resueltas (.xlsx)", charts.build_excel_buffer(h2, r2, "Resueltas"), "Solicitudes_Resueltas.xlsx", use_container_width=True)
 
-        # 4. Averías
         h4 = ['Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Detalle / Falla', 'Cant. Averías', 'Tiempo Perdido (hrs)', 'Impacto']
         r4 = [[f['mes'], f['anio'], f['area'], f['sala'], f['equipo'], f['codigo_equipo'], f['detalle'], f['averias'], f['tiempo'], f['impacto']] for f in fallas]
         st.download_button("📥 4. Registro Detallado de Averías (.xlsx)", charts.build_excel_buffer(h4, r4, "Averias"), "Registro_Detallado_Averias.xlsx", use_container_width=True)
@@ -470,7 +2496,6 @@ def modal_exportar_excel():
     st.markdown("### 2. Reportes Visuales (Tabla + Gráfico Nativo de Excel)")
     g1, g2 = st.columns(2)
     with g1:
-        # 6. Tendencia Mensual
         hg1 = ['Mes', 'Creadas', 'Resueltas', 'Pendientes']
         rg1 = []
         for m in logic.NOMBRES_MESES:
@@ -480,7 +2505,6 @@ def modal_exportar_excel():
             rg1.append([m, cre, res, max(0, cre - res)])
         st.download_button(f"📊 6. Gráfico Tendencia Mensual {sel_year}", charts.build_excel_buffer(hg1, rg1, "Tendencia", "bar", f"Tendencia Mensual {sel_year}"), f"Grafico_Tendencia_Mensual_{sel_year}.xlsx", use_container_width=True)
 
-        # 8. Tendencia Global PMP
         hg3 = ['Mes', 'Prev. Prog.', 'Prev. Real.', 'Cumplimiento (%)']
         rg3 = []
         for m in logic.NOMBRES_MESES:
@@ -491,7 +2515,6 @@ def modal_exportar_excel():
         st.download_button(f"📊 8. Gráfico Tendencia Global PMP {sel_year}", charts.build_excel_buffer(hg3, rg3, "PMP_Global", "bar", f"Cumplimiento PMP {sel_year}"), f"Grafico_Tendencia_Global_PMP_{sel_year}.xlsx", use_container_width=True)
 
     with g2:
-        # 7. Distribución por Área
         hg2 = ['Área', 'Creadas', 'Resueltas', 'Pendientes']
         rg2 = []
         for area in base_areas:
@@ -500,7 +2523,6 @@ def modal_exportar_excel():
             rg2.append([area, cre, res, max(0, cre - res)])
         st.download_button(f"📊 7. Gráfico Distribución por Área {sel_year}", charts.build_excel_buffer(hg2, rg2, "Por_Area", "bar", f"Distribución por Área {sel_year}"), f"Grafico_Distribucion_Area_{sel_year}.xlsx", use_container_width=True)
 
-        # 9. Líneas PMP por Área
         hg4 = ['Mes'] + base_areas
         rg4 = []
         for m in logic.NOMBRES_MESES:
@@ -514,55 +2536,1314 @@ def modal_exportar_excel():
 
 
 # ==========================================
+# AUXILIARES VISUALES — SCADA DARK BALIZA REV. 2.1
+# ==========================================
+def _cerrar_modal_checklist_pm():
+    st.session_state["pm_checklist_modal_item"] = None
+
+
+@st.dialog("📋 Checklist Digital de Mantenimiento Preventivo", width="large", on_dismiss=_cerrar_modal_checklist_pm)
+def modal_checklist_pm(plan_item, user):
+    plantillas = db.get_checklist_plantillas()
+    tpl_auto = db.obtener_checklist_para_item(plan_item)
+    titulos_tpl = [t["titulo"] for t in plantillas]
+    idx_tpl = titulos_tpl.index(tpl_auto["titulo"]) if tpl_auto.get("titulo") in titulos_tpl else 0
+
+    cod_lbl = f" ({plan_item['codigo_equipo']})" if plan_item.get("codigo_equipo") else ""
+    st.markdown(
+        f"**Equipo:** `{plan_item['equipo']}{cod_lbl}` &nbsp;•&nbsp; **Área:** {plan_item['area']} "
+        f"&nbsp;•&nbsp; **PM:** {plan_item.get('tipo_pm', 'Mensual')} ({plan_item['mes']} {plan_item['anio']})"
+    )
+
+    sel_tpl_lbl = st.selectbox(
+        "Plantilla de Checklist",
+        titulos_tpl,
+        index=idx_tpl,
+        key=f"chk_tpl_sel_{plan_item['id']}"
+    )
+    tpl_sel = next((t for t in plantillas if t["titulo"] == sel_tpl_lbl), tpl_auto)
+
+    st.divider()
+    st.markdown("**Puntos de Inspección y Ejecución:**")
+    respuestas = []
+    for idx_i, tarea in enumerate(tpl_sel.get("items") or []):
+        rc1, rc2, rc3 = st.columns([2.7, 1.0, 1.3], vertical_alignment="center")
+        rc1.markdown(f"<span style='font-size:13px; color:#0f172a;'><b>{idx_i + 1}.</b> {html.escape(tarea)}</span>", unsafe_allow_html=True)
+        est_i = rc2.selectbox(
+            "Estado",
+            ["OK", "Observación", "N/A"],
+            label_visibility="collapsed",
+            key=f"chk_st_{plan_item['id']}_{idx_i}"
+        )
+        nota_i = rc3.text_input(
+            "Medición / Nota",
+            placeholder="Ej. 480V / 1.8 mm/s...",
+            label_visibility="collapsed",
+            key=f"chk_nt_{plan_item['id']}_{idx_i}"
+        )
+        respuestas.append({"tarea": tarea, "estado": est_i, "nota": nota_i.strip()})
+
+    st.divider()
+    # Repuesto opcional usado durante el PM (descuento automático de inventario)
+    repuestos_inv = db.get_repuestos_inventario()
+    rep_opts = ["(Ninguno — sin consumo de almacén)"] + [
+        f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})"
+        for r in repuestos_inv
+    ]
+    rp1, rp2 = st.columns([2.4, 0.9])
+    sel_rep_lbl = rp1.selectbox("📦 Repuesto / Consumible usado (opcional — descuenta stock)", rep_opts, key=f"chk_rep_{plan_item['id']}")
+    cant_rep = rp2.number_input("Cantidad", min_value=0.0, step=1.0, value=0.0, key=f"chk_rep_qty_{plan_item['id']}")
+
+    # Datos de cierre y firma digital
+    tecs_reales = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+    tec_def = (plan_item.get("tecnico_slot") or user.get("name") or "").strip()
+    if tec_def and tec_def not in tecs_reales:
+        tecs_reales.insert(0, tec_def)
+    if not tecs_reales:
+        tecs_reales = [user.get("name", "Técnico")]
+
+    fc1, fc2, fc3 = st.columns([1.3, 1.3, 0.9])
+    tec_exec = fc1.selectbox("Técnico Ejecutor *", tecs_reales, index=0, key=f"chk_tec_{plan_item['id']}")
+    firma_dig = fc2.text_input("✍️ Firma Digital (Nombre completo / Cód.) *", value=user.get("name", ""), key=f"chk_firma_{plan_item['id']}")
+    dur_real = fc3.number_input("Tiempo real (hrs)", min_value=0.25, max_value=16.0, value=float(plan_item.get("duracion_hrs") or 2.0), step=0.25, key=f"chk_dur_{plan_item['id']}")
+    obs_gen = st.text_area("Observaciones Generales / Recomendaciones", placeholder="Hallazgos, mediciones finales, recomendaciones...", height=75, key=f"chk_obs_{plan_item['id']}")
+
+    bc1, bc2 = st.columns([1.6, 0.9])
+    if bc1.button("✅ Firmar, Completar PM y Generar Comprobante", type="primary", use_container_width=True, key=f"chk_submit_{plan_item['id']}"):
+        if not firma_dig.strip():
+            st.error("Ingresa tu Firma Digital para completar el registro auditable.")
+        else:
+            reps_usados = []
+            if sel_rep_lbl != rep_opts[0] and cant_rep > 0:
+                idx_r_sel = rep_opts.index(sel_rep_lbl) - 1
+                r_sel = repuestos_inv[idx_r_sel]
+                reps_usados.append({
+                    "id": r_sel["id"],
+                    "codigo": r_sel["codigo"],
+                    "nombre": r_sel["nombre"],
+                    "unidad": r_sel["unidad"],
+                    "cantidad": float(cant_rep),
+                })
+
+            h_tot = int(dur_real)
+            m_tot = int(round((dur_real - h_tot) * 60))
+            ok_chk, msg_chk, exec_id = db.completar_checklist_pm(
+                plan_item_id=plan_item["id"],
+                tecnico=tec_exec,
+                firma_digital=firma_dig.strip(),
+                titulo_checklist=tpl_sel["titulo"],
+                respuestas_lista=respuestas,
+                observaciones=obs_gen,
+                repuestos_usados=reps_usados,
+                hora_inicio_str=plan_item.get("hora_inicio") or "08:00 AM",
+                hora_fin_str=plan_item.get("hora_fin") or "10:00 AM",
+                tiempo_total_str=f"{h_tot}h {m_tot}m",
+                tiempo_dec=float(dur_real),
+            )
+            if ok_chk:
+                st.session_state["pm_checklist_modal_item"] = None
+                st.session_state["last_checklist_exec_id"] = exec_id
+                st.session_state["plan_feedback_msg"] = f"✅ {msg_chk}"
+                st.rerun()
+            else:
+                st.error(msg_chk)
+    if bc2.button("Cancelar", use_container_width=True, key=f"chk_cancel_{plan_item['id']}"):
+        st.session_state["pm_checklist_modal_item"] = None
+        st.rerun()
+
+
+def _cerrar_modal_ot_scada():
+    st.session_state["scada_ot_modal_open"] = False
+
+
+@st.dialog("📋 Crear Orden de Trabajo / Solicitud de Mantenimiento", width="large", on_dismiss=_cerrar_modal_ot_scada)
+def modal_crear_ot_scada(eq_sel, perfil_cfg, user, modulos=None):
+    now_t = datetime.now()
+    next_c = db.get_next_ticket_code()
+    alertas = eq_sel.get("alertas") or []
+    es_falla = eq_sel.get("estado") in ("ALARMA", "ADVERTENCIA")
+    mods = modulos or db.get_default_modulos(eq_sel.get("perfil_equipo", "motor"))
+
+    partes_tel = [f"Horómetro: {eq_sel.get('horometro_hrs', 0.0)} hrs"]
+    if mods.get("electrico", True):
+        partes_tel.append(f"V={eq_sel['voltaje_prom']}V (Desb.{eq_sel['desequilibrio_v_pct']}%) / I={eq_sel['corriente_prom']}A (Desb.{eq_sel['desbalance_i_pct']}%) / {eq_sel['potencia_kw']} kW")
+    if mods.get("analogico", False):
+        ai1_cfg = perfil_cfg["ai"]["ai1"]
+        ai1_val = db.escalar_4_20ma(eq_sel.get("ai1_ma", 4.0), ai1_cfg["min"], ai1_cfg["max"])
+        ai1_str = "LAZO ABIERTO" if ai1_val is None else f"{ai1_val} {ai1_cfg['unit']}"
+        partes_tel.append(f"{ai1_cfg['label']}={ai1_str}")
+    if mods.get("rtd", True):
+        partes_tel.append(f"PT100=({eq_sel.get('pt100_1')}°C / {eq_sel.get('pt100_2')}°C)")
+    if mods.get("vibracion", True):
+        partes_tel.append(f"Vib={eq_sel['vibracion_rms']} mm/s")
+    partes_tel.append(f"Tablero SHT40={eq_sel.get('temp_tablero')}°C / {eq_sel.get('humedad_tablero')}%HR")
+
+    if alertas:
+        resumen_default = f"[ALERTA BALIZA {eq_sel['baliza_id']}] " + " | ".join(alertas) + " || " + " | ".join(partes_tel)
+    else:
+        resumen_default = f"[INSPECCIÓN PREVENTIVA BALIZA {eq_sel['baliza_id']}] " + " | ".join(partes_tel)
+
+    st.caption(f"Ticket generado desde Telemetría en Vivo • Baliza `{eq_sel['baliza_id']}` • {now_t.strftime('%d/%m/%Y %I:%M %p')}")
+    c1, c2, c3 = st.columns(3)
+    c1.text_input("Código OT / Ticket", value=next_c, disabled=True)
+    c2.text_input("Equipo", value=eq_sel["equipo"], disabled=True)
+    c3.text_input("Área / Sala", value=f"{eq_sel['area']} • {eq_sel.get('sala', 'Planta')}", disabled=True)
+
+    c4, c5 = st.columns(2)
+    tipo_ot = c4.selectbox(
+        "Tipo de Tarea",
+        ["Correctivo", "Preventivo", "Mejora"],
+        index=0 if es_falla else 1,
+        key="scada_ot_tipo"
+    )
+    solicitante_ot = c5.text_input(
+        "Solicitante",
+        value=f"{user['name']} (Baliza {eq_sel['baliza_id']})",
+        key="scada_ot_sol"
+    )
+    desc_ot = st.text_area("Descripción Técnica y Instantánea de Telemetría", value=resumen_default, height=110, key="scada_ot_desc")
+
+    col_ok, col_cancel = st.columns(2)
+    if col_ok.button("✅ Confirmar y Registrar OT en Portal", type="primary", use_container_width=True):
+        ok, msg = db.create_ticket({
+            "codigo": next_c,
+            "anio": str(now_t.year),
+            "mes": logic.NOMBRES_MESES[now_t.month - 1],
+            "fechaVisual": now_t.strftime("%d/%m/%Y"),
+            "horaVisual": now_t.strftime("%I:%M %p").lstrip("0"),
+            "area": eq_sel["area"],
+            "sala": eq_sel.get("sala") or "Planta",
+            "equipo": eq_sel["equipo"],
+            "codigoEquipo": eq_sel["codigo_equipo"],
+            "solicitante": solicitante_ot.strip() or f"Baliza {eq_sel['baliza_id']}",
+            "codigoEmpleado": "IOT-REV21",
+            "origen": "Mantenimiento",
+            "tipoTarea": tipo_ot,
+            "descripcion": desc_ot.strip()
+        })
+        if ok:
+            st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + 1
+            st.session_state["scada_ot_msg"] = f"✅ Orden de Trabajo **{next_c}** registrada exitosamente en el Portal de Mantenimiento."
+            st.session_state["scada_ot_modal_open"] = False
+            st.rerun()
+        else:
+            st.error(msg)
+    if col_cancel.button("Cancelar", use_container_width=True):
+        st.session_state["scada_ot_modal_open"] = False
+        st.rerun()
+
+
+def _html_compact(html_str):
+    """Elimina líneas en blanco e indentación para evitar que Markdown/CommonMark convierta HTML en bloques de código."""
+    return "\n".join(line.strip() for line in html_str.splitlines() if line.strip())
+
+
+def _render_tabla_industrial(df, heatmap_cols=None, highlight_first_col=False, max_height=420, center_cols=None):
+    """Renderiza un DataFrame con encabezados corporativos Energy & Control y soporte de mapa de calor."""
+    heatmap_set = set(heatmap_cols or [])
+    center_set = set(center_cols or [])
+    cols = list(df.columns)
+
+    th_cells = []
+    for idx_c, col in enumerate(cols):
+        cls_attr = ' class="ec-th-area"' if (highlight_first_col and idx_c == 0) else ""
+        align_style = ' style="text-align:center;"' if (col in heatmap_set or col in center_set) else ""
+        th_cells.append(f"<th{cls_attr}{align_style}>{html.escape(str(col))}</th>")
+
+    body_rows = []
+    for _, row in df.iterrows():
+        tds = []
+        for idx_c, col in enumerate(cols):
+            raw_val = row[col]
+            val_str = "" if pd.isna(raw_val) else str(raw_val)
+            safe_val = html.escape(val_str)
+
+            if highlight_first_col and idx_c == 0:
+                tds.append(f'<td class="ec-col-area">{safe_val}</td>')
+            elif col in heatmap_set:
+                if val_str == "N/A" or "%" not in val_str:
+                    st_cell = "background-color:#f8fafc; color:#94a3b8; text-align:center; font-weight:500;"
+                else:
+                    try:
+                        pct = int(val_str.split("%")[0])
+                    except Exception:
+                        pct = 0
+                    if pct >= 90:
+                        st_cell = "background-color:#dcfce7; color:#166534; text-align:center; font-weight:700;"
+                    elif pct >= 70:
+                        st_cell = "background-color:#fef3c7; color:#92400e; text-align:center; font-weight:700;"
+                    else:
+                        st_cell = "background-color:#fee2e2; color:#991b1b; text-align:center; font-weight:700;"
+                tds.append(f'<td style="{st_cell}">{safe_val}</td>')
+            else:
+                align_style = ' style="text-align:center;"' if col in center_set else ""
+                tds.append(f"<td{align_style}>{safe_val}</td>")
+        body_rows.append(f"<tr>{''.join(tds)}</tr>")
+
+    table_html = _html_compact(f"""
+    <div class="ec-table-wrap" style="max-height:{max_height}px;">
+        <table class="ec-table">
+            <thead><tr>{''.join(th_cells)}</tr></thead>
+            <tbody>{''.join(body_rows)}</tbody>
+        </table>
+    </div>
+    """)
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+def _badge_tipo_pm_html(tipo_pm, codigo_frec=""):
+    """Retorna píldoras HTML de alto contraste para los tipos de mantenimiento preventivo (M, B, T, S, A, W)."""
+    estilos = {
+        "W": ("#ecfeff", "#a5f3fc", "#0e7490", "Semanal"),
+        "M": ("#e0f2fe", "#7dd3fc", "#0369a1", "Mensual"),
+        "B": ("#faf5ff", "#e9d5ff", "#7e22ce", "Bimensual"),
+        "T": ("#fff7ed", "#fed7aa", "#c2410c", "Trimestral"),
+        "S": ("#ecfdf5", "#a7f3d0", "#047857", "Semestral"),
+        "A": ("#fef2f2", "#fecaca", "#b91c1c", "Anual"),
+        "P": ("#f1f5f9", "#cbd5e1", "#334155", "Preventivo"),
+    }
+    cods = [c.strip().upper() for c in str(codigo_frec or "").split("+") if c.strip()]
+    if not cods:
+        cod_p, _ = db.parse_frecuencia_pm(tipo_pm)
+        cods = [c.strip().upper() for c in str(cod_p or "P").split("+") if c.strip()]
+
+    pills = []
+    for c in cods:
+        bg, bd, fg, lbl = estilos.get(c, ("#f1f5f9", "#cbd5e1", "#334155", str(tipo_pm or "Preventivo")))
+        pills.append(
+            f'<span style="display:inline-flex; align-items:center; gap:4px; background:{bg}; border:1px solid {bd}; '
+            f'color:{fg}; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap;">'
+            f'{html.escape(lbl)} ({html.escape(c)})</span>'
+        )
+    return " ".join(pills)
+
+
+def _inject_scada_css():
+    st.markdown(_html_compact("""
+    <style>
+        /* Ocultar el espacio vertical de los marcadores de Monitorización */
+        div[data-testid="stElementContainer"]:has(.scada-root-marker),
+        div[data-testid="stElementContainer"]:has(.scada-ot-box),
+        div.element-container:has(.scada-root-marker),
+        div.element-container:has(.scada-ot-box) {
+            height: 0 !important;
+            min-height: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+        }
+        /* Contenedor raíz Monitorización en Vivo (Claro Industrial Pulido) */
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"] > div > div[data-testid="stMarkdown"] .scada-root-marker),
+        div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-root-marker),
+        div[data-testid="stVerticalBlock"]:has(> div > div.stMarkdown .scada-root-marker) {
+            background-color: #f8fafc !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 18px !important;
+            padding: 20px 22px 20px 22px !important;
+            box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05) !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"] > div > div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-root-marker) {
+            border: none !important;
+            padding: 0 !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+            background-color: transparent !important;
+        }
+        .scada-mono {
+            font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace !important;
+        }
+        /* Selector de equipo Claro Industrial (44px, borde definido, foco cian) */
+        .st-key-scada_eq_selector [data-baseweb="select"] > div {
+            background-color: #ffffff !important;
+            border: 1.5px solid #94a3b8 !important;
+            border-radius: 10px !important;
+            min-height: 44px !important;
+            height: 44px !important;
+            color: #0f172a !important;
+            font-weight: 700 !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05) !important;
+        }
+        .st-key-scada_eq_selector [data-baseweb="select"] > div:hover,
+        .st-key-scada_eq_selector [data-baseweb="select"] > div:focus-within {
+            border-color: #0284c7 !important;
+            box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.16) !important;
+        }
+        .st-key-scada_eq_selector [data-testid="stSelectbox"] span,
+        .st-key-scada_eq_selector [data-testid="stSelectbox"] input {
+            color: #0f172a !important;
+            font-weight: 700 !important;
+        }
+        /* Botón rápido Configurar Balizas (44px, solo Admin) */
+        .st-key-btn_scada_cfg_balizas button {
+            background-color: #ffffff !important;
+            border: 1.5px solid #cbd5e1 !important;
+            color: #0f294a !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+            min-height: 44px !important;
+            height: 44px !important;
+        }
+        .st-key-btn_scada_cfg_balizas button:hover {
+            border-color: #0284c7 !important;
+            background-color: #e0f2fe !important;
+        }
+        /* Botón Pausar / Reanudar Telemetría (44px) */
+        .st-key-btn_scada_pause button {
+            background-color: #ffffff !important;
+            border: 1.5px solid #cbd5e1 !important;
+            color: #0f172a !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+            min-height: 44px !important;
+            height: 44px !important;
+        }
+        .st-key-btn_scada_pause button p {
+            color: #0f172a !important;
+            font-weight: 700 !important;
+        }
+        .st-key-btn_scada_pause button:hover {
+            border-color: #0284c7 !important;
+            background-color: #f0f9ff !important;
+        }
+        /* Botón Simular Falla Crítica (Rojo-Naranja de alerta real) */
+        .st-key-btn_scada_fault button {
+            background: linear-gradient(90deg, #dc2626 0%, #ea580c 100%) !important;
+            border: none !important;
+            color: #ffffff !important;
+            border-radius: 10px !important;
+            font-weight: 700 !important;
+            min-height: 44px !important;
+            height: 44px !important;
+            box-shadow: 0 4px 14px rgba(220, 38, 38, 0.28) !important;
+        }
+        .st-key-btn_scada_fault button p {
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
+        .st-key-btn_scada_fault button:hover {
+            filter: brightness(1.06) !important;
+        }
+        /* Tarjetas de Gráficos Claro Industrial */
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"] > div > div[data-testid="stMarkdown"] .scada-chart-card),
+        div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-chart-card),
+        div[data-testid="stVerticalBlock"]:has(> div > div.stMarkdown .scada-chart-card) {
+            background-color: #ffffff !important;
+            border: 1px solid #e2e8f0 !important;
+            border-radius: 14px !important;
+            padding: 16px 18px 8px 18px !important;
+            margin-top: 8px !important;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"] > div > div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-chart-card) {
+            border: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            box-shadow: none !important;
+        }
+        /* Tarjeta Diagnóstico Automático y Botón Crear OT */
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(> div > div[data-testid="stVerticalBlock"] > div > div[data-testid="stMarkdown"] .scada-ot-box),
+        div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-ot-box),
+        div[data-testid="stVerticalBlock"]:has(> div > div.stMarkdown .scada-ot-box) {
+            background-color: #ffffff !important;
+            border: 1px solid #cbd5e1 !important;
+            border-left: 4px solid #0284c7 !important;
+            border-radius: 14px !important;
+            padding: 16px 20px !important;
+            margin-top: 8px !important;
+            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05) !important;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"] > div > div[data-testid="stVerticalBlock"]:has(> div > div[data-testid="stMarkdown"] .scada-ot-box) {
+            border: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            box-shadow: none !important;
+        }
+        .st-key-btn_scada_crear_ot button {
+            background: linear-gradient(135deg, #0f294a 0%, #0284c7 100%) !important;
+            border: none !important;
+            color: #ffffff !important;
+            font-weight: 800 !important;
+            border-radius: 12px !important;
+            min-height: 48px !important;
+            height: 48px !important;
+            box-shadow: 0 4px 14px rgba(2, 132, 199, 0.28) !important;
+        }
+        .st-key-btn_scada_crear_ot button p {
+            color: #ffffff !important;
+            font-weight: 800 !important;
+        }
+        /* Tarjetas HTML puras Claro Industrial */
+        .sc-card {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 16px 18px;
+            margin-bottom: 14px;
+            color: #0f172a;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+        }
+        .sc-subcard {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 12px 14px;
+        }
+        .sc-mini {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 9px;
+            padding: 10px 8px;
+            text-align: center;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+        }
+        .sc-pill-ok {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #047857;
+            padding: 4px 11px; border-radius: 999px;
+            font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+        }
+        .sc-pill-warn {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            color: #b45309;
+            padding: 4px 11px; border-radius: 999px;
+            font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+        }
+        .sc-pill-err {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #b91c1c;
+            padding: 4px 11px; border-radius: 999px;
+            font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+        }
+        .sc-pill-cyan {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #e0f2fe;
+            border: 1px solid #7dd3fc;
+            color: #0369a1;
+            padding: 4px 11px; border-radius: 999px;
+            font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+        }
+        .sc-pill-slate {
+            display: inline-flex; align-items: center; gap: 5px;
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            color: #334155;
+            padding: 3px 9px; border-radius: 7px;
+            font-size: 11px; font-weight: 600;
+        }
+        .sc-bar-track {
+            width: 100%; height: 8px; background: #e2e8f0;
+            border-radius: 999px; overflow: hidden; margin: 9px 0 7px 0;
+        }
+        .sc-bar-fill {
+            height: 100%; border-radius: 999px;
+            transition: width 0.35s ease;
+        }
+        .sc-led-off {
+            width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+            background: radial-gradient(circle at 35% 35%, #cbd5e1, #94a3b8);
+            border: 1px solid #cbd5e1;
+        }
+        .sc-led-green {
+            width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+            background: radial-gradient(circle at 35% 35%, #34d399, #059669);
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.55);
+        }
+        .sc-led-red {
+            width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+            background: radial-gradient(circle at 35% 35%, #f87171, #dc2626);
+            box-shadow: 0 0 10px rgba(220, 38, 38, 0.65);
+        }
+        .sc-led-amber {
+            width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+            background: radial-gradient(circle at 35% 35%, #fbbf24, #d97706);
+            box-shadow: 0 0 8px rgba(217, 119, 6, 0.55);
+        }
+        .sc-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .sc-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .sc-grid-ai { display: grid; grid-template-columns: 195px 1fr; gap: 14px; align-items: stretch; }
+        @media (max-width: 900px) {
+            .sc-grid-2, .sc-grid-3, .sc-grid-ai { grid-template-columns: 1fr; }
+        }
+    </style>
+    """), unsafe_allow_html=True)
+
+
+def _scada_status_color_ai(val, cfg_ai):
+    if val is None:
+        return "#dc2626", "LAZO ABIERTO"
+    if ("alarm_low" in cfg_ai and val <= cfg_ai["alarm_low"]) or ("alarm_high" in cfg_ai and val >= cfg_ai["alarm_high"]):
+        return "#dc2626", "CRÍTICO"
+    if ("warn_low" in cfg_ai and val <= cfg_ai["warn_low"]) or ("warn_high" in cfg_ai and val >= cfg_ai["warn_high"]):
+        return "#d97706", "ADVERTENCIA"
+    return "#059669", "ÓPTIMO"
+
+
+def _render_scada_header_html(estado, pausado):
+    if pausado:
+        pill = '<span class="sc-pill-warn scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#d97706;display:inline-block;"></span> PAUSADO</span>'
+    elif estado == "ALARMA":
+        pill = '<span class="sc-pill-err scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#dc2626;box-shadow:0 0 6px rgba(220,38,38,0.6);display:inline-block;"></span> ALARMA CRÍTICA</span>'
+    elif estado == "ADVERTENCIA":
+        pill = '<span class="sc-pill-warn scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#d97706;box-shadow:0 0 6px rgba(217,119,6,0.5);display:inline-block;"></span> ADVERTENCIA</span>'
+    else:
+        pill = '<span class="sc-pill-ok scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 6px rgba(16,185,129,0.6);display:inline-block;"></span> EN LÍNEA</span>'
+
+    return _html_compact(f"""
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding-bottom:14px; border-bottom:1px solid #e2e8f0; margin-bottom:14px;">
+        <div style="display:flex; align-items:center; gap:12px;">
+            <div style="width:42px; height:42px; border-radius:11px; background:linear-gradient(135deg,#0f294a 0%,#0284c7 100%); display:flex; align-items:center; justify-content:center; box-shadow:0 3px 10px rgba(2,132,199,0.25);">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+            </div>
+            <div>
+                <div style="display:flex; align-items:center; gap:9px; flex-wrap:wrap;">
+                    <span style="font-size:1.25rem; font-weight:800; color:#0f172a; letter-spacing:-0.2px;">Energy &amp; Control</span>
+                    <span class="sc-pill-cyan scada-mono" style="padding:2px 9px; font-size:10.5px;">BALIZA REV. 2.1</span>
+                </div>
+                <div style="font-size:12px; color:#64748b; margin-top:2px;">Ingeniería • Automatización • Diagnóstico</div>
+            </div>
+        </div>
+        <div>{pill}</div>
+    </div>
+    """)
+
+
+def _render_scada_top_kpis_html(item, pausado):
+    _, etiqueta_red, _ = db.evaluar_nivel_tension(item["voltaje_prom"])
+    freq = round(float(item.get("frecuencia_hz", 60.0)))
+    horo = float(item.get("horometro_hrs", 0.0))
+    pm_int = float(item.get("pm_intervalo_hrs", 2000.0))
+    rest = max(0.0, round(pm_int - horo, 1))
+    pct_pm = min(100.0, max(0.0, (horo / pm_int) * 100.0)) if pm_int > 0 else 0.0
+
+    if rest <= 50.0:
+        pm_pill = '<span class="sc-pill-err scada-mono">PM VENCIDO</span>'
+    elif rest <= 150.0:
+        pm_pill = '<span class="sc-pill-warn scada-mono">PM PRÓXIMO</span>'
+    else:
+        pm_pill = '<span class="sc-pill-ok scada-mono">PMP AL DÍA</span>'
+
+    arr = int(item.get("arranques_hr", 0))
+    if arr >= 7:
+        arr_pill = '<span class="sc-pill-err">Alto (Ciclado)</span>'
+    elif arr >= 5:
+        arr_pill = '<span class="sc-pill-warn">Elevado</span>'
+    else:
+        arr_pill = '<span class="sc-pill-ok">Normal</span>'
+
+    t_tab = float(item.get("temp_tablero", 28.0))
+    rh_tab = float(item.get("humedad_tablero", 50.0))
+    dp_tab = float(item.get("punto_rocio", 16.5))
+    margen_dp = round(t_tab - dp_tab, 1)
+    if margen_dp <= 2.5:
+        cond_pill = '<span class="sc-pill-err scada-mono">RIESGO CONDENSACIÓN</span>'
+    elif margen_dp <= 5.0:
+        cond_pill = '<span class="sc-pill-warn scada-mono">HUMEDAD ALTA</span>'
+    else:
+        cond_pill = '<span class="sc-pill-ok scada-mono">SIN CONDENSACIÓN</span>'
+
+    sync_txt = f"Pausado ({item['timestamp']})" if pausado else "Hace 2s"
+
+    return _html_compact(f"""
+    <div class="sc-grid-2" style="margin-bottom:14px;">
+        <div class="sc-card" style="margin-bottom:0; border-top:3px solid #0f294a;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:11px; font-weight:700; color:#64748b; letter-spacing:0.7px;">ID DE BALIZA / NODO</span>
+                <span class="sc-pill-cyan scada-mono">{etiqueta_red} • {freq}Hz</span>
+            </div>
+            <div class="scada-mono" style="font-size:1.35rem; font-weight:800; color:#0f172a; margin-bottom:12px;">{item['baliza_id']}</div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <span class="sc-pill-slate">Área: {item.get('sala') or item['area']}</span>
+                <span class="scada-mono" style="font-size:11.5px; color:#64748b;">CT: {item.get('ct_ratio', '100A / 333mV')}</span>
+            </div>
+        </div>
+
+        <div class="sc-card" style="margin-bottom:0; border-top:3px solid #0284c7;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <span style="font-size:11px; font-weight:700; color:#64748b; letter-spacing:0.7px;">HORÓMETRO REAL (PMP)</span>
+                {pm_pill}
+            </div>
+            <div style="display:flex; align-items:baseline; gap:7px; margin-bottom:8px;">
+                <span class="scada-mono" style="font-size:1.55rem; font-weight:800; color:#0f172a;">{horo:,.1f}</span>
+                <span style="font-size:12.5px; color:#64748b;">hrs</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-bottom:4px;">
+                <span style="color:#64748b;">Próximo PM ({pm_int:,.0f} h)</span>
+                <span class="scada-mono" style="color:#0284c7; font-weight:700;">{rest:,.1f} h rest.</span>
+            </div>
+            <div class="sc-bar-track" style="margin:4px 0 0 0;">
+                <div class="sc-bar-fill" style="width:{pct_pm:.1f}%; background:linear-gradient(90deg,#0284c7,#10b981);"></div>
+            </div>
+        </div>
+
+        <div class="sc-card" style="margin-bottom:0; border-top:3px solid #0ea5e9;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:11px; font-weight:700; color:#64748b; letter-spacing:0.7px;">ARRANQUES / HORA</span>
+                <span style="font-size:11.5px; color:#64748b;">Detección Inrush</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <div style="display:flex; align-items:baseline; gap:7px;">
+                    <span class="scada-mono" style="font-size:1.55rem; font-weight:800; color:#0f172a;">{arr}</span>
+                    <span style="font-size:12.5px; color:#64748b;">arranques/h</span>
+                </div>
+                {arr_pill}
+            </div>
+            <div style="font-size:11.5px; color:#64748b;">
+                Sincronización NTP/RTC: <span class="scada-mono" style="color:#0284c7; font-weight:700;">{sync_txt}</span>
+            </div>
+        </div>
+
+        <div class="sc-card" style="margin-bottom:0; border-top:3px solid #10b981;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:11px; font-weight:700; color:#64748b; letter-spacing:0.7px;">AMBIENTE TABLERO (SHT40)</span>
+                {cond_pill}
+            </div>
+            <div class="sc-grid-3">
+                <div class="sc-mini" style="background:#f8fafc;">
+                    <div style="font-size:10.5px; color:#64748b; margin-bottom:4px;">Temp.</div>
+                    <div class="scada-mono" style="font-size:1.05rem; font-weight:800; color:#0f172a;">{t_tab:.1f}°C</div>
+                </div>
+                <div class="sc-mini" style="background:#f8fafc;">
+                    <div style="font-size:10.5px; color:#64748b; margin-bottom:4px;">Humedad</div>
+                    <div class="scada-mono" style="font-size:1.05rem; font-weight:800; color:#0f172a;">{rh_tab:.1f}%</div>
+                </div>
+                <div class="sc-mini" style="background:#f0f9ff; border-color:#bae6fd;">
+                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:4px;">Pto. Rocío</div>
+                    <div class="scada-mono" style="font-size:1.05rem; font-weight:800; color:#0284c7;">{dp_tab:.1f}°C</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    """)
+
+
+def _render_scada_electric_html(item):
+    dv = float(item["desequilibrio_v_pct"])
+    di = float(item["desbalance_i_pct"])
+    if dv > 2.0 or di > 10.0:
+        nema_pill = '<span class="sc-pill-err scada-mono">NEMA MG-1: ALARMA</span>'
+    elif dv >= 1.0 or di >= 5.0:
+        nema_pill = '<span class="sc-pill-warn scada-mono">NEMA MG-1: ADVERTENCIA</span>'
+    else:
+        nema_pill = '<span class="sc-pill-ok scada-mono">NEMA MG-1: ÓPTIMO</span>'
+
+    col_dv = "#dc2626" if dv > 2.0 else ("#d97706" if dv >= 1.0 else "#059669")
+    col_di = "#dc2626" if di > 10.0 else ("#d97706" if di >= 5.0 else "#059669")
+    freq = float(item.get("frecuencia_hz", 60.0))
+    kwh = float(item.get("kwh_acum", 14598.0))
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div style="display:flex; align-items:center; gap:11px;">
+                <div style="width:36px; height:36px; border-radius:9px; background:#e0f2fe; border:1px solid #7dd3fc; display:flex; align-items:center; justify-content:center;">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2.2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                </div>
+                <div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                        Bloque Eléctrico Trifásico <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#0284c7;">(ATM90E32AS • Aislado 6.4 mm)</span>
+                    </div>
+                    <div style="font-size:11.8px; color:#64748b;">Monitoreo RMS de fases L1/L2/L3, desbalance NEMA MG-1 y calidad de energía</div>
+                </div>
+            </div>
+            {nema_pill}
+        </div>
+
+        <div class="sc-grid-2">
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <span style="font-size:12.5px; font-weight:700; color:#334155;">Voltajes Línea-Línea (V)</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">AC RMS</span>
+                </div>
+                <div class="sc-grid-3">
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#0284c7; font-weight:700;">V-L1</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['v_l1_l2']:.1f}</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#059669; font-weight:700;">V-L2</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['v_l2_l3']:.1f}</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#d97706; font-weight:700;">V-L3</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['v_l3_l1']:.1f}</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <span style="font-size:12.5px; font-weight:700; color:#334155;">Corrientes por Fase (A)</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">CTs 333 mV</span>
+                </div>
+                <div class="sc-grid-3">
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#0284c7; font-weight:700;">I-L1</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['i_l1']:.1f}</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#059669; font-weight:700;">I-L2</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['i_l2']:.1f}</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div class="scada-mono" style="font-size:10.5px; color:#d97706; font-weight:700;">I-L3</div>
+                        <div class="scada-mono" style="font-size:1.18rem; font-weight:800; color:#0f172a; margin-top:3px;">{item['i_l3']:.1f}</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <span style="font-size:12.5px; font-weight:700; color:#334155;">Desbalance de Fases</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">NEMA MG-1</span>
+                </div>
+                <div class="sc-grid-2" style="gap:10px;">
+                    <div class="sc-mini" style="text-align:left; padding:10px 14px;">
+                        <div style="font-size:11px; color:#64748b;">Desb. Voltaje</div>
+                        <div class="scada-mono" style="font-size:1.25rem; font-weight:800; color:{col_dv}; margin-top:3px;">{dv:.2f}%</div>
+                    </div>
+                    <div class="sc-mini" style="text-align:left; padding:10px 14px;">
+                        <div style="font-size:11px; color:#64748b;">Desb. Corriente</div>
+                        <div class="scada-mono" style="font-size:1.25rem; font-weight:800; color:{col_di}; margin-top:3px;">{di:.2f}%</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <span style="font-size:12.5px; font-weight:700; color:#334155;">Potencia y Energía</span>
+                    <span class="scada-mono" style="font-size:11.5px; font-weight:700; color:#0284c7;">{freq:.2f} Hz</span>
+                </div>
+                <div class="sc-grid-3">
+                    <div class="sc-mini">
+                        <div style="font-size:10.5px; color:#64748b;">Activa</div>
+                        <div class="scada-mono" style="font-size:1.12rem; font-weight:800; color:#0f172a; margin-top:2px;">{item['potencia_kw']:.1f}</div>
+                        <div style="font-size:10px; color:#64748b;">kW</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div style="font-size:10.5px; color:#64748b;">F. Pot.</div>
+                        <div class="scada-mono" style="font-size:1.12rem; font-weight:800; color:#059669; margin-top:2px;">{item['factor_potencia']:.2f}</div>
+                        <div style="font-size:10px; color:#64748b;">cos φ</div>
+                    </div>
+                    <div class="sc-mini">
+                        <div style="font-size:10.5px; color:#64748b;">Acum.</div>
+                        <div class="scada-mono" style="font-size:1.12rem; font-weight:800; color:#0284c7; margin-top:2px;">{kwh:,.0f}</div>
+                        <div style="font-size:10px; color:#64748b;">kWh</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    """)
+
+
+def _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=True):
+    ai1_cfg = perfil_cfg["ai"]["ai1"]
+    ma1 = float(item.get("ai1_ma", 4.0))
+    val1 = db.escalar_4_20ma(ma1, ai1_cfg["min"], ai1_cfg["max"])
+    col1, _ = _scada_status_color_ai(val1, ai1_cfg)
+
+    span1 = max(0.001, ai1_cfg["max"] - ai1_cfg["min"])
+    fill_pct = 0.0 if val1 is None else max(3.0, min(100.0, ((val1 - ai1_cfg["min"]) / span1) * 100.0))
+    high_pos = max(5.0, min(95.0, ((perfil_cfg.get("tank_high", ai1_cfg["max"] * 0.85) - ai1_cfg["min"]) / span1) * 100.0))
+    low_pos = max(5.0, min(95.0, ((perfil_cfg.get("tank_low", ai1_cfg["min"] + span1 * 0.2) - ai1_cfg["min"]) / span1) * 100.0))
+
+    if col1 == "#dc2626":
+        liq_grad = "linear-gradient(180deg, #f87171 0%, #dc2626 100%)"
+        pill_cls = "sc-pill-err"
+        pill_txt = "NIVEL CRÍTICO" if perfil_cfg.get("widget_tipo") == "tank" else "ALARMA AI1"
+    elif col1 == "#d97706":
+        liq_grad = "linear-gradient(180deg, #fbbf24 0%, #d97706 100%)"
+        pill_cls = "sc-pill-warn"
+        pill_txt = "PRECAUCIÓN"
+    else:
+        liq_grad = "linear-gradient(180deg, #38bdf8 0%, #0284c7 100%)"
+        pill_cls = "sc-pill-ok"
+        pill_txt = "NIVEL ÓPTIMO" if perfil_cfg.get("widget_tipo") == "tank" else "RANGO ÓPTIMO"
+
+    val1_disp = "ERR" if val1 is None else (f"{val1:.1f}{ai1_cfg['unit']}" if ai1_cfg["unit"] == "%" else f"{val1:.1f} {ai1_cfg['unit']}")
+
+    ai_cards = []
+    for k in ["ai1", "ai2", "ai3", "ai4"]:
+        c_ai = perfil_cfg["ai"][k]
+        ma = float(item.get(f"{k}_ma", 4.0))
+        v = db.escalar_4_20ma(ma, c_ai["min"], c_ai["max"])
+        col, _ = _scada_status_color_ai(v, c_ai)
+        span = max(0.001, c_ai["max"] - c_ai["min"])
+        pct = 0.0 if v is None else max(0.0, min(100.0, ((v - c_ai["min"]) / span) * 100.0))
+
+        if v is None:
+            v_str = "LAZO AB."
+        elif c_ai["max"] >= 500:
+            v_str = f"{v:,.0f}"
+        elif c_ai["max"] >= 80:
+            v_str = f"{v:.0f}"
+        else:
+            v_str = f"{v:.1f}"
+
+        bar_bg = "linear-gradient(90deg, #0284c7, #10b981)" if col == "#059669" else (
+            "linear-gradient(90deg, #d97706, #fbbf24)" if col == "#d97706" else "linear-gradient(90deg, #dc2626, #f87171)"
+        )
+
+        ai_cards.append(f"""
+        <div class="sc-subcard" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+                <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+                    <div>
+                        <div class="scada-mono" style="font-size:11px; font-weight:700; color:#0284c7;">{k.upper()}</div>
+                        <div style="font-size:13px; font-weight:700; color:#0f172a; margin-top:2px;">{c_ai['label']}</div>
+                    </div>
+                    <div style="display:flex; align-items:baseline; gap:4px;">
+                        <span class="scada-mono" style="font-size:1.35rem; font-weight:800; color:{'#dc2626' if col=='#dc2626' else '#0f172a'};">{v_str}</span>
+                        <span style="font-size:11.5px; color:#64748b;">{c_ai['unit']}</span>
+                    </div>
+                </div>
+                <div class="sc-bar-track">
+                    <div class="sc-bar-fill" style="width:{pct:.1f}%; background:{bar_bg};"></div>
+                </div>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:11px; color:#64748b;">
+                <span class="scada-mono">Lazo: <b style="color:#334155;">{ma:.2f} mA</b></span>
+                <span class="scada-mono">{c_ai['min']:g}-{c_ai['max']:g} {c_ai['unit']}</span>
+            </div>
+        </div>
+        """)
+
+    if mostrar_tanque:
+        body_ai = f"""
+        <div class="sc-grid-ai">
+            <div class="sc-subcard" style="display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding:14px 12px;">
+                <div style="text-align:center;">
+                    <div class="scada-mono" style="font-size:10.5px; font-weight:800; color:#0284c7; letter-spacing:0.6px;">{perfil_cfg.get('widget_titulo', 'NIVEL PROCESO')}</div>
+                    <div class="scada-mono" style="font-size:1.55rem; font-weight:800; color:#0f172a; margin-top:2px;">{val1_disp}</div>
+                </div>
+                <div style="position:relative; width:104px; height:158px; border:2px solid #94a3b8; border-radius:14px; background:#ffffff; overflow:hidden; margin:12px 0; box-shadow:inset 0 2px 6px rgba(15,23,42,0.06);">
+                    <div style="position:absolute; bottom:0; left:0; right:0; height:{fill_pct:.1f}%; background:{liq_grad}; border-top:3px solid rgba(255,255,255,0.65); transition:height 0.4s ease;"></div>
+                    <div style="position:absolute; bottom:{high_pos:.1f}%; left:0; right:0; border-top:1.5px dashed #d97706;">
+                        <span class="scada-mono" style="position:absolute; right:4px; bottom:2px; font-size:9px; font-weight:800; color:#b45309; background:rgba(255,255,255,0.85); padding:0 3px; border-radius:3px;">{perfil_cfg.get('tank_high_label', 'ALTO')}</span>
+                    </div>
+                    <div style="position:absolute; bottom:{low_pos:.1f}%; left:0; right:0; border-top:1.5px dashed #dc2626;">
+                        <span class="scada-mono" style="position:absolute; right:4px; bottom:2px; font-size:9px; font-weight:800; color:#b91c1c; background:rgba(255,255,255,0.85); padding:0 3px; border-radius:3px;">{perfil_cfg.get('tank_low_label', 'BAJO')}</span>
+                    </div>
+                </div>
+                <div style="text-align:center;">
+                    <span class="{pill_cls} scada-mono" style="font-size:10px; padding:3px 10px;">{pill_txt}</span>
+                    <div class="scada-mono" style="font-size:11px; color:#64748b; margin-top:6px;">{ma1:.2f} mA</div>
+                </div>
+            </div>
+
+            <div class="sc-grid-2">
+                {''.join(ai_cards)}
+            </div>
+        </div>
+        """
+    else:
+        body_ai = f"""
+        <div class="sc-grid-2">
+            {''.join(ai_cards)}
+        </div>
+        """
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="margin-bottom:14px;">
+            <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                Entradas Analógicas Universales <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#0284c7;">(AI1–AI4 • ADS1115 16-bit)</span>
+            </div>
+            <div style="font-size:11.8px; color:#64748b;">Lazo industrial 4–20 mA con alimentación interna 24 V DC</div>
+        </div>
+        {body_ai}
+    </div>
+    """)
+
+
+def _render_scada_rtd_html(item, perfil_cfg):
+    rtd_cards = []
+    for pt_k, tag in [("pt100_1", "PT100-1"), ("pt100_2", "PT100-2")]:
+        c_pt = perfil_cfg["pt100"][pt_k]
+        val = float(item.get(pt_k, 0.0))
+        al_lo = c_pt.get("alarm_low")
+        wn_lo = c_pt.get("warn_low")
+        wn_hi = c_pt.get("warn_high")
+        al_hi = c_pt.get("alarm_high")
+
+        min_sc = float(c_pt.get("min_scale", -40.0 if (al_lo is not None and float(al_lo) < 0) else 0.0))
+        max_sc = float(c_pt.get("max_scale", 300.0))
+        if max_sc <= min_sc:
+            max_sc = min_sc + 100.0
+        pct = max(3.0, min(100.0, ((val - min_sc) / (max_sc - min_sc)) * 100.0))
+
+        is_al = (al_hi is not None and val >= float(al_hi)) or (al_lo is not None and val <= float(al_lo))
+        is_wn = (not is_al) and ((wn_hi is not None and val >= float(wn_hi)) or (wn_lo is not None and val <= float(wn_lo)))
+
+        if is_al:
+            val_col = "#dc2626"
+            grad = "linear-gradient(90deg, #f59e0b, #dc2626)"
+        elif is_wn:
+            val_col = "#d97706"
+            grad = "linear-gradient(90deg, #fbbf24, #d97706)"
+        else:
+            val_col = "#0f172a"
+            grad = "linear-gradient(90deg, #0284c7, #10b981)"
+
+        if al_lo is not None and al_hi is not None:
+            rango_txt = f"Seguro: {float(al_lo):g} a {float(al_hi):g} °C"
+        elif al_lo is not None:
+            rango_txt = f"Mín: {float(al_lo):g} °C"
+        elif al_hi is not None:
+            rango_txt = f"Máx: {float(al_hi):g} °C"
+        else:
+            rango_txt = "RTD 3-hilos"
+
+        rtd_cards.append(f"""
+        <div class="sc-subcard">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span class="scada-mono" style="font-size:11px; font-weight:700; color:#d97706;">{tag}</span>
+                <span class="scada-mono" style="font-size:10.5px; color:#64748b;">{rango_txt}</span>
+            </div>
+            <div style="font-size:13px; font-weight:700; color:#0f172a; margin-top:3px;">{c_pt['label']}</div>
+            <div style="display:flex; align-items:baseline; gap:5px; margin-top:6px;">
+                <span class="scada-mono" style="font-size:1.55rem; font-weight:800; color:{val_col};">{val:.1f}</span>
+                <span style="font-size:12px; color:#64748b;">°C</span>
+            </div>
+            <div class="sc-bar-track" style="margin-bottom:0;">
+                <div class="sc-bar-fill" style="width:{pct:.1f}%; background:{grad};"></div>
+            </div>
+        </div>
+        """)
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="margin-bottom:12px;">
+            <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                Temperatura Industrial RTD <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#d97706;">(2× MAX31865)</span>
+            </div>
+            <div style="font-size:11.8px; color:#64748b;">Sondas PT100 de alta precisión (-50 a +400 °C)</div>
+        </div>
+        <div class="sc-grid-2">
+            {''.join(rtd_cards)}
+        </div>
+    </div>
+    """)
+
+
+def _render_scada_vib_html(item):
+    vib = float(item.get("vibracion_rms", 0.0))
+    if vib < 1.8:
+        z_pill = '<span class="sc-pill-ok scada-mono">ZONA A — ÓPTIMO</span>'
+    elif vib < 4.5:
+        z_pill = '<span class="sc-pill-cyan scada-mono">ZONA B — SATISFACTORIO</span>'
+    elif vib < 7.1:
+        z_pill = '<span class="sc-pill-warn scada-mono">ZONA C — RESTRINGIDO</span>'
+    else:
+        z_pill = '<span class="sc-pill-err scada-mono">ZONA D — DAÑO INMINENTE</span>'
+
+    cursor_pct = max(1.0, min(98.5, (vib / 10.0) * 100.0))
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div>
+                <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                    Vibración RMS <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#059669;">(ISO 20816)</span>
+                </div>
+                <div style="font-size:11.8px; color:#64748b;">Velocidad de vibración en carcasa/rodamientos</div>
+            </div>
+            {z_pill}
+        </div>
+        <div style="display:flex; align-items:baseline; gap:8px; margin:8px 0 12px 0;">
+            <span class="scada-mono" style="font-size:1.85rem; font-weight:800; color:{'#dc2626' if vib>=7.1 else '#0f172a'};">{vib:.2f}</span>
+            <span class="scada-mono" style="font-size:12.5px; color:#64748b;">mm/s RMS</span>
+        </div>
+        <div style="position:relative; height:12px; border-radius:999px; overflow:visible; display:flex;">
+            <div style="width:18%; background:#10b981; border-radius:999px 0 0 999px;"></div>
+            <div style="width:27%; background:#0284c7;"></div>
+            <div style="width:26%; background:#f59e0b;"></div>
+            <div style="width:29%; background:#dc2626; border-radius:0 999px 999px 0;"></div>
+            <div style="position:absolute; left:{cursor_pct:.1f}%; top:-4px; width:8px; height:20px; background:#0f172a; border:2px solid #ffffff; border-radius:4px; box-shadow:0 2px 6px rgba(15,23,42,0.45); transform:translateX(-50%);"></div>
+        </div>
+        <div class="scada-mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#64748b; margin-top:8px;">
+            <span>0.0 (A)</span>
+            <span>1.8 (B)</span>
+            <span>4.5 (C)</span>
+            <span>7.1 (D)</span>
+            <span>10+ mm/s</span>
+        </div>
+    </div>
+    """)
+
+
+def _render_scada_digital_html(item, perfil_cfg):
+    di_cards = []
+    for k in ["di1", "di2", "di3", "di4"]:
+        c_di = perfil_cfg["di"][k]
+        val = int(item.get(k, 0))
+        dtype = c_di.get("type", "info")
+
+        if dtype == "alarm_on" and val == 1:
+            led_cls, st_txt, st_col = "sc-led-red", "ALARMA (1)", "#dc2626"
+        elif dtype == "alarm_off" and val == 0:
+            led_cls, st_txt, st_col = "sc-led-red", "FALLA (0)", "#dc2626"
+        elif dtype == "warn_on" and val == 1:
+            led_cls, st_txt, st_col = "sc-led-amber", "AVISO (1)", "#d97706"
+        elif val == 1:
+            led_cls, st_txt, st_col = "sc-led-green", "ACTIVO (1)", "#059669"
+        else:
+            led_cls, st_txt, st_col = "sc-led-off", "NORMAL (0)", "#059669"
+
+        di_cards.append(f"""
+        <div class="sc-subcard" style="display:flex; justify-content:space-between; align-items:center; padding:12px 15px;">
+            <div style="display:flex; align-items:center; gap:12px;">
+                <span class="{led_cls}"></span>
+                <div>
+                    <div class="scada-mono" style="font-size:10.5px; color:#64748b; font-weight:700;">{k.upper()}</div>
+                    <div style="font-size:13px; font-weight:700; color:#0f172a;">{c_di['label']}</div>
+                </div>
+            </div>
+            <span class="scada-mono" style="font-size:11.5px; font-weight:700; color:{st_col};">{st_txt}</span>
+        </div>
+        """)
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="margin-bottom:12px;">
+            <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                Entradas Digitales <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#059669;">(DI1–DI4 • LTV-847)</span>
+            </div>
+            <div style="font-size:11.8px; color:#64748b;">Contactos secos / 24 V DC aislados ópticamente</div>
+        </div>
+        <div class="sc-grid-2">
+            {''.join(di_cards)}
+        </div>
+    </div>
+    """)
+
+
+def _render_scada_modbus_html(item, perfil_cfg, baliza_cfg=None):
+    modbus = item.get("modbus_data") or {}
+    mb_cards = []
+    ok_safe_mb = ("SIN FALLA", "NINGUNA", "NORMAL", "OK", "RUN AUTO", "CONFORME", "EN FUEGO", "LISTO")
+    err_tokens_mb = ("CORTE", "FALLA", "FAULT", "TRIP", "ERROR", "BAJA", "ALTA", "CAVIT", "DESVIAC", "ALARMA", "OVERHEAT", "SOBRE", "OC ", "OV ", "OH ", "GFF", "LU ")
+    for mk, mv in modbus.items():
+        mv_str = str(mv)
+        up_mv = mv_str.upper()
+        es_safe = any(s in up_mv for s in ok_safe_mb)
+        es_err_mb = (not es_safe) and any(w in up_mv for w in err_tokens_mb)
+        mb_cards.append(f"""
+        <div class="sc-subcard" style="padding:12px 14px;">
+            <div style="font-size:11px; color:#64748b; margin-bottom:4px;">{html.escape(str(mk))}</div>
+            <div class="scada-mono" style="font-size:1.05rem; font-weight:800; color:{'#dc2626' if es_err_mb else '#0f172a'};">{html.escape(mv_str)}</div>
+        </div>
+        """)
+
+    if not mb_cards:
+        mb_cards.append('<div class="sc-subcard"><div style="color:#64748b; font-size:12px;">Sin registros Modbus RTU configurados en este nodo.</div></div>')
+
+    mb_label = perfil_cfg.get("modbus_label", "Controlador Industrial")
+    mb_meta = perfil_cfg.get("modbus_meta", "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01")
+    if baliza_cfg:
+        vfd_k = (baliza_cfg.get("vfd_marca") or "ninguno").strip()
+        if vfd_k != "ninguno" and vfd_k in db.VFD_MARCAS_MODBUS:
+            vi = db.VFD_MARCAS_MODBUS[vfd_k]
+            mb_label = f"{vi['nombre']} ({vi['series']})"
+            mb_meta = f"SP3485 / ISO3082 • {vi['baud']} • Slave ID: {int(baliza_cfg.get('modbus_slave_id') or 1):02d}"
+
+    return _html_compact(f"""
+    <div class="sc-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div style="display:flex; align-items:center; gap:11px;">
+                <div style="width:36px; height:36px; border-radius:9px; background:#eef2ff; border:1px solid #c7d2fe; display:flex; align-items:center; justify-content:center;">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                        <polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+                    </svg>
+                </div>
+                <div>
+                    <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                        Bus RS-485 Modbus RTU — <span style="color:#0284c7;">{html.escape(mb_label)}</span>
+                    </div>
+                    <div class="scada-mono" style="font-size:11px; color:#64748b;">{html.escape(mb_meta)}</div>
+                </div>
+            </div>
+            <span class="sc-pill-cyan scada-mono">• TX/RX ACTIVO</span>
+        </div>
+        <div class="sc-grid-3">
+            {''.join(mb_cards)}
+        </div>
+    </div>
+    """)
+
+
+# ==========================================
 # DASHBOARD PRINCIPAL
 # ==========================================
 def render_dashboard():
     user = st.session_state.current_user
-    is_admin = user["username"] == "admin"
-    can_close_tickets = is_admin or user.get("departamento") == "Mantenimiento"
+    user_role = get_user_role(user)
+    is_superadmin = (user_role == "superadmin")
+    is_admin_interno = (user_role == "admin_interno")
+    is_admin = is_superadmin or is_admin_interno
+    can_close_tickets = is_admin or (user.get("departamento") == "Mantenimiento")
 
     cfg = db.get_config()
+    permisos = get_permisos_portal(cfg)
+    grupo_dept, tabs_perm, w_perm = resolver_permisos_usuario(permisos, user)
+    iot_visible = _iot_visible_en_portal(permisos, user=user)
     base_areas = list(cfg["equiposPorArea"].keys())
     departamentos = cfg["departamentos"]
 
-    # --- HEADER PRINCIPAL ---
-    h_left, h_right = st.columns([2, 2.2])
-    with h_left:
-        st.title("🔧 Dashboard de Mantenimiento")
-        st.caption(f"📈 Resumen de KPIs y Rendimiento de Equipos  |  👤 **{user['name']}** (`@{user['username']}` • {user['departamento']})")
+    # Procesar acción QR escaneada desde el celular (precarga Ticket o abre Hoja de Vida)
+    qr_act = st.session_state.pop("qr_pending_action", None)
+    if qr_act:
+        q_modo = qr_act.get("modo")
+        q_area = qr_act.get("area", "")
+        q_sala = qr_act.get("sala", "")
+        q_eq = qr_act.get("equipo", "")
+        q_cod = qr_act.get("codigo", "")
+        # Si solo vino código, resolver área/sala/equipo desde el catálogo maestro
+        if q_cod and (not q_area or not q_eq):
+            for a_k, eqs_l in cfg.get("equiposPorArea", {}).items():
+                for e_o in eqs_l:
+                    if (e_o.get("codigo") or "").strip().lower() == q_cod.lower():
+                        q_area = a_k
+                        q_sala = e_o.get("sala", "") or q_sala
+                        q_eq = e_o.get("nombre", "")
+                        break
+        if q_modo == "ticket" and tabs_perm.get(SECCIONES_MENU[0], True):
+            st.session_state.seccion_activa = SECCIONES_MENU[0]
+            if q_area in base_areas:
+                st.session_state["reg_area"] = q_area
+                salas_q = cfg["salasPorArea"].get(q_area, [])
+                if q_sala in salas_q:
+                    st.session_state["reg_sala"] = q_sala
+                elif salas_q:
+                    st.session_state["reg_sala"] = salas_q[0]
+                if q_eq:
+                    st.session_state["reg_equipo"] = q_eq
+                if q_cod:
+                    st.session_state["reg_cod_eq"] = q_cod
+                st.session_state["qr_ticket_banner"] = f"📱 **Equipo cargado desde Código QR:** {q_eq or q_cod} ({q_area} • {st.session_state.get('reg_sala', '')}). Solo describe la falla y pulsa Registrar Ticket."
+        elif q_modo == "hoja_vida" and tabs_perm.get(SECCIONES_MENU[7], True):
+            st.session_state.seccion_activa = SECCIONES_MENU[7]
+            st.session_state["hv_area_qr"] = q_area
+            st.session_state["hv_eq_qr"] = q_eq
+            st.session_state["hv_cod_qr"] = q_cod
 
-    with h_right:
-        b1, b2, b3, b4 = st.columns(4)
-        if b1.button("➕ Activo/Área", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
-            st.session_state["modal_activos_abierto"] = True
+    # Garantizar que la pestaña activa esté habilitada para el departamento del usuario
+    if not tabs_perm.get(st.session_state.get("seccion_activa"), True):
+        st.session_state.seccion_activa = next((s for s in SECCIONES_MENU if tabs_perm.get(s)), SECCIONES_MENU[0])
 
-        if st.session_state.get("modal_activos_abierto", False):
-            modal_gestion_activos()
-        if b2.button("📜 Accesos", use_container_width=True):
-            modal_historial_accesos()
-        if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
-            modal_exportar_excel()
-        if b4.button("🚪 Salir", use_container_width=True):
-            st.session_state.authenticated = False
-            st.session_state.current_user = None
-            st.rerun()
+    # --- HEADER PRINCIPAL (TARJETA BLANCA UNIFICADA) ---
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        h_left, h_right = st.columns([2, 2.2], vertical_alignment="center")
+        with h_left:
+            logo_data = cfg.get("logo_data")
+            if logo_data:
+                logo_h = cfg.get("logo_height", 140)
+                logo_ml = cfg.get("logo_margin_left", 0)
+                st.markdown(
+                    f'<img src="{logo_data}" style="max-height:{logo_h}px; max-width:100%; object-fit:contain; margin-left:{logo_ml}px; margin-bottom:2px; mix-blend-mode:multiply;">',
+                    unsafe_allow_html=True
+                )
+            else:
+                st.title("🔧 Dashboard de Mantenimiento")
 
-    st.divider()
+        with h_right:
+            b1, b2, b3, b4 = st.columns(4)
+            if b1.button("➕ Activo/Área", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
+                st.session_state["modal_activos_abierto"] = True
 
-    # --- PESTAÑAS ---
-    tabs = st.tabs([
-        "📝 Registro de Solicitudes",
-        "📋 Visor de Solicitudes",
-        "🔍 Análisis de Fallas",
-        "🗓️ Plan de Mantenimiento",
-        "📊 Visor de Resultados",
-        "✅ Visor Cumplimiento Prev."
-    ])
+            if st.session_state.get("modal_activos_abierto", False):
+                modal_gestion_activos()
+            lbl_btn_admin = "🛡️ Admin" if is_superadmin else "📜 Accesos"
+            hlp_btn_admin = (
+                "Administrador Principal: módulos/gráficos por depto., admins internos, limpieza, usuarios y auditoría"
+                if is_superadmin else
+                "Administrador Interno: código de invitación, usuarios estándar e historial de accesos"
+            )
+            if b2.button(lbl_btn_admin, disabled=not is_admin, use_container_width=True, help=hlp_btn_admin):
+                st.session_state["modal_accesos_abierto"] = True
+
+            if st.session_state.get("modal_accesos_abierto", False):
+                modal_historial_accesos()
+            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
+                modal_exportar_excel()
+            if b4.button("🚪 Salir", use_container_width=True):
+                st.session_state.authenticated = False
+                st.session_state.current_user = None
+                st.session_state.seccion_activa = SECCIONES_MENU[0]
+                st.rerun()
+
+        u_name_esc = html.escape(str(user.get("name", "")))
+        u_user_esc = html.escape(str(user.get("username", "")))
+        u_depto_esc = html.escape(str(user.get("departamento", "")))
+        st.markdown(_html_compact(f"""
+        <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; row-gap:6px; column-gap:10px;
+                    border-top:1px solid #e2e8f0; margin-top:-8px; margin-bottom:6px; padding:14px 12px 10px 12px;
+                    font-size:0.92rem; color:#0f294a; font-weight:600; text-align:center;">
+            <span style="color:#0f294a; font-weight:700;">{"📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"}</span>
+            {('<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.78rem; font-weight:800;">Rev. 2.1</span>') if iot_visible else ''}
+            <span style="color:#94a3b8; font-weight:400;">|</span>
+            <span style="color:#0f172a; font-weight:800;">👤 {u_name_esc}</span>
+            <span style="background:#f1f5f9; color:#0f294a; border:1px solid #cbd5e1; padding:2px 9px; border-radius:7px; font-size:0.82rem; font-weight:700; font-family:'JetBrains Mono','Consolas',monospace;">@{u_user_esc}</span>
+            <span style="color:#0284c7; font-weight:800;">•</span>
+            <span style="color:#1e293b; font-weight:700;">{u_depto_esc}</span>
+            {('<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:800;">👑 Admin Principal</span>') if is_superadmin else (('<span style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:800;">👔 Admin Interno</span>') if is_admin_interno else '')}
+        </div>
+        """), unsafe_allow_html=True)
+
+    # --- MENÚ LATERAL IZQUIERDO DESPLEGABLE (ORDEN DESCENDENTE) ---
+    with st.sidebar:
+        st.markdown("### 🧭 Navegación")
+        modo_bloq = permisos.get("modo_bloqueo", "ocultar")
+        with st.expander("📂 Módulos del Portal", expanded=True):
+            for sec in SECCIONES_MENU:
+                habilitada = tabs_perm.get(sec, True)
+                if not habilitada:
+                    if modo_bloq == "ocultar":
+                        continue
+                    # Modo 'bloquear': mostrar deshabilitada con candado
+                    lbl_bloq = f"🔒 {sec.split(' ', 1)[1] if ' ' in sec else sec}"
+                    st.button(
+                        lbl_bloq,
+                        key=f"nav_{sec}",
+                        type="secondary",
+                        disabled=True,
+                        help="Módulo deshabilitado por el Administrador",
+                        use_container_width=True
+                    )
+                    continue
+                es_activa = (st.session_state.seccion_activa == sec)
+                if st.button(
+                    sec,
+                    key=f"nav_{sec}",
+                    type="primary" if es_activa else "secondary",
+                    use_container_width=True
+                ):
+                    st.session_state.seccion_activa = sec
+                    st.rerun()
+        if is_superadmin:
+            n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
+            n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
+            if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
+                st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}** *(🛡️ Admin)*")
+        st.divider()
+        st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
+
+    seccion_activa = st.session_state.seccion_activa
 
     # ==========================================================
     # PESTAÑA 1: REGISTRO DE SOLICITUDES (CREAR + CERRAR + ACTIVAS)
     # ==========================================================
-    with tabs[0]:
+    if seccion_activa == SECCIONES_MENU[0]:
         st.subheader("🟠 Crear Nueva Solicitud (Ticket)")
         now = datetime.now()
         anio_actual = str(now.year)
@@ -571,7 +3852,6 @@ def render_dashboard():
         hora_visual = now.strftime("%I:%M %p").lstrip("0")
         next_code = db.get_next_ticket_code()
 
-        # Limpiar campos del registro de ticket antes de dibujar los widgets
         if st.session_state.pop("limpiar_registro_pendiente", False):
             st.session_state["reg_area"] = ""
             st.session_state["reg_sala"] = ""
@@ -586,7 +3866,9 @@ def render_dashboard():
         if st.session_state.get("registro_ticket_msg"):
             st.success(st.session_state.pop("registro_ticket_msg"))
 
-        # Selectores dinámicos fuera del form para reactividad inmediata Área -> Sala/Equipo -> Código
+        if st.session_state.get("qr_ticket_banner"):
+            st.info(st.session_state.pop("qr_ticket_banner"))
+
         c_top1, c_top2, c_top3 = st.columns(3)
         c_top1.text_input("Código Ticket (Auto)", value=next_code, disabled=True)
         c_top2.text_input("Fecha de Ingreso", value=fecha_visual, disabled=True)
@@ -597,7 +3879,6 @@ def render_dashboard():
         salas_disp = cfg["salasPorArea"].get(sel_area, []) if sel_area else []
         sel_sala = c_loc2.selectbox("Sala / Ubicación *", [""] + salas_disp, disabled=not bool(sel_area), format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_sala")
 
-        # Filtrar equipos únicamente de la sala seleccionada (o sin sala asignada)
         equipos_area = cfg["equiposPorArea"].get(sel_area, []) if sel_area else []
         equipos_disp = [
             e for e in equipos_area
@@ -667,14 +3948,13 @@ def render_dashboard():
                 else:
                     st.error(msg)
 
-        st.divider()
+        if w_perm.get('reg_cierre', True):
+            st.divider()
 
-        # --- FORMULARIO DE CIERRE DE TICKETS ---
-        st.subheader("🟢 Cierre de Solicitud (Completar Ticket)")
-        if not can_close_tickets:
-            st.warning("🔒 **Acceso Restringido:** Solo los usuarios pertenecientes al departamento de **Mantenimiento** (o el administrador) pueden cerrar tickets técnicos.")
-        else:
-            # 1. Ejecutar limpieza PENDIENTE antes de dibujar cualquier widget
+            st.subheader("🟢 Cierre de Solicitud (Completar Ticket)")
+            if not can_close_tickets:
+                st.warning("🔒 **Acceso Restringido:** Solo los usuarios pertenecientes al departamento de **Mantenimiento** (o el administrador) pueden cerrar tickets técnicos.")
+            else:
                 def set_cierre_fields(tkt):
                     st.session_state["c_f_ing"] = tkt["fecha_visual"] if tkt else ""
                     st.session_state["c_h_ing"] = tkt["hora_visual"] if tkt else ""
@@ -803,6 +4083,15 @@ def render_dashboard():
                         key="c_t_tot"
                     )
 
+                rep_inv_c = db.get_repuestos_inventario()
+                rep_opts_c = ["(Ninguno — sin consumo de almacén)"] + [
+                    f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})"
+                    for r in rep_inv_c
+                ]
+                rp_c1, rp_c2 = st.columns([2.6, 0.9])
+                c_rep_sel = rp_c1.selectbox("📦 Repuesto utilizado (opcional — descuenta del inventario)", rep_opts_c, key="c_rep_sel")
+                c_rep_qty = rp_c2.number_input("Cantidad usada", min_value=0.0, step=1.0, value=0.0, key="c_rep_qty")
+
                 r5_1, r5_2 = st.columns([3, 1], vertical_alignment="bottom")
                 c_accion = r5_1.text_input("Acción Tomada / Solución Realizada *", placeholder="Ej. Se reemplazó el sensor defectuoso y se calibró...", key="c_accion")
 
@@ -828,31 +4117,43 @@ def render_dashboard():
                             "horaFin": h_fin_str,
                             "tiempoTotal": tiempo_str or "0h 0m"
                         }, tiempo_dec)
+                        extra_rep_msg = ""
+                        if c_rep_sel != rep_opts_c[0] and c_rep_qty > 0:
+                            r_obj_c = rep_inv_c[rep_opts_c.index(c_rep_sel) - 1]
+                            ok_rc, msg_rc, bajo_rc = db.registrar_consumo_repuesto(
+                                r_obj_c["id"], float(c_rep_qty),
+                                referencia_ot=tkt_enc["codigo"],
+                                equipo=tkt_enc["equipo"],
+                                usuario=c_tecnico.strip(),
+                                nota=f"Cierre {c_tipo} {tkt_enc['codigo']}"
+                            )
+                            if ok_rc:
+                                extra_rep_msg = f" | 📦 {msg_rc}" + (" (⚠️ Stock bajo: generar requisición)" if bajo_rc else "")
                         st.session_state.limpiar_cierre_pendiente = True
                         if c_tipo == "Correctivo":
-                            st.session_state.cierre_busq_msg = ("success", f"Ticket cerrado. +{tiempo_dec} hrs sumadas al tiempo detenido global.")
+                            st.session_state.cierre_busq_msg = ("success", f"Ticket cerrado. +{tiempo_dec} hrs sumadas al tiempo detenido global.{extra_rep_msg}")
                         else:
-                            st.session_state.cierre_busq_msg = ("success", "Ticket cerrado exitosamente.")
-                        st.rerun()    
+                            st.session_state.cierre_busq_msg = ("success", f"Ticket cerrado exitosamente.{extra_rep_msg}")
+                        st.rerun()
 
-        st.divider()
+        if w_perm.get('reg_activas', True):
+            st.divider()
 
-        # --- TABLA DE TICKETS ACTIVOS ---
-        activos = db.get_tickets("Abierto")
-        st.subheader(f"🔵 Solicitudes Activas (Pendientes de Cierre) — Total Abiertas: {len(activos)}")
-        if activos:
-            df_act = pd.DataFrame(activos)[[
-                "codigo", "fecha_visual", "hora_visual", "area", "sala", "equipo", "codigo_equipo", "origen", "solicitante", "descripcion"
-            ]]
-            df_act.columns = ["Código", "Fecha", "Hora", "Área", "Sala", "Equipo", "Cód. Equipo", "Departamento", "Solicitante", "Descripción"]
-            st.dataframe(df_act, use_container_width=True, hide_index=True)
-        else:
-            st.info("No hay solicitudes activas en este momento. Todas las solicitudes creadas han sido cerradas.")
+            activos = db.get_tickets("Abierto")
+            st.subheader(f"🔵 Solicitudes Activas (Pendientes de Cierre) — Total Abiertas: {len(activos)}")
+            if activos:
+                df_act = pd.DataFrame(activos)[[
+                    "codigo", "fecha_visual", "hora_visual", "area", "sala", "equipo", "codigo_equipo", "origen", "solicitante", "descripcion"
+                ]]
+                df_act.columns = ["Código", "Fecha", "Hora", "Área", "Sala", "Equipo", "Cód. Equipo", "Departamento", "Solicitante", "Descripción"]
+                _render_tabla_industrial(df_act, center_cols=["Código", "Fecha", "Hora"], max_height=380)
+            else:
+                st.info("No hay solicitudes activas en este momento. Todas las solicitudes creadas han sido cerradas.")
 
     # ==========================================================
     # PESTAÑA 2: VISOR DE SOLICITUDES
     # ==========================================================
-    with tabs[1]:
+    elif seccion_activa == SECCIONES_MENU[1]:
         matriz = db.get_matriz_solicitudes()
         anios_disp = sorted(list(matriz.keys()))
         f_col1, f_col2 = st.columns(2)
@@ -872,17 +4173,27 @@ def render_dashboard():
         tot_pendientes = tot_creadas - tot_resueltas
         tasa_res = round((tot_resueltas / tot_creadas) * 100) if tot_creadas > 0 else 0
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Total Solicitudes Creadas", tot_creadas, f"Año {anio_visor}")
-        k2.metric("Solicitudes Resueltas", tot_resueltas, f"Año {anio_visor}")
-        k3.metric("No Resueltas (Pendientes)", tot_pendientes, "En atraso", delta_color="inverse")
-        k4.metric("Tasa de Resolución", f"{tasa_res}%", "Eficiencia")
+        ver_vs_kpis = w_perm.get("vs_kpis", True)
+        ver_vs_gm = w_perm.get("vs_graf_mensual", True)
+        ver_vs_ga = w_perm.get("vs_graf_area", True)
+        ver_vs_hist = w_perm.get("vs_historial", True)
 
-        g_col1, g_col2 = st.columns(2)
-        with g_col1:
-            st.plotly_chart(charts.plot_solicitudes_mensuales(df_mensual, anio_visor), use_container_width=True)
+        if not any([ver_vs_kpis, ver_vs_gm, ver_vs_ga, ver_vs_hist]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
-        with g_col2:
+        if ver_vs_kpis:
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Total Solicitudes Creadas", tot_creadas, f"Año {anio_visor}")
+            k2.metric("Solicitudes Resueltas", tot_resueltas, f"Año {anio_visor}")
+            k3.metric("No Resueltas (Pendientes)", tot_pendientes, "En atraso", delta_color="inverse")
+            k4.metric("Tasa de Resolución", f"{tasa_res}%", "Eficiencia")
+
+        def _render_graf_mensual_vs():
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                st.plotly_chart(charts.plot_solicitudes_mensuales(df_mensual, anio_visor), use_container_width=True)
+
+        def _render_graf_area_vs():
             area_rows = []
             for area in base_areas:
                 if mes_visor != "Todos":
@@ -894,27 +4205,46 @@ def render_dashboard():
                 area_rows.append({"Área": area, "Creadas": cre, "Resueltas": res, "Pendientes": max(0, cre - res)})
             df_area = pd.DataFrame(area_rows)
             titulo_p = f"Todo el {anio_visor}" if mes_visor == "Todos" else f"{mes_visor} {anio_visor}"
-            st.plotly_chart(charts.plot_solicitudes_area(df_area, titulo_p), use_container_width=True)
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                st.plotly_chart(charts.plot_solicitudes_area(df_area, titulo_p), use_container_width=True)
 
-        st.subheader("🟢 Historial de Solicitudes Resueltas (Últimos Cierres)")
-        resueltos = db.get_tickets("Cerrado")
-        if resueltos:
-            df_res = pd.DataFrame(resueltos)[[
-                "codigo", "mes", "anio", "area", "sala", "equipo", "codigo_equipo", "tipo_tarea", "tipo_falla", "tiempo_total", "tecnico"
-            ]]
-            df_res.columns = ["Código", "Mes", "Año", "Área", "Sala", "Equipo", "Cód. Equipo", "Tipo", "Falla", "Tiempo Total", "Técnico"]
-            st.dataframe(df_res, use_container_width=True, hide_index=True)
-        else:
-            st.info("Aún no se han cerrado tickets. Los tickets cerrados aparecerán aquí con su detalle de tiempo y técnico responsable.")
+        if ver_vs_gm and ver_vs_ga:
+            g_col1, g_col2 = st.columns(2)
+            with g_col1:
+                _render_graf_mensual_vs()
+            with g_col2:
+                _render_graf_area_vs()
+        elif ver_vs_gm:
+            _render_graf_mensual_vs()
+        elif ver_vs_ga:
+            _render_graf_area_vs()
+
+        if ver_vs_hist:
+            st.subheader("🟢 Historial de Solicitudes Resueltas (Últimos Cierres)")
+            resueltos = db.get_tickets("Cerrado")
+            if resueltos:
+                df_res = pd.DataFrame(resueltos)[[
+                    "codigo", "mes", "anio", "area", "sala", "equipo", "codigo_equipo", "tipo_tarea", "tipo_falla", "tiempo_total", "tecnico"
+                ]]
+                df_res.columns = ["Código", "Mes", "Año", "Área", "Sala", "Equipo", "Cód. Equipo", "Tipo", "Falla", "Tiempo Total", "Técnico"]
+                _render_tabla_industrial(df_res, center_cols=["Código", "Mes", "Año", "Tiempo Total"], max_height=380)
+            else:
+                st.info("Aún no se han cerrado tickets. Los tickets cerrados aparecerán aquí con su detalle de tiempo y técnico responsable.")
 
     # ==========================================================
     # PESTAÑA 3: ANÁLISIS DE FALLAS
     # ==========================================================
-    with tabs[2]:
+    elif seccion_activa == SECCIONES_MENU[2]:
         matriz = db.get_matriz_solicitudes()
         fallas_all = db.get_historial_fallas()
 
-        st.subheader("🧮 Variables Operativas Globales")
+        ver_af_vg = w_perm.get("af_var_global", True)
+        ver_af_va = w_perm.get("af_var_area", True)
+        ver_af_top = w_perm.get("af_top_criticos", True)
+        ver_af_dist = w_perm.get("af_dist_fallas", True)
+        ver_af_reg = w_perm.get("af_registro", True)
+
         vf1, vf2 = st.columns(2)
         filtro_var_mes = vf1.selectbox("Mes", ["Todos"] + logic.NOMBRES_MESES, key="var_mes")
         filtro_var_anio = vf2.selectbox("Año", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="var_anio")
@@ -928,32 +4258,36 @@ def render_dashboard():
         na_global = sum(f["averias"] for f in fallas_filt)
         meta_global = db.get_meta_mttr("GLOBAL")
 
-        vg1, vg2, vg3, vg4 = st.columns(4)
-        vg1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
-        vg2.metric("Horas Parada (Auto filtrado)", f"{hp_global:.1f} hrs")
-        vg3.metric("Número Averías (Auto filtrado)", na_global)
-        nueva_meta_g = vg4.number_input("Meta MTTR (hrs)", min_value=0.1, step=0.1, value=meta_global, disabled=not is_admin, key="meta_g")
-        if is_admin and nueva_meta_g != meta_global:
-            db.set_meta_mttr("GLOBAL", nueva_meta_g)
+        if not any([ver_af_vg, ver_af_va, ver_af_top, ver_af_dist, ver_af_reg]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
-        st.subheader("🏭 Variables Operativas Específicas (Por Área)")
-        area_espec = st.selectbox("Seleccionar Área", base_areas, key="var_area_espec")
-        fallas_area = [f for f in fallas_filt if f["area"] == area_espec]
-        hp_area = sum(f["tiempo"] for f in fallas_area)
-        na_area = sum(f["averias"] for f in fallas_area)
-        meta_area = db.get_meta_mttr(area_espec)
+        if ver_af_vg:
+            st.subheader("🧮 Variables Operativas Globales")
+            vg1, vg2, vg3, vg4 = st.columns(4)
+            vg1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
+            vg2.metric("Horas Parada (Auto filtrado)", f"{hp_global:.1f} hrs")
+            vg3.metric("Número Averías (Auto filtrado)", na_global)
+            nueva_meta_g = vg4.number_input("Meta MTTR (hrs)", min_value=0.1, step=0.1, value=meta_global, disabled=not is_admin, key="meta_g")
+            if is_admin and nueva_meta_g != meta_global:
+                db.set_meta_mttr("GLOBAL", nueva_meta_g)
 
-        va1, va2, va3, va4 = st.columns(4)
-        va1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
-        va2.metric("Horas Parada (Área)", f"{hp_area:.1f} hrs")
-        va3.metric("Número Averías (Área)", na_area)
-        nueva_meta_a = va4.number_input("Meta MTTR Área (hrs)", min_value=0.1, step=0.1, value=meta_area, disabled=not is_admin, key="meta_a")
-        if is_admin and nueva_meta_a != meta_area:
-            db.set_meta_mttr(area_espec, nueva_meta_a)
+        if ver_af_va:
+            st.subheader("🏭 Variables Operativas Específicas (Por Área)")
+            area_espec = st.selectbox("Seleccionar Área", base_areas, key="var_area_espec")
+            fallas_area = [f for f in fallas_filt if f["area"] == area_espec]
+            hp_area = sum(f["tiempo"] for f in fallas_area)
+            na_area = sum(f["averias"] for f in fallas_area)
+            meta_area = db.get_meta_mttr(area_espec)
 
-        st.divider()
-        col_top, col_par = st.columns(2)
-        with col_top:
+            va1, va2, va3, va4 = st.columns(4)
+            va1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
+            va2.metric("Horas Parada (Área)", f"{hp_area:.1f} hrs")
+            va3.metric("Número Averías (Área)", na_area)
+            nueva_meta_a = va4.number_input("Meta MTTR Área (hrs)", min_value=0.1, step=0.1, value=meta_area, disabled=not is_admin, key="meta_a")
+            if is_admin and nueva_meta_a != meta_area:
+                db.set_meta_mttr(area_espec, nueva_meta_a)
+
+        def _render_af_top_criticos():
             with st.container(border=True):
                 st.markdown("#### 🚨 Top Equipos Críticos")
                 if fallas_filt:
@@ -969,7 +4303,7 @@ def render_dashboard():
                         item["Impacto"] = "🔴 Alto" if t > 6 else ("🟡 Medio" if t > 3 else "🟢 Bajo")
                         item["T. Detenido (hrs)"] = f"{t:.1f} hrs"
                     df_top = pd.DataFrame(top_list)[["Área", "Equipo", "Averías", "T. Detenido (hrs)", "Impacto"]]
-                    st.dataframe(df_top, use_container_width=True, hide_index=True)
+                    _render_tabla_industrial(df_top, center_cols=["Averías", "T. Detenido (hrs)", "Impacto"], max_height=280)
                 else:
                     st.markdown(
                         '<p style="text-align:center; color:#64748b; padding:32px 0; font-size:0.88rem;">'
@@ -978,7 +4312,6 @@ def render_dashboard():
                         unsafe_allow_html=True
                     )
 
-                # Leyenda idéntica al diseño original debajo de Top Equipos Críticos
                 st.markdown("""
                 <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid #f1f5f9;
                             display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
@@ -999,7 +4332,7 @@ def render_dashboard():
                 </div>
                 """, unsafe_allow_html=True)
 
-        with col_par:
+        def _render_af_dist_fallas():
             with st.container(border=True):
                 st.markdown("#### 📊 Distribución por Tipo de Falla")
                 if fallas_filt:
@@ -1011,11 +4344,11 @@ def render_dashboard():
 
                     if f_map:
                         color_fallas = {
-                            "Mecánica": "#ef4444",     # Rojo
-                            "Eléctrica": "#f59e0b",    # Ámbar
-                            "Neumática": "#3b82f6",    # Azul
-                            "Operacional": "#64748b",  # Gris pizarra
-                            "Otra": "#a855f7"          # Morado
+                            "Mecánica": "#ef4444",
+                            "Eléctrica": "#f59e0b",
+                            "Neumática": "#3b82f6",
+                            "Operacional": "#64748b",
+                            "Otra": "#a855f7"
                         }
                         ordenado = sorted(f_map.items(), key=lambda x: x[1], reverse=True)
                         max_f = max(v for _, v in ordenado) or 1
@@ -1044,182 +4377,2516 @@ def render_dashboard():
                 else:
                     st.markdown('<p style="text-align:center; color:#64748b; padding:32px 0; font-size:0.88rem;">No hay fallas para este periodo.</p>', unsafe_allow_html=True)
 
-        st.subheader("📋 Registro Detallado de Averías por Equipo")
-        if fallas_filt:
-            df_fallas = pd.DataFrame(fallas_filt)[["mes", "area", "sala", "equipo", "codigo_equipo", "detalle", "averias", "tiempo", "impacto"]]
-            df_fallas.columns = ["Mes", "Área", "Sala", "Equipo", "Cód. Equipo", "Detalle / Falla", "Cant. Averías", "Tiempo Perdido (hrs)", "Impacto"]
-            st.dataframe(df_fallas, use_container_width=True, hide_index=True)
-        else:
-            st.info("No hay averías críticas registradas para este periodo.")
+        if ver_af_top or ver_af_dist:
+            if ver_af_vg or ver_af_va:
+                st.divider()
+            if ver_af_top and ver_af_dist:
+                col_top, col_par = st.columns(2)
+                with col_top:
+                    _render_af_top_criticos()
+                with col_par:
+                    _render_af_dist_fallas()
+            elif ver_af_top:
+                _render_af_top_criticos()
+            else:
+                _render_af_dist_fallas()
+
+        if ver_af_reg:
+            st.subheader("📋 Registro Detallado de Averías por Equipo")
+            if fallas_filt:
+                df_fallas = pd.DataFrame(fallas_filt)[["mes", "area", "sala", "equipo", "codigo_equipo", "detalle", "averias", "tiempo", "impacto"]]
+                df_fallas.columns = ["Mes", "Área", "Sala", "Equipo", "Cód. Equipo", "Detalle / Falla", "Cant. Averías", "Tiempo Perdido (hrs)", "Impacto"]
+                _render_tabla_industrial(df_fallas, center_cols=["Mes", "Cant. Averías", "Tiempo Perdido (hrs)", "Impacto"], max_height=380)
+            else:
+                st.info("No hay averías críticas registradas para este periodo.")
+
+        if w_perm.get("af_malos_actores", True):
+            st.divider()
+            st.subheader("🕵️ Detector Automático de Reincidencia (Malos Actores) y 5 Porqués (RCA)")
+            ma_f1, ma_f2 = st.columns([2.2, 1.0], vertical_alignment="center")
+            ma_f1.caption(
+                "Detecta automáticamente equipos que repiten averías en el periodo evaluado y sugiere ajustes preventivos "
+                "para abrir un Análisis Causa Raíz (5 Porqués)."
+            )
+            umbral_ma = ma_f2.number_input("Umbral reincidencia (averías)", min_value=2, max_value=10, value=3, step=1, key="af_umbral_ma")
+
+            malos_act = db.detectar_malos_actores(filtro_var_anio, filtro_var_mes, umbral_fallas=int(umbral_ma))
+            if malos_act:
+                for idx_ma, ma in enumerate(malos_act):
+                    c_ma1, c_ma2 = st.columns([3.4, 1.1], vertical_alignment="center")
+                    c_ma1.markdown(_html_compact(f"""
+                    <div style="background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; border-radius:10px; padding:10px 14px; margin-bottom:6px;">
+                        <div style="font-size:13.5px; font-weight:800; color:#991b1b;">
+                            🚨 {html.escape(ma['equipo'])} <span style="font-weight:600; color:#b91c1c;">({html.escape(ma['area'])})</span>
+                            — {ma['averias']} averías • {ma['tiempo_hrs']} hrs • Modo: {html.escape(ma['modo_predominante'])}
+                        </div>
+                        <div style="font-size:12px; color:#7f1d1d; margin-top:3px;">
+                            💡 <b>Acción sugerida al PM:</b> {html.escape(ma['recomendacion_pm'])}
+                        </div>
+                    </div>
+                    """), unsafe_allow_html=True)
+                    if c_ma2.button("🧠 Abrir 5 Porqués", key=f"btn_prefill_rca_{idx_ma}", use_container_width=True):
+                        st.session_state["rca_prefill"] = ma
+                        st.rerun()
+            else:
+                st.success(f"✅ Sin equipos reincidentes (≥ {int(umbral_ma)} averías o ≥ 8 hrs de parada) en el periodo seleccionado.")
+
+            if st.session_state.get("rca_feedback_msg"):
+                st.success(st.session_state.pop("rca_feedback_msg"))
+
+            pref_rca = st.session_state.pop("rca_prefill", None)
+            if pref_rca:
+                st.session_state["rca_area_in"] = pref_rca["area"]
+                st.session_state["rca_eq_in"] = pref_rca["equipo"]
+                st.session_state["rca_cod_in"] = pref_rca.get("codigo_equipo", "")
+                st.session_state["rca_prob_in"] = f"Reincidencia ({pref_rca['averias']} fallas / {pref_rca['tiempo_hrs']} hrs) — Modo predominante: {pref_rca['modo_predominante']}"
+                st.session_state["rca_pm_in"] = pref_rca.get("recomendacion_pm", "")
+
+            with st.expander("🧠 Registrar Nuevo Análisis Causa Raíz (5 Porqués — RCA)", expanded=bool(pref_rca)):
+                rc1, rc2, rc3 = st.columns([1.2, 1.4, 0.9])
+                rca_area = rc1.text_input("Área", value=st.session_state.get("rca_area_in", base_areas[0] if base_areas else ""), key="rca_area_in")
+                rca_eq = rc2.text_input("Equipo *", placeholder="Ej. Bomba Centrífuga #05", key="rca_eq_in")
+                rca_cod = rc3.text_input("Código", placeholder="Ej. BOM-01", key="rca_cod_in")
+                rca_prob = st.text_input("Problema / Falla Reincidente *", placeholder="Ej. Fuga repetitiva en sello mecánico cada 3 semanas", key="rca_prob_in")
+                p1_q = st.text_input("1° ¿Por qué ocurrió?", key="rca_p1")
+                p2_q = st.text_input("2° ¿Por qué?", key="rca_p2")
+                p3_q = st.text_input("3° ¿Por qué?", key="rca_p3")
+                p4_q = st.text_input("4° ¿Por qué?", key="rca_p4")
+                p5_q = st.text_input("5° ¿Por qué?", key="rca_p5")
+                rc4, rc5 = st.columns(2)
+                rca_cr = rc4.text_input("🎯 Causa Raíz Identificada *", placeholder="Ej. Desalineación eje-motor por base floja", key="rca_cr_in")
+                rca_ac = rc5.text_input("🛠️ Acción Correctiva Definitiva *", placeholder="Ej. Reparar base + alineación láser", key="rca_ac_in")
+                rc6, rc7 = st.columns([1.6, 1.0])
+                rca_pm = rc6.text_input("📅 Ajuste sugerido al Plan Preventivo", key="rca_pm_in")
+                rca_resp = rc7.text_input("Responsable", value=user.get("name", ""), key="rca_resp_in")
+
+                if st.button("💾 Guardar Análisis RCA (5 Porqués)", type="primary", use_container_width=True, key="btn_save_rca"):
+                    ok_rca, msg_rca = db.save_analisis_rca({
+                        "area": rca_area, "equipo": rca_eq, "codigo_equipo": rca_cod,
+                        "problema": rca_prob, "porque_1": p1_q, "porque_2": p2_q,
+                        "porque_3": p3_q, "porque_4": p4_q, "porque_5": p5_q,
+                        "causa_raiz": rca_cr, "accion_correctiva": rca_ac,
+                        "ajuste_pm_sugerido": rca_pm, "responsable": rca_resp,
+                    })
+                    if ok_rca:
+                        st.session_state["rca_feedback_msg"] = f"✅ {msg_rca}"
+                        st.rerun()
+                    else:
+                        st.error(msg_rca)
+
+            rcas_saved = db.get_analisis_rca(limite=20)
+            if rcas_saved:
+                with st.expander(f"📚 Historial de Análisis Causa Raíz — 5 Porqués ({len(rcas_saved)})", expanded=False):
+                    for rca in rcas_saved:
+                        col_r1, col_r2 = st.columns([4.2, 0.9], vertical_alignment="center")
+                        st_r = "✅ Cerrado" if rca["estado"] == "Cerrado" else "🟡 Abierto"
+                        col_r1.markdown(
+                            f"**{rca['fecha']} • {rca['equipo']}** ({rca['area']}) — _{st_r}_  \n"
+                            f"🎯 **Causa Raíz:** {rca['causa_raiz']} | 🛠️ **Acción:** {rca['accion_correctiva'] or '-'}"
+                        )
+                        if is_admin:
+                            next_st_r = "Cerrado" if rca["estado"] != "Cerrado" else "Abierto"
+                            if col_r2.button("Cerrar" if next_st_r == "Cerrado" else "Reabrir", key=f"tog_rca_{rca['id']}", use_container_width=True):
+                                db.update_rca_estado(rca["id"], next_st_r)
+                                st.rerun()
 
     # ==========================================================
-    # PESTAÑA 4: PLAN DE MANTENIMIENTO
+    # PESTAÑA 4: PLAN DE MANTENIMIENTO (AUTOMATIZADO ANUAL + REPROGRAMACIÓN)
     # ==========================================================
-    with tabs[3]:
+    elif seccion_activa == SECCIONES_MENU[3]:
         matriz = db.get_matriz_solicitudes()
-        p1, p2 = st.columns(2)
-        anio_plan = p1.selectbox("Año del Plan", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="plan_anio")
+        anios_base = sorted(list(set(list(matriz.keys()) + ["2025", "2026", "2027"])))
+
+        # Permitir enfocar el año recién importado si existe
+        anio_sugerido = st.session_state.pop("plan_anio_focus", None)
+        if anio_sugerido and anio_sugerido in anios_base:
+            st.session_state["plan_anio"] = anio_sugerido
+        elif "plan_anio" not in st.session_state or st.session_state["plan_anio"] not in anios_base:
+            cur_y = str(datetime.now().year)
+            st.session_state["plan_anio"] = cur_y if cur_y in anios_base else anios_base[-1]
+
+        p1, p2 = st.columns(2, vertical_alignment="bottom")
+        anio_plan = p1.selectbox("Año del Plan", anios_base, key="plan_anio")
         mes_plan = p2.selectbox(
-            "Mes",
+            "Mes del Plan",
             logic.NOMBRES_MESES,
             index=datetime.now().month - 1,
-            label_visibility="collapsed",
             key="plan_mes"
         )
 
-        st.subheader(f"🗓️ Planificación y Ejecución por Áreas ({mes_plan} - {anio_plan})")
-        if not is_admin:
-            st.caption("🔒 Solo el administrador puede modificar los Preventivos Programados. Los realizados se actualizan solos al cerrar un ticket.")
+        # Garantizar filas de matriz para el año seleccionado
+        if anio_plan not in matriz:
+            db.ensure_anio_en_matriz(anio_plan)
+            matriz = db.get_matriz_solicitudes()
 
-        items_mes = matriz.get(anio_plan, {}).get(mes_plan, [])
-        for item in items_mes:
-            area_n = item["area"]
-            max_eq = len(cfg["equiposPorArea"].get(area_n, []))
-            col_a, col_pp, col_pr, col_cr = st.columns([2, 1, 1, 1], vertical_alignment="center")
-            col_a.markdown(f"**{area_n}**  \n<span style='font-size:12px;color:#64748b;'>{max_eq} equipos registrados</span>", unsafe_allow_html=True)
+        if st.session_state.get("plan_feedback_msg"):
+            st.success(st.session_state.pop("plan_feedback_msg"))
+        last_chk_id = st.session_state.get("last_checklist_exec_id")
+        if last_chk_id:
+            chks_last = [x for x in db.get_checklist_ejecuciones(limite=10) if x["id"] == last_chk_id]
+            if chks_last:
+                c_dl1, c_dl2 = st.columns([2.2, 0.8], vertical_alignment="center")
+                c_dl1.download_button(
+                    f"📄 Descargar Comprobante PDF de Checklist — {chks_last[0]['equipo']}",
+                    data=charts.build_pdf_comprobante_checklist(chks_last[0]),
+                    file_name=f"Comprobante_PM_{chks_last[0].get('codigo_equipo') or chks_last[0]['id']}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key=f"dl_last_chk_pdf_{last_chk_id}"
+                )
+                if c_dl2.button("Ocultar aviso", use_container_width=True, key="btn_hide_last_chk"):
+                    st.session_state["last_checklist_exec_id"] = None
+                    st.rerun()
+        if st.session_state.get("plan_error_msg"):
+            st.error(st.session_state.pop("plan_error_msg"))
 
-            nuevo_pp = col_pp.number_input(
-                "Prev. Prog.",
-                min_value=0,
-                max_value=max_eq,
-                value=min(item.get("prevProgramados", 0), max_eq),
-                disabled=not is_admin,
-                key=f"pp_{anio_plan}_{mes_plan}_{area_n}"
+        items_anio_all = db.get_plan_items(anio_plan)
+        items_mes_plan = [it for it in items_anio_all if it["mes"] == mes_plan]
+        bloqueos_prod_mes = db.get_produccion_bloqueos(anio_plan, mes_plan)
+
+        # Barra de acceso rápido a ejemplos de formatos de Producción (visible para Producción, Mantenimiento y Admin)
+        if w_perm.get("pm_autoprogramador", True):
+            bar_ej1, bar_ej2 = st.columns([2.4, 1.35], vertical_alignment="center")
+            bar_ej1.caption(
+                "📘 ¿Producción necesita preparar el cronograma del mes para cruzarlo con Mantenimiento? "
+                "Consulta los **2 formatos aceptados** (Lista de Corridas o Matriz Días 1–31) y descarga sus plantillas."
             )
-            if is_admin and nuevo_pp != item.get("prevProgramados", 0):
-                db.update_prev_programados(anio_plan, mes_plan, area_n, nuevo_pp)
+            if bar_ej2.button("📖 Ver Ejemplos de Formatos de Producción", use_container_width=True, key="btn_open_ejemplos_prod"):
+                st.session_state["modal_ejemplos_prod_abierto"] = True
+
+            if st.session_state.get("modal_ejemplos_prod_abierto", False):
+                modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan)
+
+        # --- PANEL 1 (ADMIN): IMPORTAR PROGRAMA ANUAL DESDE EXCEL / CSV (FOR-MAN-102) ---
+        if is_admin:
+            with st.expander("📂 Cargar / Exportar Programa Anual de Mantenimiento (Excel / CSV — FOR-MAN-102)", expanded=(len(items_anio_all) == 0)):
+                st.caption(
+                    "Adjunta tu cronograma anual con columnas de equipos y meses (ENE–DIC) usando códigos "
+                    "**M** (Mensual), **B** (Bimensual), **T** (Trimestral), **S** (Semestral), **A** (Anual), **W** (Semanal) o combinados (ej. `M+A`, `T+A`). "
+                    "Al cambiar el mes abajo, el portal cargará automáticamente los equipos programados."
+                )
+
+                dl_c1, dl_c2, dl_c3 = st.columns([1.35, 1.35, 1.0])
+                dl_c1.download_button(
+                    "📥 Descargar Plantilla Excel (FOR-MAN-102)",
+                    data=charts.build_plantilla_pmp_excel(anio_plan),
+                    file_name=f"Plantilla_Programa_PM_{anio_plan}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
+                dl_c2.download_button(
+                    f"📤 Exportar Plan {anio_plan} Actual (.xlsx)",
+                    data=charts.build_excel_plan_anual_actual(items_anio_all, anio_plan),
+                    file_name=f"Programa_Mantenimiento_{anio_plan}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    disabled=(len(items_anio_all) == 0),
+                    use_container_width=True
+                )
+                if dl_c3.button(
+                    f"🗑️ Vaciar {anio_plan}",
+                    disabled=(len(items_anio_all) == 0),
+                    use_container_width=True,
+                    key="btn_ask_vaciar_plan"
+                ):
+                    st.session_state["confirm_vaciar_plan_anio"] = anio_plan
+                    st.rerun()
+
+                if st.session_state.get("confirm_vaciar_plan_anio") == anio_plan:
+                    st.warning(f"⚠️ ¿Seguro que deseas eliminar todas las tareas programadas del año **{anio_plan}** ({len(items_anio_all)} registros)?")
+                    vc1, vc2 = st.columns(2)
+                    if vc1.button("✅ Sí, vaciar año", type="primary", use_container_width=True, key="btn_yes_vaciar_plan"):
+                        db.vaciar_plan_anio(anio_plan)
+                        st.session_state["confirm_vaciar_plan_anio"] = None
+                        st.session_state["plan_feedback_msg"] = f"🧹 Se vació el programa preventivo del año {anio_plan}."
+                        st.rerun()
+                    if vc2.button("❌ Cancelar", use_container_width=True, key="btn_no_vaciar_plan"):
+                        st.session_state["confirm_vaciar_plan_anio"] = None
+                        st.rerun()
+
+                st.divider()
+                archivo_pm = st.file_uploader(
+                    "Adjuntar archivo del Programa Anual (.xlsx o .csv)",
+                    type=["xlsx", "xlsm", "csv"],
+                    key="uploader_plan_anual"
+                )
+                opt_c1, opt_c2 = st.columns(2)
+                omitir_fs = opt_c1.checkbox(
+                    "Omitir equipos marcados como FUERA DE SERVICIO / FUERA DE USO",
+                    value=True,
+                    key="chk_omitir_fs"
+                )
+                reg_maestros = opt_c2.checkbox(
+                    "Registrar automáticamente áreas y equipos nuevos en el catálogo maestro",
+                    value=True,
+                    key="chk_reg_maestros"
+                )
+
+                if archivo_pm is not None:
+                    res_parse = db.parse_programa_mantenimiento_archivo(
+                        archivo_pm.getvalue(),
+                        archivo_pm.name,
+                        areas_existentes=base_areas,
+                        omitir_fuera_servicio=omitir_fs
+                    )
+                    if not res_parse.get("ok"):
+                        st.error(f"❌ {res_parse.get('error', 'No se pudo procesar el archivo.')}")
+                    else:
+                        parsed_items = res_parse["items"]
+                        eq_unicos = res_parse["equipos_unicos"]
+                        anio_det = res_parse.get("anio_detectado") or anio_plan
+
+                        st.success(
+                            f"✅ Archivo leído correctamente: **{len(eq_unicos)} equipos activos** con "
+                            f"**{len(parsed_items)} tareas preventivas** distribuidas en **{len(res_parse['meses_detectados'])} meses** "
+                            f"(Omitidos fuera de servicio: {res_parse['omitidos_fuera_servicio']})."
+                        )
+
+                        # Vista previa compacta (primeras 20 tareas)
+                        df_prev = pd.DataFrame([
+                            {
+                                "Mes": x["mes"],
+                                "Área": x["area"],
+                                "Código": x["codigo_equipo"],
+                                "Equipo": x["equipo"],
+                                "Ubicación": x["sala"],
+                                "Tipo PM": x["tipo_pm"],
+                                "Observaciones": x["observaciones"],
+                            }
+                            for x in parsed_items[:25]
+                        ])
+                        with st.expander(f"👁️ Vista previa de tareas detectadas (mostrando {len(df_prev)} de {len(parsed_items)})", expanded=False):
+                            _render_tabla_industrial(df_prev, center_cols=["Mes", "Código", "Tipo PM"], max_height=260)
+
+                        imp_c1, imp_c2, imp_c3 = st.columns([1.0, 1.5, 1.4], vertical_alignment="bottom")
+                        anios_imp = sorted(list(set(anios_base + [anio_det])))
+                        anio_destino = imp_c1.selectbox(
+                            "Año destino de carga",
+                            anios_imp,
+                            index=anios_imp.index(anio_det),
+                            key="imp_anio_dest"
+                        )
+                        modo_imp = imp_c2.radio(
+                            "Modo de importación",
+                            ["Reemplazar plan del año", "Combinar con lo existente"],
+                            horizontal=True,
+                            key="imp_modo_carga"
+                        )
+                        if imp_c3.button("✅ Importar y Programar Todo el Año", type="primary", use_container_width=True, key="btn_confirm_import_pm"):
+                            stats = db.importar_plan_anual_items(
+                                anio_destino,
+                                parsed_items,
+                                equipos_unicos=eq_unicos,
+                                reemplazar_anio=(modo_imp == "Reemplazar plan del año"),
+                                registrar_maestros=reg_maestros
+                            )
+                            st.session_state["plan_anio_focus"] = anio_destino
+                            st.session_state["plan_feedback_msg"] = (
+                                f"🎉 Programa {anio_destino} importado: **{stats['insertados']} tareas preventivas** programadas automáticamente"
+                                + (f" | +{stats['areas_nuevas']} áreas y +{stats['equipos_nuevos']} equipos agregados al catálogo." if reg_maestros and (stats["areas_nuevas"] or stats["equipos_nuevos"]) else ".")
+                            )
+                            st.rerun()
+
+            if w_perm.get('pm_autoprogramador', True):
+                # --- PANEL 2 (ADMIN): AUTOPROGRAMADOR INTELIGENTE (CRUCE CON PRODUCCIÓN) ---
+                n_ag_lv_cur = sum(1 for it in items_mes_plan if (it.get("fecha_programada") or "").strip() and not int(it.get("es_fin_de_semana") or 0))
+                n_ag_fds_cur = sum(1 for it in items_mes_plan if (it.get("fecha_programada") or "").strip() and int(it.get("es_fin_de_semana") or 0) == 1)
+                n_sin_hueco_cur = sum(1 for it in items_mes_plan if (it.get("estado_agenda") or "") == "Sin disponibilidad")
+                prop_actual = st.session_state.get("plan_propuesta_agenda")
+                hay_prop_mes = bool(prop_actual and prop_actual.get("anio") == str(anio_plan) and prop_actual.get("mes") == mes_plan)
+
+                with st.expander(
+                    f"🤖 Autoprogramar Fechas y Horarios de {mes_plan} {anio_plan} (Cruce con Producción • {n_ag_lv_cur + n_ag_fds_cur}/{len(items_mes_plan)} agendados)",
+                    expanded=hay_prop_mes
+                ):
+                    st.caption(
+                        f"Sube el cronograma de **Producción** de **{mes_plan} {anio_plan}** (en **Formato 1: Lista de Corridas** o **Formato 2: Matriz Días 1–31**). "
+                        "El sistema cruzará ambos archivos, respetará tus **5 técnicos simultáneos** y asignará fechas y horas exactas "
+                        "(**L–V 08:00–17:00** prioritario y **Sáb/Dom 08:00–17:00** cuando un equipo esté ocupado toda la semana)."
+                    )
+
+                    # Botones de plantillas y guía visual
+                    ap_b1, ap_b2, ap_b3, ap_b4 = st.columns([1.1, 1.15, 1.15, 0.9])
+                    if ap_b1.button("📖 Ver Ejemplos", use_container_width=True, key="btn_ejemplos_inside_sched"):
+                        st.session_state["modal_ejemplos_prod_abierto"] = True
+                        st.rerun()
+                    ap_b2.download_button(
+                        "📥 Plantilla 1 (Lista)",
+                        data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                        file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key="dl_prod_tpl1_panel"
+                    )
+                    ap_b3.download_button(
+                        "📥 Plantilla 2 (Matriz 1–31)",
+                        data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                        file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key="dl_prod_tpl2_panel"
+                    )
+                    if ap_b4.button(
+                        "🗑️ Limpiar Fechas",
+                        disabled=(n_ag_lv_cur + n_ag_fds_cur + n_sin_hueco_cur + len(bloqueos_prod_mes) == 0),
+                        use_container_width=True,
+                        key="btn_limpiar_agenda_mes"
+                    ):
+                        db.limpiar_agenda_mes(anio_plan, mes_plan, limpiar_produccion=True)
+                        st.session_state.pop("plan_propuesta_agenda", None)
+                        st.session_state["plan_feedback_msg"] = f"🧹 Se limpiaron las fechas asignadas y bloqueos de Producción de {mes_plan} {anio_plan}."
+                        st.rerun()
+
+                    st.divider()
+
+                    # Cargador de archivo de Producción
+                    archivo_prod = st.file_uploader(
+                        f"Adjuntar cronograma de actividades de Producción para {mes_plan} {anio_plan} (.xlsx o .csv — opcional si ya está cargado)",
+                        type=["xlsx", "xlsm", "csv"],
+                        key=f"uploader_prod_{anio_plan}_{mes_plan}"
+                    )
+
+                    bloqueos_usar = bloqueos_prod_mes
+                    prod_parse_ok = True
+                    if archivo_prod is not None:
+                        res_prod = db.parse_programa_produccion_archivo(
+                            archivo_prod.getvalue(),
+                            archivo_prod.name,
+                            anio_ref=anio_plan,
+                            mes_ref=mes_plan
+                        )
+                        if not res_prod.get("ok"):
+                            prod_parse_ok = False
+                            st.error(f"❌ {res_prod.get('error')}")
+                        else:
+                            bloqueos_usar = res_prod["bloqueos"]
+                            st.success(
+                                f"✅ Archivo de Producción leído (**{res_prod['formato_detectado']}**): "
+                                f"**{len(bloqueos_usar)} ventanas ocupadas** en **{res_prod['dias_con_actividad']} días** "
+                                f"para **{res_prod['equipos_en_prod']} equipos/salas**."
+                                + (f" *(Omitidas {res_prod['filas_fuera_de_mes']} filas de otros meses).* " if res_prod.get("filas_fuera_de_mes") else "")
+                            )
+                            if bloqueos_usar:
+                                df_bprev = pd.DataFrame([
+                                    {
+                                        "Fecha": db.formatear_fecha_corta_es(b["fecha"]),
+                                        "Horario Ocupado": f"{b['hora_inicio']}–{b['hora_fin']}",
+                                        "Área": b.get("area", ""),
+                                        "Sala": b.get("sala", ""),
+                                        "Código": b.get("codigo_equipo", ""),
+                                        "Equipo": b.get("equipo", ""),
+                                        "Actividad / Lote": b.get("actividad", ""),
+                                    }
+                                    for b in bloqueos_usar[:20]
+                                ])
+                                with st.expander(f"👁️ Vista previa de bloqueos de Producción (mostrando {len(df_bprev)} de {len(bloqueos_usar)})", expanded=False):
+                                    _render_tabla_industrial(df_bprev, center_cols=["Fecha", "Horario Ocupado", "Código"], max_height=220)
+                    elif bloqueos_prod_mes:
+                        st.info(f"📌 Hay **{len(bloqueos_prod_mes)} ventanas ocupadas de Producción** guardadas previamente para **{mes_plan} {anio_plan}**. Puedes reutilizarlas o subir un archivo actualizado arriba.")
+                    else:
+                        st.caption("ℹ️ Sin archivo de Producción cargado aún: si generas la agenda ahora, el sistema asumirá planta disponible y balanceará la carga entre tus 5 técnicos.")
+
+                    # Parámetros del motor de asignación
+                    sp1, sp2, sp3 = st.columns([0.95, 1.25, 1.25], vertical_alignment="center")
+                    num_tecs_cfg = sp1.number_input(
+                        "👷 Técnicos simultáneos",
+                        min_value=1, max_value=20, value=db.DEFAULT_TECNICOS_SIMULTANEOS, step=1,
+                        key="sched_num_tecs"
+                    )
+                    perm_fds_cfg = sp2.checkbox(
+                        "📅 Habilitar Sáb/Dom (08:00–17:00) si no hay hueco L–V",
+                        value=True,
+                        key="sched_perm_fds"
+                    )
+                    resp_alm_cfg = sp3.checkbox(
+                        "🍽️ Respetar almuerzo (12:00–13:00)",
+                        value=True,
+                        key="sched_resp_alm"
+                    )
+
+                    sp4, sp5, sp6 = st.columns(3)
+                    bloq_sala_cfg = sp4.checkbox(
+                        "🚪 Bloquear sala completa al coincidir sala",
+                        value=False,
+                        help="Útil en áreas estériles/limpias donde no puede entrar mantenimiento si la sala está en corrida.",
+                        key="sched_bloq_sala"
+                    )
+                    solo_sin_f_cfg = sp5.checkbox(
+                        "🔒 Mantener fechas ya asignadas",
+                        value=False,
+                        help="Solo asigna fecha a los equipos pendientes que aún no tienen horario.",
+                        key="sched_solo_sin_f"
+                    )
+                    prio_fds_cfg = sp6.checkbox(
+                        "⚙️ Priorizar Sáb/Dom para Anual/Semestral y Servicios",
+                        value=False,
+                        help="Intenta ubicar primero en fin de semana los PMs largos (S/A) y equipos de Servicios Industriales.",
+                        key="sched_prio_fds"
+                    )
+
+                    with st.expander("⏱️ Duración estimada por tipo de mantenimiento (horas)", expanded=False):
+                        dc1, dc2, dc3, dc4, dc5, dc6 = st.columns(6)
+                        dur_w = dc1.number_input("Semanal (W)", min_value=0.5, max_value=8.0, value=1.0, step=0.5, key="dur_pm_W")
+                        dur_m = dc2.number_input("Mensual (M)", min_value=0.5, max_value=8.0, value=2.0, step=0.5, key="dur_pm_M")
+                        dur_b = dc3.number_input("Bimensual (B)", min_value=0.5, max_value=8.0, value=3.0, step=0.5, key="dur_pm_B")
+                        dur_t = dc4.number_input("Trimestral (T)", min_value=0.5, max_value=8.0, value=4.0, step=0.5, key="dur_pm_T")
+                        dur_s = dc5.number_input("Semestral (S)", min_value=1.0, max_value=8.0, value=6.0, step=0.5, key="dur_pm_S")
+                        dur_a = dc6.number_input("Anual (A)", min_value=1.0, max_value=8.0, value=8.0, step=0.5, key="dur_pm_A")
+                    duraciones_cfg = {"W": dur_w, "M": dur_m, "B": dur_b, "T": dur_t, "S": dur_s, "A": dur_a, "P": dur_m}
+                    tecs_reales_act = db.get_tecnicos_planta(solo_activos=True)
+                    usar_tecs_reales_cfg = st.checkbox(
+                        f"👷 Asignar por Técnicos Reales, Especialidad y Vacaciones ({len(tecs_reales_act)} activos en ➕ Activo/Área → 👷 Técnicos)",
+                        value=bool(tecs_reales_act),
+                        disabled=(len(tecs_reales_act) == 0),
+                        key="sched_usar_tecs_reales"
+                    )
+
+                    if st.button(
+                        f"⚡ Generar Propuesta de Agenda para {mes_plan} {anio_plan} ({len(items_mes_plan)} equipos)",
+                        type="primary",
+                        disabled=(len(items_mes_plan) == 0 or not prod_parse_ok),
+                        use_container_width=True,
+                        key="btn_generar_propuesta_agenda"
+                    ):
+                        prop = db.generar_propuesta_agenda_mes_inteligente(
+                            anio=anio_plan,
+                            mes=mes_plan,
+                            bloqueos_prod=bloqueos_usar,
+                            num_tecnicos=int(num_tecs_cfg),
+                            permitir_fines_semana=bool(perm_fds_cfg),
+                            respetar_almuerzo=bool(resp_alm_cfg),
+                            bloquear_por_sala=bool(bloq_sala_cfg),
+                            duraciones_pm=duraciones_cfg,
+                            solo_sin_fecha=bool(solo_sin_f_cfg),
+                            priorizar_fds_mayores=bool(prio_fds_cfg),
+                            usar_tecnicos_reales=bool(usar_tecs_reales_cfg),
+                        )
+                        if not prop.get("ok"):
+                            st.error(prop.get("error", "No se pudo generar la propuesta."))
+                        else:
+                            st.session_state["plan_propuesta_agenda"] = prop
+                            st.rerun()
+
+                    # Mostrar vista previa y confirmación si hay propuesta generada para este mes
+                    prop_actual = st.session_state.get("plan_propuesta_agenda")
+                    if prop_actual and prop_actual.get("anio") == str(anio_plan) and prop_actual.get("mes") == mes_plan:
+                        st.divider()
+                        st_p = prop_actual["stats"]
+                        st.markdown(f"**📋 Vista Previa de Agenda Propuesta — {mes_plan} {anio_plan}** *(sin guardar todavía)*")
+                        pm1, pm2, pm3, pm4 = st.columns(4)
+                        pm1.metric("Laboral (L–V)", st_p["agendados_lv"], "08:00–17:00")
+                        pm2.metric("Fin de Semana", st_p["agendados_fds"], "Sáb/Dom 08:00–17:00")
+                        pm3.metric("Sin Hueco", st_p["sin_disponibilidad"], "Negociar con Prod." if st_p["sin_disponibilidad"] > 0 else "Sin conflictos")
+                        pm4.metric("Máx. PMs / Día", st_p["max_pms_en_un_dia"], f"{st_p['dias_usados']} días usados")
+
+                        df_prop = pd.DataFrame([
+                            {
+                                "Fecha": db.formatear_fecha_corta_es(a["fecha_programada"]) if a["fecha_programada"] else "⚠️ Sin hueco",
+                                "Horario": f"{a['hora_inicio']}–{a['hora_fin']}" if a["hora_inicio"] else "-",
+                                "Técnico": a["tecnico_slot"] or "-",
+                                "Jornada": "🟠 Fin de semana" if a["es_fin_de_semana"] else ("🔵 L–V" if a["fecha_programada"] else "🔴 Conflicto"),
+                                "Área": a["item"]["area"],
+                                "Código": a["item"].get("codigo_equipo", ""),
+                                "Equipo": a["item"]["equipo"],
+                                "Tipo PM": a["item"]["tipo_pm"],
+                                "Nota": a["nota_agenda"],
+                            }
+                            for a in prop_actual["asignaciones"]
+                        ])
+                        _render_tabla_industrial(
+                            df_prop,
+                            center_cols=["Fecha", "Horario", "Técnico", "Jornada", "Código", "Tipo PM"],
+                            max_height=310
+                        )
+
+                        cf_a1, cf_a2 = st.columns([2.0, 1.0])
+                        if cf_a1.button("✅ Confirmar y Guardar Agenda del Mes", type="primary", use_container_width=True, key="btn_confirmar_agenda_mes"):
+                            n_upd = db.guardar_agenda_y_produccion(
+                                anio_plan,
+                                mes_plan,
+                                prop_actual["bloqueos_prod"],
+                                prop_actual["asignaciones"]
+                            )
+                            st.session_state.pop("plan_propuesta_agenda", None)
+                            st.session_state["plan_feedback_msg"] = (
+                                f"🎉 Agenda de **{mes_plan} {anio_plan}** guardada para **{n_upd} equipos** "
+                                f"({st_p['agendados_lv']} en L–V • {st_p['agendados_fds']} en fin de semana"
+                                + (f" • {st_p['sin_disponibilidad']} sin hueco disponible)." if st_p["sin_disponibilidad"] else ").")
+                            )
+                            st.rerun()
+                        if cf_a2.button("❌ Descartar Propuesta", use_container_width=True, key="btn_descartar_propuesta"):
+                            st.session_state.pop("plan_propuesta_agenda", None)
+                            st.rerun()
+
+            # --- PANEL 3 (ADMIN): AGREGAR O REPROGRAMAR EQUIPO MANUALMENTE EN ESTE MES ---
+            with st.expander(f"➕ Agregar / Reprogramar Equipo Manualmente en {mes_plan} {anio_plan}", expanded=False):
+                st.caption(
+                    f"Usa esta opción si un equipo no estaba previsto en el archivo para **{mes_plan}** "
+                    "(por ejemplo, si quedó pendiente el mes pasado y deseas añadirlo aquí para no dejarlo sin mantenimiento)."
+                )
+                ma1, ma2, ma3 = st.columns([1.2, 1.6, 1.2])
+                add_area = ma1.selectbox("Área *", base_areas, key="pm_add_area")
+                eqs_cat = cfg["equiposPorArea"].get(add_area, [])
+                opciones_cat = [
+                    f"{e['nombre']} ({e['codigo']})" if e.get("codigo") else e["nombre"]
+                    for e in eqs_cat
+                ] + ["✍️ Otro equipo (escribir manualmente)"]
+                sel_eq_add = ma2.selectbox("Equipo *", opciones_cat, key="pm_add_eq_sel")
+
+                tipo_labels_opt = [lbl for lbl, _ in db.OPCIONES_TIPO_PM]
+                tipo_map_cod = {lbl: cod for lbl, cod in db.OPCIONES_TIPO_PM}
+                sel_tipo_add = ma3.selectbox("Tipo de Mantenimiento *", tipo_labels_opt, key="pm_add_tipo")
+
+                ma4, ma5, ma6 = st.columns([1.5, 1.2, 1.3])
+                if sel_eq_add == "✍️ Otro equipo (escribir manualmente)":
+                    eq_manual_nom = ma4.text_input("Nombre del Equipo *", placeholder="Ej. Envasadora Línea 2", key="pm_add_nom_man")
+                    eq_manual_cod = ma5.text_input("Código (opcional)", placeholder="Ej. EQU-PRO-099", key="pm_add_cod_man")
+                    eq_sala_auto = ""
+                else:
+                    eq_obj_sel = next(
+                        (e for e in eqs_cat if (f"{e['nombre']} ({e['codigo']})" if e.get("codigo") else e["nombre"]) == sel_eq_add),
+                        {}
+                    )
+                    eq_manual_nom = eq_obj_sel.get("nombre", sel_eq_add)
+                    eq_manual_cod = eq_obj_sel.get("codigo", "")
+                    eq_sala_auto = eq_obj_sel.get("sala", "")
+                    ma4.text_input("Ubicación / Sala", value=eq_sala_auto or "General", disabled=True, key="pm_add_sala_ro")
+                    ma5.text_input("Código Equipo", value=eq_manual_cod or "N/A", disabled=True, key="pm_add_cod_ro")
+
+                origen_add = ma6.selectbox(
+                    "Motivo / Origen",
+                    ["Reprogramado", "Manual"],
+                    format_func=lambda x: "🔄 Reprogramado (de mes anterior)" if x == "Reprogramado" else "✍️ Adicional / Manual",
+                    key="pm_add_origen"
+                )
+                obs_add = st.text_input(
+                    "Observación / Nota (opcional)",
+                    placeholder=f"Ej. No se pudo intervenir en mes anterior por corrida de producción",
+                    key="pm_add_obs"
+                )
+
+                if st.button(f"➕ Agregar Equipo a {mes_plan} {anio_plan}", type="primary", use_container_width=True, key="btn_add_pm_item"):
+                    if not eq_manual_nom.strip():
+                        st.error("Ingresa o selecciona el nombre del equipo.")
+                    else:
+                        db.add_plan_item(
+                            anio=anio_plan,
+                            mes=mes_plan,
+                            area=add_area,
+                            equipo=eq_manual_nom.strip(),
+                            tipo_pm=sel_tipo_add,
+                            codigo_frec=tipo_map_cod.get(sel_tipo_add, "M"),
+                            codigo_equipo=eq_manual_cod.strip(),
+                            sala=eq_sala_auto,
+                            origen=origen_add,
+                            estado="Pendiente",
+                            observaciones=obs_add.strip()
+                        )
+                        st.session_state["plan_feedback_msg"] = f"✅ **{eq_manual_nom.strip()}** ({sel_tipo_add}) agregado a **{mes_plan} {anio_plan}**."
+                        st.rerun()
+
+        # --- RESUMEN DEL MES Y FILTROS RÁPIDOS ---
+        items_mes_mat = matriz.get(anio_plan, {}).get(mes_plan, [])
+        tot_pp = len(items_mes_plan)
+        tot_pr = sum(x.get("prevRealizados", 0) for x in items_mes_mat)
+        tot_cr = sum(x.get("corrRealizados", 0) for x in items_mes_mat)
+        pct_mes = round((tot_pr / tot_pp) * 100, 1) if tot_pp > 0 else 0.0
+
+        if w_perm.get('pm_resumen', True):
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric("Prev. Programados", tot_pp, f"{mes_plan} {anio_plan}")
+            r2.metric("Preventivos Realizados", tot_pr, f"{mes_plan} {anio_plan}")
+            r3.metric("Correctivos Realizados", tot_cr, f"{mes_plan} {anio_plan}")
+            r4.metric("Cumplimiento del Mes", f"{pct_mes}%", "PMP Mensual")
+
+            # Resumen visual por tipo de frecuencia en el mes
+            cnt_frec = {"M": 0, "B": 0, "T": 0, "S": 0, "A": 0, "W": 0}
+            cnt_reprog = 0
+            for it in items_mes_plan:
+                if it.get("origen") == "Reprogramado":
+                    cnt_reprog += 1
+                for part in str(it.get("codigo_frec", "")).split("+"):
+                    p_c = part.strip().upper()
+                    if p_c in cnt_frec:
+                        cnt_frec[p_c] += 1
+
+            if items_mes_plan:
+                resumen_badges = []
+                for cod_k, (bg, bd, fg, lbl) in [
+                    ("M", ("#e0f2fe", "#7dd3fc", "#0369a1", "Mensual")),
+                    ("B", ("#faf5ff", "#e9d5ff", "#7e22ce", "Bimensual")),
+                    ("T", ("#fff7ed", "#fed7aa", "#c2410c", "Trimestral")),
+                    ("S", ("#ecfdf5", "#a7f3d0", "#047857", "Semestral")),
+                    ("A", ("#fef2f2", "#fecaca", "#b91c1c", "Anual")),
+                    ("W", ("#ecfeff", "#a5f3fc", "#0e7490", "Semanal")),
+                ]:
+                    if cnt_frec[cod_k] > 0:
+                        resumen_badges.append(
+                            f'<span style="background:{bg}; border:1px solid {bd}; color:{fg}; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700;">'
+                            f'{lbl}: {cnt_frec[cod_k]}</span>'
+                        )
+                if cnt_reprog > 0:
+                    resumen_badges.append(
+                        f'<span style="background:#fffbeb; border:1px solid #fde68a; color:#b45309; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700;">'
+                        f'🔄 Reprogramados: {cnt_reprog}</span>'
+                    )
+                if resumen_badges:
+                    st.markdown(
+                        '<div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0 6px 0;">'
+                        '<span style="font-size:12.5px; font-weight:700; color:#475569;">Distribución del mes:</span>'
+                        + "".join(resumen_badges) + '</div>',
+                        unsafe_allow_html=True
+                    )
+
+        # --- AGENDA FECHADA VISUAL DEL MES (VISIBLE PARA TODOS LOS USUARIOS) ---
+        items_con_fecha = [it for it in items_mes_plan if (it.get("fecha_programada") or "").strip()]
+        items_conflicto = [it for it in items_mes_plan if (it.get("estado_agenda") or "") == "Sin disponibilidad"]
+        if w_perm.get("pm_agenda_visual", True) and (items_con_fecha or items_conflicto):
+            n_fds_vis = sum(1 for it in items_con_fecha if int(it.get("es_fin_de_semana") or 0) == 1)
+            n_lv_vis = len(items_con_fecha) - n_fds_vis
+            exp_ag_lbl = (
+                f"📅 Agenda Fechada de {mes_plan} {anio_plan} — "
+                f"{len(items_con_fecha)}/{tot_pp} agendados ({n_lv_vis} L–V • {n_fds_vis} Sáb/Dom"
+                + (f" • {len(items_conflicto)} sin hueco)" if items_conflicto else ")")
+            )
+            with st.expander(exp_ag_lbl, expanded=True):
+                ag_f1, ag_f2, ag_f3 = st.columns([1.2, 1.1, 1.3], vertical_alignment="bottom")
+                filtro_jor = ag_f1.selectbox(
+                    "Filtrar Jornada",
+                    ["Todas", "Laboral (L–V)", "Fin de semana (Sáb/Dom)", "Sin disponibilidad"],
+                    key="ag_filtro_jornada"
+                )
+                tecs_disp = sorted(list({(it.get("tecnico_slot") or "").strip() for it in items_con_fecha if (it.get("tecnico_slot") or "").strip()}))
+                filtro_tec = ag_f2.selectbox(
+                    "Filtrar Técnico",
+                    ["Todos"] + tecs_disp,
+                    key="ag_filtro_tec"
+                )
+                ag_f3.download_button(
+                    f"📤 Exportar Agenda {mes_plan} {anio_plan} (.xlsx)",
+                    data=charts.build_excel_agenda_mensual(items_mes_plan, anio_plan, mes_plan),
+                    file_name=f"Agenda_Mantenimiento_{mes_plan}_{anio_plan}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="dl_agenda_fechada_mes"
+                )
+
+                items_ag_vis = []
+                for it in items_mes_plan:
+                    f_it = (it.get("fecha_programada") or "").strip()
+                    est_ag_it = it.get("estado_agenda") or ""
+                    if not f_it and est_ag_it != "Sin disponibilidad":
+                        continue
+                    es_fds_it = int(it.get("es_fin_de_semana") or 0) == 1
+                    if filtro_jor == "Laboral (L–V)" and (not f_it or es_fds_it):
+                        continue
+                    elif filtro_jor == "Fin de semana (Sáb/Dom)" and (not f_it or not es_fds_it):
+                        continue
+                    elif filtro_jor == "Sin disponibilidad" and est_ag_it != "Sin disponibilidad":
+                        continue
+                    if filtro_tec != "Todos" and (it.get("tecnico_slot") or "").strip() != filtro_tec:
+                        continue
+                    items_ag_vis.append(it)
+
+                fig_gantt = charts.plot_agenda_mensual_gantt(items_ag_vis, anio_plan, mes_plan)
+                if fig_gantt is not None:
+                    st.plotly_chart(fig_gantt, use_container_width=True)
+
+                if items_ag_vis:
+                    items_ag_ord = sorted(
+                        items_ag_vis,
+                        key=lambda x: (
+                            0 if (x.get("fecha_programada") or "").strip() else 1,
+                            x.get("fecha_programada") or "9999-99-99",
+                            x.get("hora_inicio") or "99:99",
+                            x.get("tecnico_slot") or "ZZ",
+                        )
+                    )
+                    df_ag = pd.DataFrame([
+                        {
+                            "Fecha": db.formatear_fecha_corta_es(it["fecha_programada"]) if (it.get("fecha_programada") or "").strip() else "⚠️ Sin hueco",
+                            "Horario": f"{it.get('hora_inicio')}–{it.get('hora_fin')}" if (it.get("hora_inicio") or "").strip() else "-",
+                            "Técnico": it.get("tecnico_slot") or "-",
+                            "Jornada": "🟠 Fin de semana" if int(it.get("es_fin_de_semana") or 0) == 1 else ("🔵 L–V" if (it.get("fecha_programada") or "").strip() else "🔴 Sin hueco"),
+                            "Área": it.get("area", ""),
+                            "Sala": it.get("sala", "") or "General",
+                            "Código": it.get("codigo_equipo", ""),
+                            "Equipo": it.get("equipo", ""),
+                            "Tipo PM": it.get("tipo_pm", ""),
+                            "Estado": "✅ Ejecutado" if it.get("estado") == "Ejecutado" else "⏳ Pendiente",
+                            "Nota": it.get("nota_agenda", ""),
+                        }
+                        for it in items_ag_ord
+                    ])
+                    _render_tabla_industrial(
+                        df_ag,
+                        center_cols=["Fecha", "Horario", "Técnico", "Jornada", "Código", "Tipo PM", "Estado"],
+                        max_height=340
+                    )
+                else:
+                    st.info("No hay actividades que coincidan con el filtro de agenda seleccionado.")
+
+                # --- REUBICACIÓN RÁPIDA POR URGENCIA DE PRODUCCIÓN (FECHAS DISPONIBLES DEL SISTEMA) ---
+                if is_admin:
+                    items_pend_mov = [it for it in items_mes_plan if it.get("estado") != "Ejecutado"]
+                    if items_pend_mov:
+                        st.divider()
+                        st.markdown("#### 🔄 Mover Equipo a Otra Fecha Disponible (Urgencia de Producción / Pedido de Cliente)")
+                        st.caption(
+                            "Si Producción autorizó una fecha pero luego necesita el equipo por una solicitud importante del cliente, "
+                            "selecciona el equipo para elegir otra fecha y horario realmente libre (sin chocar con Producción ni saturar a los técnicos)."
+                        )
+
+                        def _fmt_item_mov(it_m):
+                            cod_s = f"[{it_m['codigo_equipo']}] " if it_m.get("codigo_equipo") else ""
+                            f_m = (it_m.get("fecha_programada") or "").strip()
+                            if f_m:
+                                h_m = f" • {it_m.get('hora_inicio', '')}–{it_m.get('hora_fin', '')}" if it_m.get("hora_inicio") else ""
+                                f_tag = f"Actual: {db.formatear_fecha_corta_es(f_m)}{h_m}"
+                            else:
+                                f_tag = "Actual: Sin fecha"
+                            return f"{cod_s}{it_m['equipo']} ({it_m['area']}) — {f_tag}"
+
+                        items_pend_ord = sorted(
+                            items_pend_mov,
+                            key=lambda x: (
+                                0 if (x.get("fecha_programada") or "").strip() else 1,
+                                x.get("fecha_programada") or "9999-99-99",
+                                x.get("area") or "",
+                                x.get("equipo") or "",
+                            )
+                        )
+                        mapa_mov = {_fmt_item_mov(x): x for x in items_pend_ord}
+                        sel_mov_lbl = st.selectbox(
+                            "Equipo que Producción necesita liberar",
+                            list(mapa_mov.keys()),
+                            key=f"ag_mov_eq_sel_{anio_plan}_{mes_plan}"
+                        )
+                        it_mov = mapa_mov[sel_mov_lbl]
+                        f_mov_act = (it_mov.get("fecha_programada") or "").strip()
+
+                        mv_o1, mv_o2, mv_o3 = st.columns(3)
+                        excluir_act_mv = mv_o1.checkbox(
+                            "Excluir fecha actual (equipo requerido ese día)",
+                            value=bool(f_mov_act),
+                            disabled=not bool(f_mov_act),
+                            key=f"ag_mov_excl_{it_mov['id']}"
+                        )
+                        inc_fds_mv = mv_o2.checkbox(
+                            "Incluir fines de semana (Sáb/Dom)",
+                            value=bool(st.session_state.get("sched_perm_fds", True)),
+                            key=f"ag_mov_fds_{it_mov['id']}"
+                        )
+                        bloq_sala_mv = mv_o3.checkbox(
+                            "Respetar bloqueo por sala completa",
+                            value=bool(st.session_state.get("sched_bloq_sala", False)),
+                            key=f"ag_mov_sala_{it_mov['id']}"
+                        )
+
+                        n_tecs_ref = int(st.session_state.get("sched_num_tecs", db.DEFAULT_TECNICOS_SIMULTANEOS))
+                        resp_alm_ref = bool(st.session_state.get("sched_resp_alm", True))
+
+                        res_slots_ag = db.get_slots_disponibles_plan_item(
+                            item_id=it_mov["id"],
+                            num_tecnicos=n_tecs_ref,
+                            permitir_fines_semana=inc_fds_mv,
+                            respetar_almuerzo=resp_alm_ref,
+                            bloquear_por_sala=bloq_sala_mv,
+                            excluir_fecha_actual=excluir_act_mv,
+                        )
+                        slots_ag = res_slots_ag.get("slots", [])
+
+                        if not slots_ag:
+                            st.warning(
+                                "⚠️ No se encontraron fechas disponibles dentro de este mes con las reglas actuales. "
+                                "Prueba activando fines de semana, ajusta manualmente desde **📅 Fecha → 🛠️ Ajuste Manual**, "
+                                "o usa **⏭️ Reprogramar** para pasarlo al mes siguiente."
+                            )
+                        else:
+                            st.caption(
+                                f"✅ **{res_slots_ag['total_lv']} opciones en horario laboral (L–V)** y "
+                                f"**{res_slots_ag['total_fds']} opciones en fin de semana (Sáb/Dom)** disponibles "
+                                f"(duración estimada: **{res_slots_ag['duracion_hrs']} h** • capacidad: **{n_tecs_ref} técnicos**)."
+                            )
+                            mapa_sl_ag = {s["label"]: s for s in slots_ag}
+                            ms1, ms2 = st.columns([2.2, 0.9])
+                            sel_sl_lbl_ag = ms1.selectbox(
+                                "Nueva fecha y horario disponible (ordenado por menor carga)",
+                                list(mapa_sl_ag.keys()),
+                                key=f"ag_mov_slot_sel_{it_mov['id']}"
+                            )
+                            slot_pick_ag = mapa_sl_ag[sel_sl_lbl_ag]
+                            tec_pick_ag = ms2.selectbox(
+                                "Técnico libre",
+                                slot_pick_ag["tecnicos_libres"],
+                                index=0,
+                                key=f"ag_mov_tec_sel_{it_mov['id']}"
+                            )
+
+                            mr1, mr2, mr3 = st.columns([1.6, 1.25, 1.15], vertical_alignment="bottom")
+                            motivo_ag = mr1.text_input(
+                                "Motivo del cambio (trazabilidad)",
+                                value="Solicitud urgente de cliente (Producción)",
+                                key=f"ag_mov_motivo_{it_mov['id']}"
+                            )
+                            bloq_ant_ag = mr2.checkbox(
+                                f"📌 Bloquear {db.formatear_fecha_corta_es(f_mov_act)} para Producción" if f_mov_act else "📌 Bloquear fecha anterior",
+                                value=bool(f_mov_act),
+                                disabled=not bool(f_mov_act),
+                                help="Registra la fecha original como ocupada por Producción para evitar que se vuelva a programar allí.",
+                                key=f"ag_mov_bloq_{it_mov['id']}"
+                            )
+                            alcance_bloq_ag = mr3.selectbox(
+                                "Alcance bloqueo",
+                                ["Todo el día (08:00–17:00)", "Solo franja anterior"],
+                                disabled=not (bloq_ant_ag and bool(f_mov_act)),
+                                key=f"ag_mov_alc_{it_mov['id']}"
+                            )
+
+                            if st.button(
+                                f"✅ Mover '{it_mov['equipo']}' a {slot_pick_ag['fecha_corta']} ({slot_pick_ag['hora_inicio']}–{slot_pick_ag['hora_fin']})",
+                                type="primary",
+                                use_container_width=True,
+                                key=f"btn_exec_mov_ag_{it_mov['id']}"
+                            ):
+                                ok_m, msg_m = db.mover_plan_item_a_slot_disponible(
+                                    item_id=it_mov["id"],
+                                    nueva_fecha=slot_pick_ag["fecha"],
+                                    nueva_hora_ini=slot_pick_ag["hora_inicio"],
+                                    nueva_hora_fin=slot_pick_ag["hora_fin"],
+                                    nuevo_tecnico_slot=tec_pick_ag,
+                                    motivo=motivo_ag,
+                                    bloquear_fecha_anterior_prod=bool(bloq_ant_ag and f_mov_act),
+                                    bloqueo_dia_completo=(alcance_bloq_ag.startswith("Todo")),
+                                )
+                                if ok_m:
+                                    st.session_state["plan_feedback_msg"] = f"🔄 {msg_m}"
+                                    st.rerun()
+                                else:
+                                    st.error(msg_m)
+
+        # --- SOLICITUDES PENDIENTES DE CAMBIO DE FECHA POR PRODUCCIÓN (APROBACIÓN 1 CLIC) ---
+        sols_cambio_pend = db.get_solicitudes_cambio_pm(anio_plan, mes_plan, estado="Pendiente")
+        if sols_cambio_pend and is_admin:
+            with st.expander(f"📩 Solicitudes Pendientes de Producción para Mover Fecha ({len(sols_cambio_pend)})", expanded=True):
+                for sol_c in sols_cambio_pend:
+                    st.markdown(_html_compact(f"""
+                    <div style="background:#fffbeb; border:1px solid #fcd34d; border-left:4px solid #d97706; border-radius:10px; padding:10px 13px; margin-bottom:6px;">
+                        <div style="font-size:13px; font-weight:800; color:#92400e;">
+                            📩 {html.escape(sol_c['equipo'])} ({html.escape(sol_c['area'])}) — Fecha actual: {html.escape(db.formatear_fecha_corta_es(sol_c['fecha_actual']) or 'Sin fecha')} {html.escape(sol_c.get('hora_actual',''))}
+                        </div>
+                        <div style="font-size:12px; color:#78350f; margin-top:2px;">
+                            Solicita: <b>{html.escape(sol_c['solicitante'])}</b> ({html.escape(sol_c.get('departamento',''))}) • Motivo: <i>{html.escape(sol_c['motivo'])}</i>
+                        </div>
+                    </div>
+                    """), unsafe_allow_html=True)
+                    sl_res = db.get_slots_disponibles_plan_item(
+                        sol_c["plan_item_id"],
+                        num_tecnicos=int(st.session_state.get("sched_num_tecs", db.DEFAULT_TECNICOS_SIMULTANEOS)),
+                        permitir_fines_semana=True,
+                        excluir_fecha_actual=True,
+                    )
+                    slots_s = sl_res.get("slots", [])
+                    sc_1, sc_2, sc_3 = st.columns([2.2, 0.9, 0.7], vertical_alignment="bottom")
+                    if slots_s:
+                        map_s = {s["label"]: s for s in slots_s}
+                        pick_s_lbl = sc_1.selectbox("Nueva fecha libre sugerida", list(map_s.keys()), key=f"sol_pick_sl_{sol_c['id']}")
+                        if sc_2.button("✅ Aprobar y Mover", type="primary", use_container_width=True, key=f"sol_ok_{sol_c['id']}"):
+                            ok_r, msg_r = db.resolver_solicitud_cambio_pm(sol_c["id"], "Aprobar", user["name"], slot_nuevo=map_s[pick_s_lbl], bloquear_fecha_anterior=True)
+                            st.session_state["plan_feedback_msg" if ok_r else "plan_error_msg"] = msg_r
+                            st.rerun()
+                    else:
+                        sc_1.warning("Sin huecos libres este mes; usa Reprogramar al mes siguiente.")
+                    if sc_3.button("❌ Rechazar", use_container_width=True, key=f"sol_rej_{sol_c['id']}"):
+                        ok_r, msg_r = db.resolver_solicitud_cambio_pm(sol_c["id"], "Rechazar", user["name"])
+                        st.session_state["plan_feedback_msg"] = msg_r
+                        st.rerun()
+
+        # --- BARRA DE AUTONOMÍA DEL PLAN: GENERAR OTs PREVENTIVAS + KITS PM FALTANTES ---
+        if is_admin and items_mes_plan:
+            ao1, ao2, ao3 = st.columns([1.3, 1.3, 1.4], vertical_alignment="center")
+            if ao1.button("⚡ Generar OTs (Próximos 7 días)", use_container_width=True, key="btn_auto_ot_7d", help="Crea tickets preventivos abiertos para los PMs agendados en los próximos 7 días sin duplicar"):
+                res_ot = db.generar_ots_preventivas_desde_agenda(anio_plan, mes_plan, solo_proximos_7_dias=True, creado_por=user["name"])
+                st.session_state["plan_feedback_msg"] = f"⚡ Auto-OTs (7 días): **{len(res_ot['creados'])} OT(s) creadas** ({res_ot['omitidos']} ya existían)."
                 st.rerun()
+            if ao2.button(f"⚡ Generar OTs de Todo {mes_plan}", use_container_width=True, key="btn_auto_ot_mes", help="Crea tickets preventivos abiertos para todos los PMs pendientes del mes sin duplicar"):
+                res_ot = db.generar_ots_preventivas_desde_agenda(anio_plan, mes_plan, solo_proximos_7_dias=False, creado_por=user["name"])
+                st.session_state["plan_feedback_msg"] = f"⚡ Auto-OTs ({mes_plan}): **{len(res_ot['creados'])} OT(s) creadas** ({res_ot['omitidos']} ya existían)."
+                st.rerun()
+            kits_falt = db.verificar_kits_pm_proximos(anio_plan, mes_plan)
+            if kits_falt:
+                ao3.warning(f"📦 **{len(kits_falt)} kit(s)/repuesto(s) PM en stock bajo** (revisa en 🤖 Centro de Autonomía)")
+            else:
+                ao3.success("📦 Kits y repuestos PM del mes en orden")
 
-            col_pr.metric("Prev. Realizados", item.get("prevRealizados", 0))
-            col_cr.metric("Corr. Realizados", item.get("corrRealizados", 0))
+        st.subheader(f"🗓️ Equipos Programados por Área ({mes_plan} - {anio_plan})")
+        if not is_admin:
+            st.caption("🔒 Solo el administrador puede cargar el programa anual, agregar, reprogramar o eliminar equipos. Los realizados se actualizan al cerrar tickets preventivos.")
 
-        st.divider()
-        tot_pp = sum(x.get("prevProgramados", 0) for x in items_mes)
-        tot_pr = sum(x.get("prevRealizados", 0) for x in items_mes)
-        tot_cr = sum(x.get("corrRealizados", 0) for x in items_mes)
-        r1, r2, r3 = st.columns(3)
-        r1.metric("Total Prev. Programados", tot_pp, f"Mes {mes_plan}")
-        r2.metric("Total Preventivos Realizados", tot_pr, f"Mes {mes_plan}")
-        r3.metric("Total Correctivos Realizados", tot_cr, f"Mes {mes_plan}")
+        # Filtros rápidos del mes
+        flt1, flt2 = st.columns([1.2, 2.0])
+        filtro_tipo_pm = flt1.selectbox(
+            "Filtrar por tipo de mantenimiento",
+            ["Todos", "Mensual", "Bimensual", "Trimestral", "Semestral", "Anual", "Semanal", "Reprogramados", "Fin de semana", "Sin fecha"],
+            key="plan_filtro_tipo"
+        )
+        filtro_busq_pm_raw = flt2.text_input(
+            "Buscar equipo, código o ubicación",
+            placeholder="Ej. Caldera, EQU-MAN-030, Tableteadora...",
+            key="plan_filtro_busq"
+        ).strip()
+        filtro_busq_pm = filtro_busq_pm_raw.lower()
+
+        def _cumple_filtro_pm(it):
+            if filtro_tipo_pm == "Reprogramados" and it.get("origen") != "Reprogramado":
+                return False
+            elif filtro_tipo_pm == "Fin de semana" and int(it.get("es_fin_de_semana") or 0) != 1:
+                return False
+            elif filtro_tipo_pm == "Sin fecha" and bool((it.get("fecha_programada") or "").strip()):
+                return False
+            elif filtro_tipo_pm not in ("Todos", "Reprogramados", "Fin de semana", "Sin fecha") and filtro_tipo_pm.lower() not in (it.get("tipo_pm") or "").lower():
+                return False
+            if filtro_busq_pm:
+                blob = f"{it.get('codigo_equipo','')} {it.get('equipo','')} {it.get('sala','')} {it.get('marca','')} {it.get('observaciones','')} {it.get('fecha_programada','')} {it.get('tecnico_slot','')}".lower()
+                if filtro_busq_pm not in blob:
+                    return False
+            return True
+
+        # Construir lista completa de áreas a mostrar (catálogo + matriz + items importados)
+        areas_orden = list(base_areas)
+        for x in items_mes_mat:
+            if x["area"] not in areas_orden:
+                areas_orden.append(x["area"])
+        for it in items_mes_plan:
+            if it["area"] not in areas_orden:
+                areas_orden.append(it["area"])
+
+        hay_filtro_activo = (filtro_tipo_pm != "Todos" or bool(filtro_busq_pm))
+        mostradas = 0
+
+        for area_n in areas_orden:
+            mat_area = next((x for x in items_mes_mat if x["area"] == area_n), {})
+            items_area_all = [it for it in items_mes_plan if it["area"] == area_n]
+            items_area_vis = [it for it in items_area_all if _cumple_filtro_pm(it)]
+
+            if hay_filtro_activo and not items_area_vis:
+                continue
+            mostradas += 1
+
+            equipos_cat_area = cfg["equiposPorArea"].get(area_n, [])
+            max_eq = len(equipos_cat_area)
+            n_prog = len(items_area_all)
+            n_exec = sum(1 for it in items_area_all if it.get("estado") == "Ejecutado")
+            n_pend = max(0, n_prog - n_exec)
+            n_real_area = mat_area.get("prevRealizados", n_exec)
+
+            col_a, col_pp, col_pr, col_cr = st.columns([2.6, 0.85, 0.85, 0.85], vertical_alignment="center")
+            with col_a:
+                lbl_prog = "programado" if n_prog == 1 else "programados"
+                lbl_exec = "ejecutado" if n_exec == 1 else "ejecutados"
+                lbl_pend = "pendiente" if n_pend == 1 else "pendientes"
+                sub_info = (
+                    f"{max_eq} equipos en catálogo • {n_prog} {lbl_prog} ({n_exec} {lbl_exec} • {n_pend} {lbl_pend})"
+                    if n_prog > 0 else f"{max_eq} equipos en catálogo"
+                )
+                st.markdown(
+                    f"**{area_n}**  \n"
+                    f"<span style='font-size:12px;color:#64748b;'>{sub_info}</span>",
+                    unsafe_allow_html=True
+                )
+                partes_filtro = []
+                if filtro_tipo_pm != "Todos":
+                    partes_filtro.append(filtro_tipo_pm)
+                elif not filtro_busq_pm_raw:
+                    partes_filtro.append("Todos")
+                if filtro_busq_pm_raw:
+                    partes_filtro.append(f'"{filtro_busq_pm_raw}"')
+                etiqueta_filtro = " • ".join(partes_filtro)
+                exp_lbl = f"📋 Equipos programados en {mes_plan} — Filtro: {etiqueta_filtro} ({len(items_area_vis)} de {n_prog})"
+                with st.expander(exp_lbl, expanded=(hay_filtro_activo and len(items_area_vis) > 0)):
+                    if not items_area_vis:
+                        st.caption(f"No hay equipos programados para **{area_n}** en **{mes_plan} {anio_plan}**.")
+                    else:
+                        for idx_it, it in enumerate(items_area_vis):
+                            badges_pm = _badge_tipo_pm_html(it.get("tipo_pm"), it.get("codigo_frec"))
+                            es_exec = it.get("estado") == "Ejecutado"
+                            st_pill = (
+                                '<span style="background:#dcfce7; border:1px solid #86efac; color:#166534; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✅ Ejecutado</span>'
+                                if es_exec else
+                                '<span style="background:#fef9c3; border:1px solid #fde047; color:#854d0e; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⏳ Pendiente</span>'
+                            )
+                            orig = it.get("origen", "Archivo")
+                            orig_pill = ""
+                            if orig == "Reprogramado":
+                                orig_pill = '<span style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">🔄 Reprogramado</span>'
+                            elif orig == "Manual":
+                                orig_pill = '<span style="background:#eef2ff; border:1px solid #c7d2fe; color:#4338ca; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✍️ Manual</span>'
+
+                            cod_txt = f"<code style='font-size:11.5px; color:#0369a1; background:#f0f9ff; padding:1px 6px; border-radius:5px;'>{html.escape(it['codigo_equipo'])}</code> " if it.get("codigo_equipo") else ""
+                            meta_parts = []
+                            if it.get("sala"):
+                                meta_parts.append(f"📍 {html.escape(it['sala'])}")
+                            if it.get("marca"):
+                                meta_parts.append(f"🏷️ {html.escape(it['marca'])}")
+                            if it.get("observaciones"):
+                                meta_parts.append(f"📝 {html.escape(it['observaciones'])}")
+                            meta_html = f"<div style='font-size:11.5px; color:#64748b; margin-top:4px;'>{' &nbsp;•&nbsp; '.join(meta_parts)}</div>" if meta_parts else ""
+
+                            f_prog_it = (it.get("fecha_programada") or "").strip()
+                            h_ini_it = (it.get("hora_inicio") or "").strip()
+                            h_fin_it = (it.get("hora_fin") or "").strip()
+                            tec_it = (it.get("tecnico_slot") or "").strip()
+                            es_fds_it = int(it.get("es_fin_de_semana") or 0) == 1
+                            est_ag_it = (it.get("estado_agenda") or "").strip()
+
+                            if f_prog_it:
+                                f_corta = db.formatear_fecha_corta_es(f_prog_it)
+                                h_txt = f" • {h_ini_it}–{h_fin_it}" if (h_ini_it and h_fin_it) else ""
+                                t_txt = f" • {html.escape(tec_it)}" if tec_it else ""
+                                if es_fds_it:
+                                    agenda_pill = f'<span style="background:#fffbeb; border:1px solid #fcd34d; color:#b45309; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt} (Fin de semana){t_txt}</span>'
+                                else:
+                                    agenda_pill = f'<span style="background:#eff6ff; border:1px solid #93c5fd; color:#1d4ed8; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt}{t_txt}</span>'
+                            elif est_ag_it == "Sin disponibilidad":
+                                agenda_pill = '<span style="background:#fef2f2; border:1px solid #fca5a5; color:#b91c1c; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⚠️ Sin hueco disponible</span>'
+                            else:
+                                agenda_pill = '<span style="background:#f1f5f9; border:1px solid #cbd5e1; color:#64748b; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:600;">🗓️ Sin fecha</span>'
+
+                            borde_estado = "#16a34a" if es_exec else ("#f59e0b" if es_fds_it else "#eab308")
+                            card_item_html = _html_compact(f"""
+                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid {borde_estado};
+                                        border-radius:10px; padding:10px 13px; margin-bottom:6px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                                    <div style="font-size:13.5px; font-weight:700; color:#0f172a;">
+                                        {cod_txt}{html.escape(it['equipo'])}
+                                    </div>
+                                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
+                                        {badges_pm} {orig_pill} {st_pill}
+                                    </div>
+                                </div>
+                                <div style="margin-top:5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                                    {agenda_pill}
+                                    <span style="background:#f0fdf4; border:1px solid #bbf7d0; color:#15803d; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:700;">🤝 {html.escape(it.get('estado_handover') or 'Programado')}</span>
+                                    {(f"<span style='background:#fef3c7; border:1px solid #fde68a; color:#92400e; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>⏱️ Espera Prod.: {it.get('espera_prod_hrs')}h</span>") if float(it.get('espera_prod_hrs') or 0) > 0 else ""}
+                                    {(f"<span style='background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>🔧 Real: {it.get('ejecucion_real_hrs')}h</span>") if float(it.get('ejecucion_real_hrs') or 0) > 0 else ""}
+                                </div>
+                                {meta_html}
+                            </div>
+                            """)
+                            st.markdown(card_item_html, unsafe_allow_html=True)
+
+                            if is_admin:
+                                cb_st, cb_dt, cb_mv, cb_del = st.columns([1.05, 0.85, 1.1, 0.9], gap="small")
+                                if es_exec:
+                                    if cb_st.button(
+                                        "⏳ Pendiente",
+                                        key=f"pm_btn_pend_{it['id']}",
+                                        help="Volver esta actividad a estado Pendiente (descuenta de Prev. Realizados)",
+                                        use_container_width=True
+                                    ):
+                                        db.update_plan_item_estado(it["id"], "Pendiente")
+                                        st.rerun()
+                                else:
+                                    if cb_st.button(
+                                        "✅ Ejecutado",
+                                        key=f"pm_btn_exec_{it['id']}",
+                                        help="Marcar actividad como Ejecutada (suma a Prev. Realizados)",
+                                        use_container_width=True
+                                    ):
+                                        db.update_plan_item_estado(it["id"], "Ejecutado")
+                                        st.rerun()
+
+                                edit_dt_key = f"pm_edit_dt_{it['id']}"
+                                if cb_dt.button(
+                                    "📅 Fecha",
+                                    key=f"pm_btn_fecha_{it['id']}",
+                                    help="Asignar o ajustar manualmente la fecha, horario y técnico",
+                                    use_container_width=True
+                                ):
+                                    st.session_state["pm_edit_fecha_id"] = None if st.session_state.get("pm_edit_fecha_id") == it["id"] else it["id"]
+                                    st.rerun()
+
+                                if cb_mv.button(
+                                    "⏭️ Reprogramar",
+                                    key=f"pm_btn_reprog_{it['id']}",
+                                    help="Mover / Reprogramar al mes siguiente (si no se pudo realizar este mes)",
+                                    use_container_width=True
+                                ):
+                                    ok_mv, msg_mv = db.reprogramar_plan_item_mes_siguiente(it["id"])
+                                    if ok_mv:
+                                        st.session_state["plan_feedback_msg"] = f"⏭️ {msg_mv}"
+                                    else:
+                                        st.session_state["plan_error_msg"] = msg_mv
+                                    st.rerun()
+
+                                if cb_del.button(
+                                    "🗑️ Eliminar",
+                                    key=f"pm_btn_del_{it['id']}",
+                                    help=f"Eliminar de {mes_plan} {anio_plan}",
+                                    use_container_width=True
+                                ):
+                                    db.delete_plan_item(it["id"])
+                                    st.session_state["plan_feedback_msg"] = f"🗑️ '{it['equipo']}' eliminado de {mes_plan} {anio_plan}."
+                                    st.rerun()
+
+                                # Editor inline de fecha/hora: Fechas Disponibles Sugeridas + Ajuste Manual Libre
+                                if st.session_state.get("pm_edit_fecha_id") == it["id"]:
+                                    anio_i_ed = int(anio_plan)
+                                    mes_i_ed = db.mes_a_numero(mes_plan)
+                                    ult_d_ed = calendar.monthrange(anio_i_ed, mes_i_ed)[1]
+                                    d_min_ed = date(anio_i_ed, mes_i_ed, 1)
+                                    d_max_ed = date(anio_i_ed, mes_i_ed, ult_d_ed)
+                                    try:
+                                        d_def_ed = datetime.strptime(f_prog_it[:10], "%Y-%m-%d").date() if f_prog_it else d_min_ed
+                                        if d_def_ed < d_min_ed or d_def_ed > d_max_ed:
+                                            d_def_ed = d_min_ed
+                                    except Exception:
+                                        d_def_ed = d_min_ed
+
+                                    horas_opts_ed = [f"{h:02d}:00" for h in range(8, 18)]
+                                    idx_hi_ed = horas_opts_ed.index(h_ini_it) if h_ini_it in horas_opts_ed else 0
+                                    idx_hf_ed = horas_opts_ed.index(h_fin_it) if h_fin_it in horas_opts_ed else min(len(horas_opts_ed) - 1, idx_hi_ed + 2)
+                                    tecs_opts_ed = [f"Técnico {i}" for i in range(1, max(db.DEFAULT_TECNICOS_SIMULTANEOS, 10) + 1)]
+                                    idx_tc_ed = tecs_opts_ed.index(tec_it) if tec_it in tecs_opts_ed else 0
+
+                                    with st.container(border=True):
+                                        st.caption(f"📅 **Reubicación y Programación — {it['equipo']}** (L–V o Sáb/Dom 08:00–17:00)")
+                                        tab_disp_it, tab_man_it = st.tabs([
+                                            "✨ Fechas Disponibles (Mover por Urgencia)",
+                                            "🛠️ Ajuste Manual Libre"
+                                        ])
+
+                                        with tab_disp_it:
+                                            st.caption(
+                                                "El sistema muestra solo fechas y horarios **libres de Producción** con **técnico disponible**."
+                                            )
+                                            co1, co2 = st.columns(2)
+                                            excl_card = co1.checkbox(
+                                                "Excluir fecha actual (Producción necesita el equipo)",
+                                                value=bool(f_prog_it),
+                                                disabled=not bool(f_prog_it),
+                                                key=f"card_mov_excl_{it['id']}"
+                                            )
+                                            fds_card = co2.checkbox(
+                                                "Incluir Sáb/Dom (08:00–17:00)",
+                                                value=bool(st.session_state.get("sched_perm_fds", True)),
+                                                key=f"card_mov_fds_{it['id']}"
+                                            )
+
+                                            n_tecs_c = int(st.session_state.get("sched_num_tecs", db.DEFAULT_TECNICOS_SIMULTANEOS))
+                                            resp_alm_c = bool(st.session_state.get("sched_resp_alm", True))
+                                            bloq_sala_c = bool(st.session_state.get("sched_bloq_sala", False))
+
+                                            res_sl_card = db.get_slots_disponibles_plan_item(
+                                                item_id=it["id"],
+                                                num_tecnicos=n_tecs_c,
+                                                permitir_fines_semana=fds_card,
+                                                respetar_almuerzo=resp_alm_c,
+                                                bloquear_por_sala=bloq_sala_c,
+                                                excluir_fecha_actual=excl_card,
+                                            )
+                                            slots_card = res_sl_card.get("slots", [])
+
+                                            if not slots_card:
+                                                st.warning(
+                                                    "⚠️ No hay otras fechas libres este mes con estas reglas. "
+                                                    "Activa Sáb/Dom, usa **🛠️ Ajuste Manual Libre** o **⏭️ Reprogramar** al mes siguiente."
+                                                )
+                                                if st.button("Cerrar", use_container_width=True, key=f"card_mov_close_empty_{it['id']}"):
+                                                    st.session_state["pm_edit_fecha_id"] = None
+                                                    st.rerun()
+                                            else:
+                                                mapa_sl_c = {s["label"]: s for s in slots_card}
+                                                sc1, sc2 = st.columns([2.1, 0.9])
+                                                sl_lbl_c = sc1.selectbox(
+                                                    f"Fechas disponibles ({res_sl_card['total_lv']} L–V • {res_sl_card['total_fds']} Sáb/Dom)",
+                                                    list(mapa_sl_c.keys()),
+                                                    key=f"card_mov_sl_{it['id']}"
+                                                )
+                                                sl_pick_c = mapa_sl_c[sl_lbl_c]
+                                                tec_pick_c = sc2.selectbox(
+                                                    "Técnico libre",
+                                                    sl_pick_c["tecnicos_libres"],
+                                                    index=0,
+                                                    key=f"card_mov_tec_{it['id']}"
+                                                )
+                                                motivo_c = st.text_input(
+                                                    "Motivo del cambio",
+                                                    value="Solicitud urgente de cliente (Producción)",
+                                                    key=f"card_mov_mot_{it['id']}"
+                                                )
+                                                bc1, bc2 = st.columns([1.3, 1.1])
+                                                bloq_ant_c = bc1.checkbox(
+                                                    f"📌 Bloquear {db.formatear_fecha_corta_es(f_prog_it)} para Producción" if f_prog_it else "📌 Bloquear fecha anterior",
+                                                    value=bool(f_prog_it),
+                                                    disabled=not bool(f_prog_it),
+                                                    key=f"card_mov_blq_{it['id']}"
+                                                )
+                                                alc_blq_c = bc2.selectbox(
+                                                    "Alcance bloqueo",
+                                                    ["Todo el día (08:00–17:00)", "Solo franja anterior"],
+                                                    disabled=not (bloq_ant_c and bool(f_prog_it)),
+                                                    key=f"card_mov_alc_{it['id']}"
+                                                )
+
+                                                bm1, bm2 = st.columns([1.5, 0.9])
+                                                if bm1.button(
+                                                    f"✅ Mover a {sl_pick_c['fecha_corta']} ({sl_pick_c['hora_inicio']}–{sl_pick_c['hora_fin']})",
+                                                    type="primary",
+                                                    use_container_width=True,
+                                                    key=f"card_mov_ok_{it['id']}"
+                                                ):
+                                                    ok_mc, msg_mc = db.mover_plan_item_a_slot_disponible(
+                                                        item_id=it["id"],
+                                                        nueva_fecha=sl_pick_c["fecha"],
+                                                        nueva_hora_ini=sl_pick_c["hora_inicio"],
+                                                        nueva_hora_fin=sl_pick_c["hora_fin"],
+                                                        nuevo_tecnico_slot=tec_pick_c,
+                                                        motivo=motivo_c,
+                                                        bloquear_fecha_anterior_prod=bool(bloq_ant_c and f_prog_it),
+                                                        bloqueo_dia_completo=(alc_blq_c.startswith("Todo")),
+                                                    )
+                                                    if ok_mc:
+                                                        st.session_state["pm_edit_fecha_id"] = None
+                                                        st.session_state["plan_feedback_msg"] = f"🔄 {msg_mc}"
+                                                        st.rerun()
+                                                    else:
+                                                        st.error(msg_mc)
+                                                if bm2.button("Cancelar", use_container_width=True, key=f"card_mov_cn_{it['id']}"):
+                                                    st.session_state["pm_edit_fecha_id"] = None
+                                                    st.rerun()
+
+                                        with tab_man_it:
+                                            ed_c1, ed_c2, ed_c3, ed_c4 = st.columns([1.2, 0.9, 0.9, 1.0])
+                                            f_sel_ed = ed_c1.date_input("Fecha", value=d_def_ed, min_value=d_min_ed, max_value=d_max_ed, key=f"ed_dt_f_{it['id']}")
+                                            hi_sel_ed = ed_c2.selectbox("Inicio", horas_opts_ed[:-1], index=min(idx_hi_ed, len(horas_opts_ed) - 2), key=f"ed_dt_hi_{it['id']}")
+                                            hf_sel_ed = ed_c3.selectbox("Fin", horas_opts_ed[1:], index=max(0, idx_hf_ed - 1), key=f"ed_dt_hf_{it['id']}")
+                                            tc_sel_ed = ed_c4.selectbox("Técnico", tecs_opts_ed, index=idx_tc_ed, key=f"ed_dt_tc_{it['id']}")
+                                            nota_sel_ed = st.text_input("Nota (opcional)", value=it.get("nota_agenda") or "", key=f"ed_dt_nt_{it['id']}")
+
+                                            # Verificación instantánea de choque con Producción
+                                            f_iso_chk = f_sel_ed.strftime("%Y-%m-%d")
+                                            confl = db.verificar_conflicto_produccion(
+                                                anio_plan, mes_plan, it, f_iso_chk, hi_sel_ed, hf_sel_ed,
+                                                bloquear_por_sala=False, bloqueos_cache=bloqueos_prod_mes
+                                            )
+                                            if confl:
+                                                st.warning(f"⚠️ **Choque con Producción detectado:** {' • '.join(confl)}")
+                                            elif f_sel_ed.weekday() >= 5:
+                                                st.info("🟠 Fecha seleccionada en **Fin de semana (Sábado/Domingo)**.")
+
+                                            bt_s1, bt_s2, bt_s3 = st.columns([1.2, 1.0, 0.9])
+                                            if bt_s1.button("💾 Guardar Fecha", type="primary", use_container_width=True, key=f"ed_dt_sv_{it['id']}"):
+                                                ok_dt, msg_dt = db.update_plan_item_agenda_manual(
+                                                    it["id"], f_iso_chk, hi_sel_ed, hf_sel_ed, tec_sel_ed, nota_sel_ed
+                                                )
+                                                if ok_dt:
+                                                    st.session_state["pm_edit_fecha_id"] = None
+                                                    st.session_state["plan_feedback_msg"] = f"📅 {msg_dt}"
+                                                    st.rerun()
+                                                else:
+                                                    st.error(msg_dt)
+                                            if bt_s2.button("🧹 Quitar Fecha", use_container_width=True, key=f"ed_dt_clr_{it['id']}"):
+                                                db.update_plan_item_agenda_manual(it["id"], "", "", "", limpiar=True)
+                                                st.session_state["pm_edit_fecha_id"] = None
+                                                st.rerun()
+                                            if bt_s3.button("Cancelar", use_container_width=True, key=f"ed_dt_cn_{it['id']}"):
+                                                st.session_state["pm_edit_fecha_id"] = None
+                                                st.rerun()
+
+                            # Barra secundaria de Autonomía en tarjeta: Checklist Digital + Handover + Solicitud Cambio (Producción)
+                            au_c1, au_c2, au_c3 = st.columns([1.15, 1.15, 1.15], gap="small")
+                            if can_close_tickets:
+                                if au_c1.button("📋 Checklist PM", key=f"pm_btn_chk_{it['id']}", help="Abrir checklist digital auditable con firma y descuento de repuestos", use_container_width=True):
+                                    st.session_state["pm_checklist_modal_item"] = it
+                                    st.rerun()
+                            else:
+                                chks_it = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1)
+                                if chks_it:
+                                    au_c1.download_button(
+                                        "📄 Comprobante PDF",
+                                        data=charts.build_pdf_comprobante_checklist(chks_it[0], it),
+                                        file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
+                                        mime="application/pdf",
+                                        use_container_width=True,
+                                        key=f"dl_chk_usr_{it['id']}"
+                                    )
+
+                            if au_c2.button("🤝 Handover", key=f"pm_btn_ho_{it['id']}", help="Registrar entrega/liberación entre Producción y Mantenimiento", use_container_width=True):
+                                st.session_state["pm_handover_id"] = None if st.session_state.get("pm_handover_id") == it["id"] else it["id"]
+                                st.rerun()
+
+                            if not es_exec:
+                                if au_c3.button("📩 Solicitar Cambio", key=f"pm_btn_solc_{it['id']}", help="Producción solicita mover esta fecha por pedido urgente de cliente", use_container_width=True):
+                                    st.session_state["pm_solcambio_id"] = None if st.session_state.get("pm_solcambio_id") == it["id"] else it["id"]
+                                    st.rerun()
+                            else:
+                                chks_it_ad = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1)
+                                if chks_it_ad and can_close_tickets:
+                                    au_c3.download_button(
+                                        "📄 Comprobante PDF",
+                                        data=charts.build_pdf_comprobante_checklist(chks_it_ad[0], it),
+                                        file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
+                                        mime="application/pdf",
+                                        use_container_width=True,
+                                        key=f"dl_chk_adm_{it['id']}"
+                                    )
+
+                            # Panel inline de Handover Digital
+                            if st.session_state.get("pm_handover_id") == it["id"]:
+                                with st.container(border=True):
+                                    est_ho_cur = it.get("estado_handover") or "Programado"
+                                    st.caption(f"🤝 **Flujo Handover Producción ↔ Mantenimiento** — Estado actual: **{est_ho_cur}**")
+                                    ho1, ho2, ho3, ho4 = st.columns(4)
+                                    if ho1.button("📦 Entregado por Prod.", use_container_width=True, key=f"ho_s1_{it['id']}"):
+                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Entregado por Producción", user["name"])
+                                        st.session_state["pm_handover_id"] = None
+                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                        st.rerun()
+                                    if ho2.button("🔒 LOTO / Interv.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s2_{it['id']}"):
+                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "LOTO / En intervención", user["name"])
+                                        st.session_state["pm_handover_id"] = None
+                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                        st.rerun()
+                                    if ho3.button("🔓 Liberado a Prod.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s3_{it['id']}"):
+                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Liberado a Producción", user["name"])
+                                        st.session_state["pm_handover_id"] = None
+                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                        st.rerun()
+                                    if ho4.button("✅ Verificado", use_container_width=True, key=f"ho_s4_{it['id']}"):
+                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Verificado", user["name"])
+                                        st.session_state["pm_handover_id"] = None
+                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                        st.rerun()
+
+                            # Panel inline de Solicitud de Cambio de Fecha por Producción
+                            if st.session_state.get("pm_solcambio_id") == it["id"]:
+                                with st.container(border=True):
+                                    st.caption(f"📩 **Solicitar Cambio de Fecha a Mantenimiento — {it['equipo']}**")
+                                    mot_sc = st.text_input(
+                                        "Motivo / Pedido urgente del cliente *",
+                                        placeholder="Ej. Cliente XYZ adelantó entrega de lote prioritario para ese día",
+                                        key=f"inp_solc_{it['id']}"
+                                    )
+                                    scb1, scb2 = st.columns([1.4, 0.8])
+                                    if scb1.button("📨 Enviar Solicitud a Mantenimiento", type="primary", use_container_width=True, key=f"send_solc_{it['id']}"):
+                                        ok_sc, msg_sc = db.crear_solicitud_cambio_pm(it["id"], user["name"], user.get("departamento", ""), mot_sc)
+                                        if ok_sc:
+                                            st.session_state["pm_solcambio_id"] = None
+                                            st.session_state["plan_feedback_msg"] = f"📩 {msg_sc}"
+                                            st.rerun()
+                                        else:
+                                            st.error(msg_sc)
+                                    if scb2.button("Cancelar", use_container_width=True, key=f"cn_solc_{it['id']}"):
+                                        st.session_state["pm_solcambio_id"] = None
+                                        st.rerun()
+
+                            if idx_it < len(items_area_vis) - 1:
+                                st.markdown('<div style="height:6px; border-bottom:1px dashed #e2e8f0; margin-bottom:10px;"></div>', unsafe_allow_html=True)
+
+            col_pp.metric("Prev. Prog.", n_prog)
+            col_pr.metric("Prev. Realizados", n_real_area)
+            col_cr.metric("Corr. Realizados", mat_area.get("corrRealizados", 0))
+
+        if hay_filtro_activo and mostradas == 0:
+            st.info(f"No se encontraron equipos con el filtro aplicado en **{mes_plan} {anio_plan}**.")
+
+        if st.session_state.get("pm_checklist_modal_item"):
+            modal_checklist_pm(st.session_state["pm_checklist_modal_item"], user)
 
     # ==========================================================
-    # PESTAÑA 5: VISOR DE RESULTADOS (KPIs + DESEMPEÑO)
+    # PESTAÑA 5: VISOR CUMPLIMIENTO PREVENTIVO (PMP)
     # ==========================================================
-    with tabs[4]:
+    elif seccion_activa == SECCIONES_MENU[4]:
+        matriz = db.get_matriz_solicitudes()
+        anio_pmp = st.selectbox("Año de Evaluación PMP", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="pmp_anio")
+
+        ver_pmp_g = w_perm.get("pmp_graf_global", True)
+        ver_pmp_mc = w_perm.get("pmp_mapa_calor", True)
+        ver_pmp_lin = w_perm.get("pmp_graf_lineas", True)
+
+        if not any([ver_pmp_g, ver_pmp_mc, ver_pmp_lin]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+
+        if ver_pmp_g:
+            pmp_rows = []
+            for m in logic.NOMBRES_MESES:
+                items = matriz.get(anio_pmp, {}).get(m, [])
+                prog = sum(x.get("prevProgramados", 0) for x in items)
+                real = sum(x.get("prevRealizados", 0) for x in items)
+                pct = round((real / prog) * 100) if prog > 0 else 0
+                pmp_rows.append({"Mes": m, "Prev. Prog.": prog, "Prev. Real.": real, "Cumplimiento (%)": pct})
+            df_pmp = pd.DataFrame(pmp_rows)
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                st.plotly_chart(charts.plot_pmp_global(df_pmp, anio_pmp), use_container_width=True)
+
+        if ver_pmp_mc or ver_pmp_lin:
+            matrix_rows = []
+            line_rows = {m: {"Mes": m} for m in logic.NOMBRES_MESES}
+
+            for area in base_areas:
+                row_dict = {"Área \\ Mes": area}
+                for m in logic.NOMBRES_MESES:
+                    d = next((x for x in matriz.get(anio_pmp, {}).get(m, []) if x["area"] == area), {})
+                    prog, real = d.get("prevProgramados", 0), d.get("prevRealizados", 0)
+                    if prog > 0:
+                        pct = round((real / prog) * 100)
+                        row_dict[m] = f"{pct}% ({real}/{prog})"
+                        line_rows[m][area] = pct
+                    else:
+                        row_dict[m] = "N/A"
+                        line_rows[m][area] = None
+                matrix_rows.append(row_dict)
+
+            if ver_pmp_mc:
+                st.subheader("🗺️ Matriz de Cumplimiento por Área (Mapa de Calor)")
+                df_heatmap = pd.DataFrame(matrix_rows)
+                _render_tabla_industrial(
+                    df_heatmap,
+                    heatmap_cols=logic.NOMBRES_MESES,
+                    highlight_first_col=True,
+                    max_height=460
+                )
+
+            if ver_pmp_lin:
+                with st.expander("📈 Ver Gráfica de Líneas: Evolución por Área", expanded=(not ver_pmp_mc)):
+                    df_lineas = pd.DataFrame(list(line_rows.values()))
+                    st.plotly_chart(charts.plot_pmp_lineas_areas(df_lineas, anio_pmp), use_container_width=True)
+
+    # ==========================================================
+    # PESTAÑA 6: VISOR DE RESULTADOS (KPIs + DESEMPEÑO)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[5]:
         matriz = db.get_matriz_solicitudes()
         fallas_all = db.get_historial_fallas()
-        v1, v2 = st.columns(2)
+        v1, v2 = st.columns(2, vertical_alignment="bottom")
         anio_res = v1.selectbox("Año a Evaluar", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="res_anio")
         mes_res = v2.selectbox(
-            "Mes",
+            "Mes a Evaluar",
             logic.NOMBRES_MESES,
             index=datetime.now().month - 1,
-            label_visibility="collapsed",
             key="res_mes"
         )
 
         kpis = logic.calcular_kpis_visor(matriz, fallas_all, anio_res, mes_res, db.get_meta_mttr("GLOBAL"))
 
-        row1_1, row1_2, row1_3 = st.columns(3)
-        with row1_1:
-            st.metric("MTTF (Tiempo Hasta Falla)", f"{kpis['mttf']} hrs" if kpis['mttf'] is not None else "N/A")
-            if st.button("ℹ️ Fórmula MTTF", key="btn_mttf", use_container_width=True):
-                modal_info_kpi("mttf")
-        with row1_2:
-            st.metric("MTTR (Tiempo de Reparación)", f"{kpis['mttr']} hrs")
-            if st.button("ℹ️ Fórmula MTTR", key="btn_mttr", use_container_width=True):
-                modal_info_kpi("mttr")
-        with row1_3:
-            st.metric("MTBF (Tiempo Entre Fallas)", f"{kpis['mtbf']} hrs" if kpis['mtbf'] is not None else "N/A")
-            if st.button("ℹ️ Fórmula MTBF", key="btn_mtbf", use_container_width=True):
-                modal_info_kpi("mtbf")
+        ver_r_conf = w_perm.get("res_kpis_conf", True)
+        ver_r_gest = w_perm.get("res_kpis_gest", True)
+        ver_r_don = w_perm.get("res_donut", True)
+        ver_r_des = w_perm.get("res_desempeno", True)
+        ver_r_pdf = w_perm.get("res_pdf_ejecutivo", True)
 
-        row2_1, row2_2, row2_3 = st.columns(3)
-        with row2_1:
-            st.metric("Disponibilidad de Equipos", f"{kpis['disponibilidad']}%")
-            if st.button("ℹ️ Fórmula Disponibilidad", key="btn_disp", use_container_width=True):
-                modal_info_kpi("disponibilidad")
-        with row2_2:
-            st.metric("Cumplimiento Prev. (PMP)", f"{kpis['pmp']}%")
-            if st.button("ℹ️ Fórmula PMP", key="btn_pmp", use_container_width=True):
-                modal_info_kpi("pmp")
-        with row2_3:
-            st.metric("Backlog (Prev. Pendientes)", f"{kpis['backlog']} OT")
-            if st.button("ℹ️ Fórmula Backlog", key="btn_backlog", use_container_width=True):
-                modal_info_kpi("backlog")
+        if ver_r_pdf:
+            fallas_res_mes = [f for f in fallas_all if str(f.get("anio")) == str(anio_res) and f.get("mes") == mes_res]
+            eq_m_pdf = {}
+            f_tipo_pdf = {}
+            for f in fallas_res_mes:
+                eq_k = f.get("equipo") or "Sin especificar"
+                eq_m_pdf.setdefault(eq_k, {"Área": f.get("area", ""), "Equipo": eq_k, "Averías": 0, "T. Detenido": 0.0})
+                eq_m_pdf[eq_k]["Averías"] += int(f.get("averias") or 1)
+                eq_m_pdf[eq_k]["T. Detenido"] += float(f.get("tiempo") or 0.0)
+                det_k = f.get("detalle") or "Otra"
+                if det_k != "N/A":
+                    f_tipo_pdf[det_k] = f_tipo_pdf.get(det_k, 0) + int(f.get("averias") or 1)
+            top_pdf = sorted(eq_m_pdf.values(), key=lambda x: -x["T. Detenido"])[:6]
+            for it_p in top_pdf:
+                t_d = it_p["T. Detenido"]
+                it_p["Impacto"] = "Alto" if t_d > 6 else ("Medio" if t_d > 3 else "Bajo")
+            areas_pmp_pdf = []
+            for ar_item in matriz.get(anio_res, {}).get(mes_res, []):
+                pr_p, rl_p, cr_p = ar_item.get("prevProgramados", 0), ar_item.get("prevRealizados", 0), ar_item.get("corrRealizados", 0)
+                areas_pmp_pdf.append({
+                    "area": ar_item["area"], "prog": pr_p, "real": rl_p, "corr": cr_p,
+                    "pct_txt": f"{round((rl_p / pr_p) * 100)}%" if pr_p > 0 else "N/A"
+                })
+            malos_pdf = db.detectar_malos_actores(anio_res, mes_res, umbral_fallas=2)
+            reps_bajos_pdf = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
 
-        st.divider()
-        d_col1, d_col2 = st.columns([1, 1.4])
-        with d_col1:
-            st.subheader("Relación Mantenimiento")
-            st.caption(f"Distribución de carga de trabajo ({mes_res} - {anio_res})")
-            st.plotly_chart(charts.plot_donut_mantenimiento(kpis["prev_pct"], kpis["corr_pct"]), use_container_width=True)
+            pdf_bytes_ej = charts.build_pdf_reporte_ejecutivo(
+                anio=anio_res, mes=mes_res, kpis=kpis,
+                top_criticos=top_pdf, fallas_por_tipo=f_tipo_pdf,
+                resumen_areas_pmp=areas_pmp_pdf, malos_actores=malos_pdf,
+                repuestos_bajos=reps_bajos_pdf
+            )
+            rp_b1, rp_b2 = st.columns([2.3, 1.3], vertical_alignment="center")
+            rp_b1.caption(f"📄 **Informe Ejecutivo de Comité ({mes_res} {anio_res}):** KPIs, cumplimiento PMP por área, equipos críticos, malos actores y repuestos.")
+            rp_b2.download_button(
+                f"📄 Descargar Reporte Ejecutivo ({mes_res} {anio_res}).pdf",
+                data=pdf_bytes_ej,
+                file_name=f"Reporte_Ejecutivo_Mantenimiento_{mes_res}_{anio_res}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+                key="dl_pdf_ejecutivo_res"
+            )
 
-        with d_col2:
-            st.subheader(f"🏆 Evaluación de Desempeño Técnico ({mes_res} - {anio_res})")
-            st.metric("Índice Global de Desempeño", f"{kpis['desempeno_general']}%")
-            st.write(f"**Cumplimiento Preventivo (PMP):** {kpis['score_prev']}%")
-            st.progress(kpis["score_prev"] / 100.0)
-            st.write(f"**Eficiencia de Reparación (MTTR real vs Meta):** {kpis['score_mttr']}%")
-            st.progress(kpis["score_mttr"] / 100.0)
-            st.info(f"📋 **Notas para el Comité:** Desempeño técnico en **{kpis['desempeno_general']}%** | Disponibilidad global en **{kpis['disponibilidad']}%**.")
+        if not any([ver_r_conf, ver_r_gest, ver_r_don, ver_r_des, ver_r_pdf]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+
+        if ver_r_conf:
+            row1_1, row1_2, row1_3 = st.columns(3)
+            with row1_1:
+                st.metric("MTTF (Tiempo Hasta Falla)", f"{kpis['mttf']} hrs" if kpis['mttf'] is not None else "N/A")
+                if st.button("ℹ️ Fórmula MTTF", key="btn_mttf", use_container_width=True):
+                    modal_info_kpi("mttf")
+            with row1_2:
+                st.metric("MTTR (Tiempo de Reparación)", f"{kpis['mttr']} hrs")
+                if st.button("ℹ️ Fórmula MTTR", key="btn_mttr", use_container_width=True):
+                    modal_info_kpi("mttr")
+            with row1_3:
+                st.metric("MTBF (Tiempo Entre Fallas)", f"{kpis['mtbf']} hrs" if kpis['mtbf'] is not None else "N/A")
+                if st.button("ℹ️ Fórmula MTBF", key="btn_mtbf", use_container_width=True):
+                    modal_info_kpi("mtbf")
+
+        if ver_r_gest:
+            row2_1, row2_2, row2_3 = st.columns(3)
+            with row2_1:
+                st.metric("Disponibilidad de Equipos", f"{kpis['disponibilidad']}%")
+                if st.button("ℹ️ Fórmula Disponibilidad", key="btn_disp", use_container_width=True):
+                    modal_info_kpi("disponibilidad")
+            with row2_2:
+                st.metric("Cumplimiento Prev. (PMP)", f"{kpis['pmp']}%")
+                if st.button("ℹ️ Fórmula PMP", key="btn_pmp", use_container_width=True):
+                    modal_info_kpi("pmp")
+            with row2_3:
+                st.metric("Backlog (Prev. Pendientes)", f"{kpis['backlog']} OT")
+                if st.button("ℹ️ Fórmula Backlog", key="btn_backlog", use_container_width=True):
+                    modal_info_kpi("backlog")
+
+        def _render_res_donut():
+            with st.container(border=True):
+                st.markdown('<div class="ec-donut-marker"></div>', unsafe_allow_html=True)
+                st.markdown(
+                    f'<div style="font-size:1.2rem; font-weight:800; color:#0f294a; margin-bottom:2px;">📊 Relación Mantenimiento</div>'
+                    f'<div style="font-size:0.84rem; color:#475569; margin-bottom:6px;">Distribución de carga de trabajo ({mes_res} - {anio_res})</div>',
+                    unsafe_allow_html=True
+                )
+                st.plotly_chart(
+                    charts.plot_donut_mantenimiento(kpis["prev_pct"], kpis["corr_pct"]),
+                    use_container_width=True,
+                    config={"displayModeBar": False}
+                )
+
+        def _render_res_desempeno():
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                st.markdown(
+                    f'<div style="font-size:1.2rem; font-weight:800; color:#0f294a; margin-bottom:10px;">🏆 Evaluación de Desempeño Técnico ({mes_res} - {anio_res})</div>',
+                    unsafe_allow_html=True
+                )
+                st.metric("Índice Global de Desempeño", f"{kpis['desempeno_general']}%")
+                st.write(f"**Cumplimiento Preventivo (PMP):** {kpis['score_prev']}%")
+                st.progress(kpis["score_prev"] / 100.0)
+                st.write(f"**Eficiencia de Reparación (MTTR real vs Meta):** {kpis['score_mttr']}%")
+                st.progress(kpis["score_mttr"] / 100.0)
+                st.info(f"📋 **Notas para el Comité:** Desempeño técnico en **{kpis['desempeno_general']}%** | Disponibilidad global en **{kpis['disponibilidad']}%**.")
+
+        if ver_r_don or ver_r_des:
+            if ver_r_conf or ver_r_gest:
+                st.divider()
+            if ver_r_don and ver_r_des:
+                d_col1, d_col2 = st.columns([1, 1.4])
+                with d_col1:
+                    _render_res_donut()
+                with d_col2:
+                    _render_res_desempeno()
+            elif ver_r_don:
+                _render_res_donut()
+            else:
+                _render_res_desempeno()
 
     # ==========================================================
-    # PESTAÑA 6: VISOR CUMPLIMIENTO PREVENTIVO (PMP)
+    # PESTAÑA 7: MONITORIZACIÓN EN TIEMPO REAL (BALIZA UNIVERSAL REV. 2.1 — DINÁMICA)
     # ==========================================================
-    with tabs[5]:
-        matriz = db.get_matriz_solicitudes()
-        anio_pmp = st.selectbox("Año de Evaluación PMP", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="pmp_anio")
+    elif seccion_activa == SECCIONES_MENU[6]:
+        _inject_scada_css()
 
-        pmp_rows = []
-        for m in logic.NOMBRES_MESES:
-            items = matriz.get(anio_pmp, {}).get(m, [])
-            prog = sum(x.get("prevProgramados", 0) for x in items)
-            real = sum(x.get("prevRealizados", 0) for x in items)
-            pct = round((real / prog) * 100) if prog > 0 else 0
-            pmp_rows.append({"Mes": m, "Prev. Prog.": prog, "Prev. Real.": real, "Cumplimiento (%)": pct})
-        df_pmp = pd.DataFrame(pmp_rows)
-        st.plotly_chart(charts.plot_pmp_global(df_pmp, anio_pmp), use_container_width=True)
+        # Inicializar estados de sesión de Monitorización
+        if "scada_pausado" not in st.session_state:
+            st.session_state.scada_pausado = False
+        if "scada_falla_activa" not in st.session_state:
+            st.session_state.scada_falla_activa = False
+        if "scada_ots_sesion" not in st.session_state:
+            st.session_state.scada_ots_sesion = 0
+        if "scada_ot_modal_open" not in st.session_state:
+            st.session_state.scada_ot_modal_open = False
 
-        st.subheader("🗺️ Matriz de Cumplimiento por Área (Mapa de Calor)")
-        matrix_rows = []
-        line_rows = {m: {"Mes": m} for m in logic.NOMBRES_MESES}
+        if st.session_state.get("scada_ot_msg"):
+            st.success(st.session_state.pop("scada_ot_msg"))
 
-        for area in base_areas:
-            row_dict = {"Área \\ Mes": area}
-            for m in logic.NOMBRES_MESES:
-                d = next((x for x in matriz.get(anio_pmp, {}).get(m, []) if x["area"] == area), {})
-                prog, real = d.get("prevProgramados", 0), d.get("prevRealizados", 0)
-                if prog > 0:
-                    pct = round((real / prog) * 100)
-                    row_dict[m] = f"{pct}% ({real}/{prog})"
-                    line_rows[m][area] = pct
+        balizas_activas = db.get_balizas_config(solo_activas=True)
+
+        with st.container(border=True):
+            st.markdown('<div class="scada-root-marker"></div>', unsafe_allow_html=True)
+
+            # Estado vacío limpio para clientes nuevos (sin inyectar caldera ni equipos ficticios)
+            if not balizas_activas:
+                st.markdown(_render_scada_header_html("OPERANDO", True), unsafe_allow_html=True)
+                st.markdown(_html_compact("""
+                <div class="sc-card" style="text-align:center; padding:34px 24px; margin-top:8px;">
+                    <div style="font-size:2.4rem; margin-bottom:10px;">📡</div>
+                    <div style="font-size:1.2rem; font-weight:800; color:#0f172a; margin-bottom:6px;">
+                        No hay balizas IoT vinculadas en esta planta
+                    </div>
+                    <div style="font-size:0.92rem; color:#475569; max-width:620px; margin:0 auto 14px auto; line-height:1.55;">
+                        Vincula tus balizas <b>B3P-UNI Rev. 2.1</b> a los equipos reales de esta empresa y selecciona únicamente
+                        los módulos de sensores instalados en cada máquina (Eléctrico 3Φ, 4–20 mA, Tanque, PT100, Vibración, DI1–DI4 o RS-485).
+                    </div>
+                </div>
+                """), unsafe_allow_html=True)
+
+                if is_superadmin:
+                    ec1, ec2, ec3, ec4 = st.columns([0.6, 1.4, 1.4, 0.6])
+                    if ec2.button("⚙️ Vincular Balizas a Equipos Reales", type="primary", use_container_width=True, key="btn_empty_cfg_blz"):
+                        st.session_state["tab_modal_activos"] = "📡 Balizas"
+                        st.session_state["modal_activos_abierto"] = True
+                        st.rerun()
+                    if ec3.button("🧪 Cargar 6 Balizas Demo (Presentación)", type="secondary", use_container_width=True, key="btn_empty_load_demo"):
+                        db.cargar_balizas_demo(n_puntos=14)
+                        st.rerun()
                 else:
-                    row_dict[m] = "N/A"
-                    line_rows[m][area] = None
-            matrix_rows.append(row_dict)
+                    st.info("🔒 Solicita al **Administrador Principal** vincular las balizas IoT en **➕ Activo/Área → 📡 Balizas**.")
+            else:
+                # Construir etiquetas únicas para el selector de equipos vinculados
+                conteo_nombres = {}
+                for b in balizas_activas:
+                    conteo_nombres[b["equipo"]] = conteo_nombres.get(b["equipo"], 0) + 1
 
-        df_heatmap = pd.DataFrame(matrix_rows)
+                perfiles_live = db.get_all_perfiles()
+                opciones_balizas = {}
+                for b in balizas_activas:
+                    ic_b = perfiles_live.get(b["perfil_equipo"], {}).get("icono", "⚙️")
+                    base_lbl = f"{ic_b} {b['equipo']}"
+                    lbl = f"{base_lbl} ({b['baliza_id']})" if conteo_nombres[b["equipo"]] > 1 else base_lbl
+                    opciones_balizas[lbl] = b
+                etiquetas_balizas = list(opciones_balizas.keys())
 
-        def color_cells(val):
-            if not isinstance(val, str) or val == "N/A":
-                return "background-color: #f1f5f9; color: #94a3b8;"
-            pct = int(val.split("%")[0])
-            if pct >= 90:
-                return "background-color: #d1fae5; color: #065f46; font-weight: bold;"
-            elif pct >= 70:
-                return "background-color: #fef3c7; color: #92400e; font-weight: bold;"
-            return "background-color: #fee2e2; color: #991b1b; font-weight: bold;"
+                # Placeholder del Header (se actualiza con el estado en vivo dentro del fragment)
+                header_slot = st.empty()
 
-        st.dataframe(
-            df_heatmap.style.map(color_cells, subset=logic.NOMBRES_MESES),
-            use_container_width=True,
-            hide_index=True
-        )
+                if is_superadmin:
+                    c_sel, c_pause, c_fault, c_cfg = st.columns([2.1, 1.0, 1.1, 0.34], gap="small", vertical_alignment="center")
+                else:
+                    c_sel, c_pause, c_fault = st.columns([2.2, 1.05, 1.15], gap="small", vertical_alignment="center")
+                    c_cfg = None
 
-        with st.expander("📈 Ver Gráfica de Líneas: Evolución por Área", expanded=False):
-            df_lineas = pd.DataFrame(list(line_rows.values()))
-            st.plotly_chart(charts.plot_pmp_lineas_areas(df_lineas, anio_pmp), use_container_width=True)
+                sel_label = c_sel.selectbox(
+                    "Equipo Monitorizado",
+                    etiquetas_balizas,
+                    label_visibility="collapsed",
+                    key="scada_eq_selector"
+                )
+                baliza_sel = opciones_balizas[sel_label]
+                sel_baliza_id = baliza_sel["baliza_id"]
+                es_baliza_demo = (int(baliza_sel.get("es_demo", 0)) == 1)
+
+                lbl_pause = "▶  Reanudar Telemetría" if st.session_state.scada_pausado else "⏸  Pausar Telemetría"
+                if c_pause.button(lbl_pause, type="secondary", use_container_width=True, key="btn_scada_pause"):
+                    st.session_state.scada_pausado = not st.session_state.scada_pausado
+                    st.rerun()
+
+                if es_baliza_demo:
+                    lbl_fault = "✅  Restaurar Operación Normal" if st.session_state.scada_falla_activa else "⚠  Simular Falla Crítica"
+                    if c_fault.button(lbl_fault, type="primary", use_container_width=True, key="btn_scada_fault"):
+                        st.session_state.scada_falla_activa = not st.session_state.scada_falla_activa
+                        db.simular_lectura_balizas(
+                            forzar_falla=st.session_state.scada_falla_activa,
+                            baliza_id_objetivo=sel_baliza_id
+                        )
+                        st.rerun()
+                else:
+                    if c_fault.button("🔄  Leer Baliza Real", type="primary", use_container_width=True, key="btn_scada_fault", help="Consulta inmediatamente la última trama enviada por el ESP32-S3 a la base de datos"):
+                        st.rerun()
+
+                if c_cfg is not None:
+                    if c_cfg.button("⚙️", type="secondary", use_container_width=True, key="btn_scada_cfg_balizas", help="Configurar balizas y módulos visibles"):
+                        st.session_state["tab_modal_activos"] = "📡 Balizas"
+                        st.session_state["modal_activos_abierto"] = True
+                        st.rerun()
+
+                if es_baliza_demo:
+                    st.caption("🧪 **Modo Demostración Comercial:** generando lecturas sintéticas cada 2 s para esta baliza demo.")
+                else:
+                    st.caption(f"🟢 **Modo Hardware Real (ESP32-S3):** leyendo tramas en vivo desde base de datos para `{sel_baliza_id}` (sin simulación automática).")
+
+                st.markdown('<div style="height:4px;"></div>', unsafe_allow_html=True)
+
+                modal_abierto_ahora = (
+                    st.session_state.get("scada_ot_modal_open", False)
+                    or st.session_state.get("modal_activos_abierto", False)
+                    or st.session_state.get("modal_accesos_abierto", False)
+                )
+                intervalo_scada = None if (st.session_state.scada_pausado or modal_abierto_ahora) else (2 if es_baliza_demo else 3)
+
+                @st.fragment(run_every=intervalo_scada)
+                def render_scada_live_body():
+                    # Releer configuración fresca de la baliza (por si se editaron módulos)
+                    b_actual = db.get_baliza_by_id(sel_baliza_id) or baliza_sel
+                    mods = b_actual["modulos"]
+                    es_demo_act = (int(b_actual.get("es_demo", 0)) == 1)
+
+                    # Solo las balizas DEMO (es_demo=1) generan datos sintéticos automáticamente.
+                    # Las balizas REALES (es_demo=0) muestran exclusivamente tramas reales del ESP32-S3 / Supabase.
+                    if es_demo_act:
+                        db.asegurar_historial_baliza(b_actual, n_puntos=12)
+                        if not st.session_state.scada_pausado and not modal_abierto_ahora:
+                            db.simular_lectura_balizas(
+                                forzar_falla=st.session_state.scada_falla_activa,
+                                baliza_id_objetivo=sel_baliza_id
+                            )
+
+                    hist = db.get_historico_telemetria_por_baliza(sel_baliza_id, limite=18)
+                    if not hist:
+                        header_slot.markdown(
+                            _render_scada_header_html("ADVERTENCIA", True),
+                            unsafe_allow_html=True
+                        )
+                        st.markdown(_html_compact(f"""
+                        <div class="sc-card" style="text-align:center; padding:28px 22px; border-left:4px solid #0284c7;">
+                            <div style="font-size:2.1rem; margin-bottom:8px;">📡</div>
+                            <div style="font-size:1.12rem; font-weight:800; color:#0f172a; margin-bottom:6px;">
+                                Esperando primera trama real de la baliza <span class="scada-mono" style="color:#0284c7;">{html.escape(sel_baliza_id)}</span>
+                            </div>
+                            <div style="font-size:0.9rem; color:#475569; max-width:650px; margin:0 auto; line-height:1.55;">
+                                Esta baliza está configurada en <b>Modo Hardware Real</b>. Verifica que el ESP32-S3 tenga conexión Wi-Fi,
+                                que <code>BALIZA_ID</code> sea exactamente <code>{html.escape(sel_baliza_id)}</code> y que la URL/Anon Key de Supabase
+                                estén cargadas en el firmware. También puedes validar la conexión desde tu PC con <code>test_ingesta_baliza.py</code>.
+                            </div>
+                        </div>
+                        """), unsafe_allow_html=True)
+                        if is_superadmin:
+                            tc1, tc2, tc3 = st.columns([1.0, 1.4, 1.0])
+                            if tc2.button("🧪 Inyectar 1 Trama de Comisionamiento", use_container_width=True, key=f"btn_seed_1_{sel_baliza_id}"):
+                                db.simular_lectura_balizas(forzar_falla=False, baliza_id_objetivo=sel_baliza_id)
+                                st.rerun(scope="app")
+                        return
+
+                    item = hist[-1]
+                    item["baliza_id"] = b_actual["baliza_id"]
+                    item["codigo_equipo"] = b_actual["codigo_equipo"]
+                    item["equipo"] = b_actual["equipo"]
+                    item["area"] = b_actual["area"]
+                    item["sala"] = b_actual.get("sala", "")
+                    item["perfil_equipo"] = b_actual["perfil_equipo"]
+                    item["ct_ratio"] = b_actual["ct_ratio"]
+                    item["pm_intervalo_hrs"] = b_actual["pm_intervalo_hrs"]
+
+                    # Reevaluar estado respetando únicamente los módulos habilitados
+                    estado_eval, alertas_eval = db.evaluar_telemetria_rev21(item, modulos=mods)
+                    item["estado"] = estado_eval
+                    item["alertas"] = alertas_eval
+
+                    # Auto-OT IoT (si está habilitada en Centro de Autonomía -> Alertas)
+                    ot_auto_cod = db.verificar_y_crear_ot_automatica_iot(item, cfg.get("notificaciones_cfg"))
+                    if ot_auto_cod:
+                        st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + 1
+                        st.warning(f"🤖 **Auto-OT IoT generada:** se creó automáticamente el ticket **{ot_auto_cod}** para **{item['equipo']}**.")
+
+                    perfil_cfg = db.get_perfil_config(item["perfil_equipo"])
+
+                    # 1. Header con estado en vivo
+                    header_slot.markdown(
+                        _render_scada_header_html(item["estado"], st.session_state.scada_pausado),
+                        unsafe_allow_html=True
+                    )
+
+                    # 2. Cuadrícula superior 2x2 (siempre visible: hardware base de la PCB Rev. 2.1)
+                    st.markdown(
+                        _render_scada_top_kpis_html(item, st.session_state.scada_pausado),
+                        unsafe_allow_html=True
+                    )
+
+                    # 3. Bloque Eléctrico Trifásico (condicional)
+                    if mods.get("electrico", True):
+                        st.markdown(_render_scada_electric_html(item), unsafe_allow_html=True)
+
+                    # 4. Entradas Analógicas 4–20 mA (condicional, con o sin tanque vertical)
+                    if mods.get("analogico", False):
+                        st.markdown(
+                            _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=mods.get("tanque", False)),
+                            unsafe_allow_html=True
+                        )
+
+                    # 5. Temperatura Industrial RTD PT100 (condicional)
+                    if mods.get("rtd", True):
+                        st.markdown(_render_scada_rtd_html(item, perfil_cfg), unsafe_allow_html=True)
+
+                    # 6. Vibración RMS ISO 20816 (condicional)
+                    if mods.get("vibracion", True):
+                        st.markdown(_render_scada_vib_html(item), unsafe_allow_html=True)
+
+                    # 7. Entradas Digitales DI1–DI4 (condicional)
+                    if mods.get("digital", True):
+                        st.markdown(_render_scada_digital_html(item, perfil_cfg), unsafe_allow_html=True)
+
+                    # 8. Bus RS-485 Modbus RTU (condicional)
+                    if mods.get("modbus", False):
+                        st.markdown(_render_scada_modbus_html(item, perfil_cfg, baliza_cfg=b_actual), unsafe_allow_html=True)
+
+                    # 9. Gráficas en Vivo adaptadas a los módulos activos
+                    df_tel = pd.DataFrame(hist)
+
+                    if mods.get("electrico", True):
+                        with st.container(border=True):
+                            st.markdown(_html_compact("""
+                            <div class="scada-chart-card" style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:2px;">
+                                <div>
+                                    <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">Corrientes Trifásicas en Vivo (A)</div>
+                                    <div style="font-size:11.8px; color:#64748b;">Historial deslizante L1, L2, L3 — actualización cada 2 s</div>
+                                </div>
+                                <span class="sc-pill-slate scada-mono">ATM90E32AS</span>
+                            </div>
+                            """), unsafe_allow_html=True)
+                            st.plotly_chart(
+                                charts.plot_corrientes_vivo_scada(df_tel),
+                                use_container_width=True,
+                                config={"displayModeBar": False}
+                            )
+
+                    tiene_ana = mods.get("analogico", False)
+                    tiene_vib = mods.get("vibracion", True)
+                    if tiene_ana or tiene_vib:
+                        ai1_cfg = perfil_cfg["ai"]["ai1"]
+                        fig_g2 = charts.plot_proceso_vs_vibracion_scada(df_tel, perfil_cfg)
+                        if tiene_ana and tiene_vib:
+                            titulo_g2 = f"{ai1_cfg['label']} ({ai1_cfg['unit']}) vs. Vibración RMS (mm/s)"
+                            sub_g2 = "Correlación en vivo de variable crítica de proceso y salud mecánica"
+                            badge_g2 = "Doble Eje"
+                        elif tiene_vib:
+                            titulo_g2 = "Vibración RMS en Vivo (mm/s — ISO 20816)"
+                            sub_g2 = "Tendencia deslizante de salud mecánica en carcasa y rodamientos"
+                            badge_g2 = "ISO 20816"
+                            trace_vib = fig_g2.data[1]
+                            trace_vib.yaxis = "y"
+                            fig_g2.data = (trace_vib,)
+                            fig_g2.update_layout(
+                                yaxis=dict(title=dict(text="<b>Vibración (mm/s)</b>", font=dict(color="#e11d48", size=11)), range=[0, 10], showgrid=True, gridcolor="#e2e8f0", tickfont=dict(color="#e11d48", size=10.5)),
+                                yaxis2=dict(visible=False)
+                            )
+                        else:
+                            titulo_g2 = f"{ai1_cfg['label']} ({ai1_cfg['unit']}) en Vivo"
+                            sub_g2 = "Tendencia deslizante del canal principal 4–20 mA (ADS1115)"
+                            badge_g2 = "4–20 mA"
+                            fig_g2.data = (fig_g2.data[0],)
+                            fig_g2.update_layout(yaxis2=dict(visible=False))
+
+                        with st.container(border=True):
+                            st.markdown(_html_compact(f"""
+                            <div class="scada-chart-card" style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:2px;">
+                                <div>
+                                    <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">{titulo_g2}</div>
+                                    <div style="font-size:11.8px; color:#64748b;">{sub_g2}</div>
+                                </div>
+                                <span class="sc-pill-slate scada-mono">{badge_g2}</span>
+                            </div>
+                            """), unsafe_allow_html=True)
+                            st.plotly_chart(
+                                fig_g2,
+                                use_container_width=True,
+                                config={"displayModeBar": False}
+                            )
+
+                    # 10. Tarjeta de Diagnóstico Automático + Botón Crear Orden de Trabajo
+                    alertas = item.get("alertas") or []
+                    es_alarma = item["estado"] == "ALARMA"
+                    es_adv = item["estado"] == "ADVERTENCIA"
+                    ots_cnt = st.session_state.get("scada_ots_sesion", 0)
+
+                    mod_desc_list = []
+                    if mods.get("electrico", True):
+                        mod_desc_list.append("canales eléctricos (ATM90E32AS)")
+                    if mods.get("analogico", False):
+                        mod_desc_list.append("lazos 4–20 mA")
+                    if mods.get("rtd", True):
+                        mod_desc_list.append("sondas PT100")
+                    if mods.get("vibracion", True):
+                        mod_desc_list.append("vibración ISO 20816")
+                    if mods.get("modbus", False):
+                        mod_desc_list.append("bus RS-485")
+                    resumen_mods = ", ".join(mod_desc_list) if mod_desc_list else "sensores internos del tablero (SHT40)"
+
+                    if es_alarma:
+                        icon_bg, icon_bd, icon_col = "#fef2f2", "#fecaca", "#dc2626"
+                        svg_diag = '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>'
+                        diag_titulo = f"Falla Crítica Detectada — {item['equipo']}"
+                        diag_desc = " • ".join(alertas)
+                    elif es_adv:
+                        icon_bg, icon_bd, icon_col = "#fffbeb", "#fde68a", "#d97706"
+                        svg_diag = '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line>'
+                        diag_titulo = f"Advertencia Operativa — {item['equipo']}"
+                        diag_desc = " • ".join(alertas)
+                    else:
+                        icon_bg, icon_bd, icon_col = "#ecfdf5", "#a7f3d0", "#059669"
+                        svg_diag = '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline>'
+                        diag_titulo = f"Diagnóstico estable — {item['equipo']}"
+                        diag_desc = f"Todos los módulos activos ({resumen_mods}) operan en rangos seguros. Horómetro sincronizado con el PMP."
+
+                    with st.container(border=True):
+                        st.markdown('<div class="scada-ot-box"></div>', unsafe_allow_html=True)
+                        d_left, d_right = st.columns([1.65, 1.15], vertical_alignment="center")
+                        with d_left:
+                            st.markdown(_html_compact(f"""
+                            <div style="display:flex; align-items:flex-start; gap:14px;">
+                                <div style="width:42px; height:42px; border-radius:11px; flex-shrink:0; background:{icon_bg}; border:1px solid {icon_bd}; display:flex; align-items:center; justify-content:center;">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="{icon_col}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">{svg_diag}</svg>
+                                </div>
+                                <div>
+                                    <div class="scada-mono" style="font-size:11px; font-weight:800; color:#0284c7; letter-spacing:0.6px; margin-bottom:5px;">
+                                        DIAGNÓSTICO AUTOMÁTICO • PORTAL DE MANTENIMIENTO
+                                    </div>
+                                    <span class="sc-pill-slate scada-mono" style="margin-bottom:8px;">{ots_cnt} OTs creadas en sesión</span>
+                                    <div style="font-size:1.05rem; font-weight:800; color:#0f172a; margin:6px 0 5px 0;">{diag_titulo}</div>
+                                    <div style="font-size:12.5px; color:#475569; line-height:1.5;">{diag_desc}</div>
+                                </div>
+                            </div>
+                            """), unsafe_allow_html=True)
+
+                        with d_right:
+                            if st.button("＋  Crear Orden de Trabajo / Solicitud de Mantenimiento", type="primary", use_container_width=True, key="btn_scada_crear_ot"):
+                                st.session_state["scada_ot_payload"] = (item, perfil_cfg, mods)
+                                st.session_state["scada_ot_modal_open"] = True
+                                st.rerun(scope="app")
+
+                    # 11. Pie técnico
+                    st.markdown(_html_compact("""
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-top:1px solid #e2e8f0; margin-top:14px; padding-top:12px; font-size:11px; color:#64748b;">
+                        <span>Energy &amp; Control — Plataforma de Telemetría IoT Industrial &amp; Gestión de Mantenimiento</span>
+                        <span class="scada-mono">Hardware: Baliza Universal B3P-UNI Rev. 2.1 (ESP32-S3 + ATM90E32AS + ADS1115 + MAX31865)</span>
+                    </div>
+                    """), unsafe_allow_html=True)
+
+                render_scada_live_body()
+
+                # Abrir diálogo de OT fuera del fragment
+                if st.session_state.get("scada_ot_modal_open") and st.session_state.get("scada_ot_payload"):
+                    eq_p, perf_p, mods_p = st.session_state["scada_ot_payload"]
+                    modal_crear_ot_scada(eq_p, perf_p, user, modulos=mods_p)
+
+
+    # ==========================================================
+    # PESTAÑA 8: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + ALERTAS + CHECKLISTS)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[7]:
+        ver_a_qr = w_perm.get("auto_qr", True)
+        ver_a_rep = w_perm.get("auto_repuestos", True)
+        ver_a_not = w_perm.get("auto_notifs", True)
+        ver_a_chk = w_perm.get("auto_checklists_hist", True)
+
+        if st.session_state.get("auto_feedback_msg"):
+            st.success(st.session_state.pop("auto_feedback_msg"))
+        if st.session_state.get("auto_error_msg"):
+            st.error(st.session_state.pop("auto_error_msg"))
+
+        sub_tabs_def = []
+        if ver_a_qr:
+            sub_tabs_def.append(("qr", "🏷️ Códigos QR y Hoja de Vida"))
+        if ver_a_rep:
+            sub_tabs_def.append(("rep", "📦 Repuestos Críticos y Kits PM"))
+        if ver_a_not:
+            sub_tabs_def.append(("not", "🔔 Alertas, Despacho 48h y Auto-OT"))
+        if ver_a_chk:
+            sub_tabs_def.append(("chk", "📋 Checklists Digitales PM"))
+
+        if not sub_tabs_def:
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        else:
+            tabs_ui_auto = st.tabs([lbl for _, lbl in sub_tabs_def])
+            for idx_st, (tk, _) in enumerate(sub_tabs_def):
+                with tabs_ui_auto[idx_st]:
+                    # ----------------------------------------------------------
+                    # SUB-TAB A: CÓDIGOS QR Y HOJA DE VIDA DIGITAL DEL ACTIVO
+                    # ----------------------------------------------------------
+                    if tk == "qr":
+                        url_default = cfg.get("portal_base_url", "https://app-mantenimiento-ikzxq8pzepzzoxjzrx6iqk.streamlit.app")
+                        if is_admin:
+                            u1, u2 = st.columns([2.6, 0.9], vertical_alignment="bottom")
+                            url_in = u1.text_input("🌐 URL Base del Portal (para enlaces QR en celular)", value=url_default, key="inp_portal_base_url")
+                            if u2.button("💾 Guardar URL", use_container_width=True, key="btn_save_base_url"):
+                                cfg["portal_base_url"] = url_in.strip() or url_default
+                                db.save_config(cfg)
+                                st.session_state["auto_feedback_msg"] = "✅ URL base para etiquetas QR actualizada."
+                                st.rerun()
+                            base_url_qr = (url_in or url_default).strip()
+                        else:
+                            base_url_qr = url_default
+
+                        # Selector de Área y Equipo (con soporte de precarga QR)
+                        hv_a_qr = st.session_state.pop("hv_area_qr", None)
+                        hv_e_qr = st.session_state.pop("hv_eq_qr", None)
+                        if hv_a_qr and hv_a_qr in base_areas:
+                            st.session_state["qr_sel_area"] = hv_a_qr
+                        if hv_e_qr:
+                            st.session_state["qr_sel_eq"] = hv_e_qr
+
+                        q1, q2, q3 = st.columns([1.2, 1.5, 1.1])
+                        qr_area = q1.selectbox("Área", base_areas, key="qr_sel_area")
+                        eqs_qr_area = cfg["equiposPorArea"].get(qr_area, [])
+                        nombres_qr = [e["nombre"] for e in eqs_qr_area]
+                        if not nombres_qr:
+                            st.info(f"No hay equipos registrados en **{qr_area}**.")
+                        else:
+                            if st.session_state.get("qr_sel_eq") not in nombres_qr:
+                                st.session_state["qr_sel_eq"] = nombres_qr[0]
+                            qr_eq_nom = q2.selectbox("Equipo / Activo", nombres_qr, key="qr_sel_eq")
+                            qr_modo_imp = q3.selectbox(
+                                "Acción al escanear QR",
+                                ["ticket", "hoja_vida"],
+                                format_func=lambda m: "🚨 Abrir Ticket Rápido" if m == "ticket" else "📖 Abrir Hoja de Vida",
+                                key="qr_sel_modo"
+                            )
+                            eq_qr_obj = next((e for e in eqs_qr_area if e["nombre"] == qr_eq_nom), eqs_qr_area[0])
+                            eq_qr_cod = eq_qr_obj.get("codigo", "")
+                            eq_qr_sala = eq_qr_obj.get("sala", "")
+
+                            params_tkt = urllib.parse.urlencode({
+                                "qr_modo": "ticket", "area": qr_area, "sala": eq_qr_sala,
+                                "equipo": qr_eq_nom, "codigo": eq_qr_cod
+                            })
+                            params_hv = urllib.parse.urlencode({
+                                "qr_modo": "hoja_vida", "area": qr_area, "sala": eq_qr_sala,
+                                "equipo": qr_eq_nom, "codigo": eq_qr_cod
+                            })
+                            url_tkt = f"{base_url_qr.rstrip('/')}/?{params_tkt}"
+                            url_hv = f"{base_url_qr.rstrip('/')}/?{params_hv}"
+                            url_activo = url_tkt if qr_modo_imp == "ticket" else url_hv
+
+                            # Vista QR + Exportación Masiva PDF
+                            qv1, qv2 = st.columns([1.0, 2.0], vertical_alignment="center")
+                            with qv1:
+                                png_qr = charts.build_qr_png_bytes(url_activo, scale=6, border=3)
+                                st.image(png_qr, caption=f"{eq_qr_cod or qr_eq_nom} • {'Ticket Rápido' if qr_modo_imp == 'ticket' else 'Hoja de Vida'}", width=205)
+                                st.download_button(
+                                    "📥 Descargar QR (.png)",
+                                    data=png_qr,
+                                    file_name=f"QR_{eq_qr_cod or qr_eq_nom}_{qr_modo_imp}.png",
+                                    mime="image/png",
+                                    use_container_width=True,
+                                    key="dl_single_qr_png"
+                                )
+                            with qv2:
+                                st.markdown(f"#### 🏷️ {qr_eq_nom} `{eq_qr_cod or 'S/C'}`")
+                                st.caption(f"📍 **{qr_area}** • Sala: **{eq_qr_sala or 'General'}**")
+                                st.code(url_activo, language="text")
+
+                                # Imprimir hoja PDF de etiquetas QR (del área o de toda la planta)
+                                lista_area_pdf = [{"area": qr_area, **e} for e in eqs_qr_area]
+                                lista_planta_pdf = [
+                                    {"area": a_k, **e_o}
+                                    for a_k, e_l in cfg.get("equiposPorArea", {}).items()
+                                    for e_o in e_l
+                                ]
+                                qb1, qb2 = st.columns(2)
+                                qb1.download_button(
+                                    f"🖨️ PDF Etiquetas QR — {qr_area} ({len(lista_area_pdf)})",
+                                    data=charts.build_pdf_etiquetas_qr(lista_area_pdf, base_url_qr, modo=qr_modo_imp),
+                                    file_name=f"Etiquetas_QR_{qr_area}_{qr_modo_imp}.pdf",
+                                    mime="application/pdf",
+                                    type="primary",
+                                    use_container_width=True,
+                                    key="dl_pdf_qr_area"
+                                )
+                                qb2.download_button(
+                                    f"🖨️ PDF Etiquetas QR — Toda la Planta ({len(lista_planta_pdf)})",
+                                    data=charts.build_pdf_etiquetas_qr(lista_planta_pdf, base_url_qr, modo=qr_modo_imp),
+                                    file_name=f"Etiquetas_QR_Planta_Completa_{qr_modo_imp}.pdf",
+                                    mime="application/pdf",
+                                    use_container_width=True,
+                                    key="dl_pdf_qr_planta"
+                                )
+
+                            st.divider()
+                            # HOJA DE VIDA DIGITAL COMPLETA DEL EQUIPO
+                            hv = db.get_hoja_vida_equipo(qr_area, qr_eq_nom, eq_qr_cod)
+                            hvh1, hvh2 = st.columns([2.3, 1.1], vertical_alignment="center")
+                            hvh1.markdown(f"### 📖 Hoja de Vida Digital — {qr_eq_nom}")
+                            hvh2.download_button(
+                                "📄 Exportar Hoja de Vida (.pdf)",
+                                data=charts.build_pdf_hoja_vida_equipo(hv, qr_url_ticket=url_tkt),
+                                file_name=f"Hoja_Vida_{eq_qr_cod or qr_eq_nom}.pdf",
+                                mime="application/pdf",
+                                type="primary",
+                                use_container_width=True,
+                                key="dl_pdf_hoja_vida"
+                            )
+
+                            hm1, hm2, hm3, hm4 = st.columns(4)
+                            hm1.metric("Averías Históricas", hv["total_averias"])
+                            hm2.metric("Horas de Parada", f"{hv['horas_parada']} h")
+                            hm3.metric("Checklists PM", len(hv["checklists"]))
+                            hm4.metric("Manuales / Planos", len(hv["documentos"]))
+
+                            hvt1, hvt2, hvt3, hvt4 = st.tabs([
+                                f"🚨 Fallas y Tickets ({len(hv['tickets'])})",
+                                f"🗓️ PMs y Checklists ({len(hv['plan_items']) + len(hv['checklists'])})",
+                                f"📦 Repuestos y RCA ({len(hv['repuestos']) + len(hv['rcas'])})",
+                                f"📎 Manuales y Planos ({len(hv['documentos'])})",
+                            ])
+                            with hvt1:
+                                if hv["tickets"]:
+                                    df_hv_t = pd.DataFrame([
+                                        {
+                                            "Código": t["codigo"], "Estado": t["estado"], "Fecha": t.get("fecha_visual") or f"{t['mes']} {t['anio']}",
+                                            "Tipo": t.get("tipo_tarea", ""), "Falla": t.get("tipo_falla", ""),
+                                            "Tiempo": t.get("tiempo_total", ""), "Técnico": t.get("tecnico", ""),
+                                            "Descripción": t.get("descripcion", "")[:65],
+                                        }
+                                        for t in hv["tickets"]
+                                    ])
+                                    _render_tabla_industrial(df_hv_t, center_cols=["Código", "Estado", "Fecha", "Tipo", "Tiempo"], max_height=260)
+                                else:
+                                    st.info("Este equipo no tiene tickets ni fallas registradas aún.")
+                            with hvt2:
+                                if hv["plan_items"]:
+                                    df_hv_p = pd.DataFrame([
+                                        {
+                                            "Periodo": f"{p['mes']} {p['anio']}",
+                                            "Fecha Agendada": db.formatear_fecha_corta_es(p.get("fecha_programada", "")) or "Sin fecha",
+                                            "Tipo PM": p.get("tipo_pm", ""),
+                                            "Técnico": p.get("tecnico_slot") or "-",
+                                            "Estado": p.get("estado", ""),
+                                            "Handover": p.get("estado_handover") or "Programado",
+                                        }
+                                        for p in hv["plan_items"]
+                                    ])
+                                    _render_tabla_industrial(df_hv_p, center_cols=["Periodo", "Fecha Agendada", "Tipo PM", "Estado"], max_height=220)
+                                if hv["checklists"]:
+                                    st.markdown("**Últimos Checklists Digitales Firmados:**")
+                                    for ch_it in hv["checklists"][:5]:
+                                        cc1, cc2 = st.columns([3.0, 1.0], vertical_alignment="center")
+                                        cc1.write(f"• **{ch_it['fecha_ejecucion']}** — {ch_it['titulo_checklist']} ({ch_it['resultado']}) • Técnico: `{ch_it['tecnico']}`")
+                                        cc2.download_button(
+                                            "📄 PDF",
+                                            data=charts.build_pdf_comprobante_checklist(ch_it),
+                                            file_name=f"Comprobante_PM_{ch_it['id']}.pdf",
+                                            mime="application/pdf",
+                                            use_container_width=True,
+                                            key=f"dl_hv_chk_{ch_it['id']}"
+                                        )
+                                if not hv["plan_items"] and not hv["checklists"]:
+                                    st.info("Sin mantenimientos preventivos registrados para este activo.")
+                            with hvt3:
+                                if hv["repuestos"]:
+                                    df_hv_r = pd.DataFrame([
+                                        {"Código": r["codigo"], "Repuesto": r["nombre"], "Stock": f"{r['stock_actual']:g} {r['unidad']}", "Mínimo": r["stock_minimo"], "Estado": r["estado_stock"]}
+                                        for r in hv["repuestos"]
+                                    ])
+                                    _render_tabla_industrial(df_hv_r, center_cols=["Código", "Stock", "Mínimo", "Estado"], max_height=200)
+                                else:
+                                    st.caption("Sin repuestos vinculados por código todavía (asocia el código en 📦 Repuestos Críticos).")
+                                if hv["rcas"]:
+                                    for rca_h in hv["rcas"]:
+                                        st.write(f"🧠 **{rca_h['fecha']}** — Causa Raíz: {rca_h['causa_raiz']} | Acción: {rca_h['accion_correctiva']}")
+                            with hvt4:
+                                if hv["documentos"]:
+                                    for d_eq in hv["documentos"]:
+                                        dc1, dc2 = st.columns([4.2, 0.7], vertical_alignment="center")
+                                        link_md = f" — [Abrir enlace]({d_eq['url_referencia']})" if d_eq.get("url_referencia") else ""
+                                        dc1.markdown(f"📎 **[{d_eq['tipo_doc']}] {d_eq['titulo']}**{link_md}  \n<span style='font-size:12px; color:#64748b;'>{d_eq.get('notas','')} ({d_eq['fecha_carga']})</span>", unsafe_allow_html=True)
+                                        if is_admin and dc2.button("🗑️", key=f"del_doc_{d_eq['id']}"):
+                                            db.delete_documento_equipo(d_eq["id"])
+                                            st.rerun()
+                                else:
+                                    st.caption("No hay manuales, planos o fichas técnicas adjuntas todavía.")
+                                if is_admin:
+                                    with st.expander("➕ Adjuntar Manual, Plano o Enlace Técnico", expanded=False):
+                                        dd1, dd2 = st.columns([1.8, 1.0])
+                                        doc_tit = dd1.text_input("Título del documento *", placeholder="Ej. Manual Eléctrico + Diagrama Unifilar", key="doc_hv_tit")
+                                        doc_tip = dd2.selectbox("Tipo", ["Manual", "Plano Eléctrico", "Plano Mecánico", "Ficha Técnica", "SOP / GMP"], key="doc_hv_tip")
+                                        doc_url = st.text_input("Enlace / Ruta (Google Drive, SharePoint, carpeta red)", placeholder="https://...", key="doc_hv_url")
+                                        doc_not = st.text_input("Notas / Ubicación física", placeholder="Ej. Carpeta técnica #3 / Estante Mantenimiento", key="doc_hv_not")
+                                        if st.button("💾 Adjuntar a Hoja de Vida", type="primary", use_container_width=True, key="btn_add_doc_hv"):
+                                            ok_d, msg_d = db.add_documento_equipo(qr_area, qr_eq_nom, eq_qr_cod, doc_tit, doc_tip, doc_url, doc_not)
+                                            if ok_d:
+                                                st.session_state["auto_feedback_msg"] = f"✅ {msg_d}"
+                                                st.rerun()
+                                            else:
+                                                st.error(msg_d)
+
+                    # ----------------------------------------------------------
+                    # SUB-TAB B: INVENTARIO DE REPUESTOS CRÍTICOS, KITS PM Y REQUISICIÓN
+                    # ----------------------------------------------------------
+                    elif tk == "rep":
+                        repuestos_all = db.get_repuestos_inventario()
+                        reps_bajos = [r for r in repuestos_all if r["stock_actual"] <= r["stock_minimo"]]
+                        val_inv = sum(r["stock_actual"] * r["costo_unitario"] for r in repuestos_all)
+
+                        rk1, rk2, rk3, rk4 = st.columns(4)
+                        rk1.metric("Total Repuestos", len(repuestos_all))
+                        rk2.metric("Stock Óptimo", len(repuestos_all) - len(reps_bajos))
+                        rk3.metric("Stock Bajo / Crítico", len(reps_bajos), "Requieren compra" if reps_bajos else "Al día", delta_color="inverse")
+                        rk4.metric("Valor Inventario Est.", f"${val_inv:,.2f}")
+
+                        # Requisición Automática de Compra (Excel + PDF)
+                        if reps_bajos:
+                            st.warning(f"⚠️ **{len(reps_bajos)} repuesto(s) en stock mínimo o agotados.** Genera la Requisición Automática de Compra en un clic:")
+                            rq1, rq2 = st.columns(2)
+                            rq1.download_button(
+                                f"📥 Descargar Requisición Excel ({len(reps_bajos)} ítems).xlsx",
+                                data=charts.build_excel_requisicion_repuestos(reps_bajos),
+                                file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                type="primary",
+                                use_container_width=True,
+                                key="dl_req_xlsx"
+                            )
+                            rq2.download_button(
+                                f"📄 Descargar Requisición PDF ({len(reps_bajos)} ítems).pdf",
+                                data=charts.build_pdf_requisicion_compra(reps_bajos),
+                                file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.pdf",
+                                mime="application/pdf",
+                                use_container_width=True,
+                                key="dl_req_pdf"
+                            )
+
+                        # Alerta de Kits faltantes para PMs del mes actual
+                        cur_y_rep = str(datetime.now().year)
+                        cur_m_rep = logic.NOMBRES_MESES[datetime.now().month - 1]
+                        kits_m = db.verificar_kits_pm_proximos(cur_y_rep, cur_m_rep)
+                        if kits_m:
+                            with st.expander(f"⚠️ Kits PM con Repuestos Faltantes para {cur_m_rep} {cur_y_rep} ({len(kits_m)})", expanded=True):
+                                df_km = pd.DataFrame(kits_m)[["fecha_programada", "equipo", "tipo_pm", "repuesto", "stock_actual", "stock_minimo", "estado"]]
+                                df_km.columns = ["Fecha PM", "Equipo", "Tipo PM", "Repuesto Asociado", "Actual", "Mínimo", "Estado"]
+                                _render_tabla_industrial(df_km, center_cols=["Fecha PM", "Tipo PM", "Actual", "Mínimo", "Estado"], max_height=220)
+
+                        # Tabla de Inventario
+                        if repuestos_all:
+                            df_rep = pd.DataFrame([
+                                {
+                                    "Código": r["codigo"], "Repuesto": r["nombre"], "Categoría": r["categoria"],
+                                    "Stock": f"{r['stock_actual']:g} {r['unidad']}", "Mínimo": f"{r['stock_minimo']:g}",
+                                    "Estado": r["estado_stock"], "Costo ($)": f"${r['costo_unitario']:,.2f}",
+                                    "Ubicación": r["ubicacion"], "Equipos / Códigos": r["equipos_asociados"],
+                                }
+                                for r in repuestos_all
+                            ])
+                            _render_tabla_industrial(df_rep, center_cols=["Código", "Stock", "Mínimo", "Estado", "Costo ($)"], max_height=310)
+
+                        # Movimientos rápidos (Ingreso / Consumo)
+                        if can_close_tickets and repuestos_all:
+                            with st.expander("🔄 Registrar Ingreso (Compra) o Consumo Rápido", expanded=False):
+                                map_r_mv = {f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})": r for r in repuestos_all}
+                                rm1, rm2, rm3, rm4 = st.columns([2.0, 0.9, 0.8, 1.3])
+                                r_mv_lbl = rm1.selectbox("Repuesto", list(map_r_mv.keys()), key="rep_mv_sel")
+                                r_mv_tipo = rm2.selectbox("Movimiento", ["Entrada (+)", "Consumo (-)"], key="rep_mv_tipo")
+                                r_mv_qty = rm3.number_input("Cantidad", min_value=0.5, value=1.0, step=1.0, key="rep_mv_qty")
+                                r_mv_nota = rm4.text_input("Nota / OT", placeholder="Ej. Compra OC-44 / TKT-012", key="rep_mv_nota")
+                                if st.button("✅ Aplicar Movimiento de Stock", type="primary", use_container_width=True, key="btn_apply_rep_mv"):
+                                    r_sel_m = map_r_mv[r_mv_lbl]
+                                    if r_mv_tipo.startswith("Entrada"):
+                                        ok_rm, msg_rm = db.registrar_entrada_repuesto(r_sel_m["id"], float(r_mv_qty), user["name"], r_mv_nota or "Reposición")
+                                    else:
+                                        ok_rm, msg_rm, _ = db.registrar_consumo_repuesto(r_sel_m["id"], float(r_mv_qty), r_mv_nota, "", user["name"], "Consumo directo")
+                                    st.session_state["auto_feedback_msg" if ok_rm else "auto_error_msg"] = msg_rm
+                                    st.rerun()
+
+                        # Alta de nuevo repuesto (Admin)
+                        if is_admin:
+                            with st.expander("➕ Agregar Nuevo Repuesto Crítico al Inventario", expanded=False):
+                                nr1, nr2, nr3, nr4 = st.columns([1.0, 1.8, 1.1, 0.7])
+                                n_cod = nr1.text_input("Código *", placeholder="Ej. REP-ROD-002", key="nr_cod")
+                                n_nom = nr2.text_input("Descripción *", placeholder="Ej. Rodamiento 6205-2RS", key="nr_nom")
+                                n_cat = nr3.text_input("Categoría", value="Mecánica", key="nr_cat")
+                                n_und = nr4.text_input("Unidad", value="Und", key="nr_und")
+                                nr5, nr6, nr7, nr8 = st.columns(4)
+                                n_stk = nr5.number_input("Stock Actual", min_value=0.0, value=4.0, step=1.0, key="nr_stk")
+                                n_min = nr6.number_input("Stock Mínimo", min_value=0.0, value=2.0, step=1.0, key="nr_min")
+                                n_cos = nr7.number_input("Costo Unit. ($)", min_value=0.0, value=25.0, step=1.0, key="nr_cos")
+                                n_ubi = nr8.text_input("Ubicación", value="Almacén Mant.", key="nr_ubi")
+                                nr9, nr10 = st.columns([2.0, 1.0])
+                                n_eqs = nr9.text_input("Códigos/Nombres de Equipos Asociados (separados por coma)", placeholder="Ej. BOM-01, CMP-01", key="nr_eqs")
+                                n_frq = nr10.text_input("Frecuencias PM", value="M,T,S,A", key="nr_frq")
+                                if st.button("💾 Guardar Repuesto", type="primary", use_container_width=True, key="btn_save_new_rep"):
+                                    ok_nr, msg_nr = db.save_repuesto_inventario({
+                                        "codigo": n_cod, "nombre": n_nom, "categoria": n_cat, "unidad": n_und,
+                                        "stock_actual": n_stk, "stock_minimo": n_min, "costo_unitario": n_cos,
+                                        "ubicacion": n_ubi, "equipos_asociados": n_eqs, "frecuencias_pm": n_frq
+                                    })
+                                    st.session_state["auto_feedback_msg" if ok_nr else "auto_error_msg"] = msg_nr
+                                    st.rerun()
+
+                        movs_r = db.get_repuestos_movimientos(limite=30)
+                        if movs_r:
+                            with st.expander(f"📜 Historial Reciente de Movimientos ({len(movs_r)})", expanded=False):
+                                df_mv = pd.DataFrame([
+                                    {"Fecha": m["fecha"], "Tipo": m["tipo"], "Código": m["codigo_repuesto"], "Repuesto": m["nombre_repuesto"],
+                                     "Cant.": m["cantidad"], "OT / Ref.": m["referencia_ot"], "Equipo": m["equipo"], "Usuario": m["usuario"]}
+                                    for m in movs_r
+                                ])
+                                _render_tabla_industrial(df_mv, center_cols=["Fecha", "Tipo", "Código", "Cant.", "OT / Ref."], max_height=240)
+
+                    # ----------------------------------------------------------
+                    # SUB-TAB C: ALERTAS, DESPACHO 48H, ESCALAMIENTO MTTR Y AUTO-OT IOT
+                    # ----------------------------------------------------------
+                    elif tk == "not":
+                        notif_cfg = cfg.get("notificaciones_cfg") or {}
+                        cur_y_n = str(datetime.now().year)
+                        cur_m_n = logic.NOMBRES_MESES[datetime.now().month - 1]
+
+                        st.markdown("#### 📨 Despacho Automático de Aviso a Producción (Próximas 48h / Semana)")
+                        dp1, dp2 = st.columns([2.2, 1.0], vertical_alignment="center")
+                        dp1.caption("Genera automáticamente la lista de equipos agendados próximos a mantenimiento para enviar a Producción por WhatsApp, Correo o Telegram.")
+                        dias_aviso = dp2.selectbox("Ventana de aviso", [2, 3, 7], format_func=lambda d: f"Próximas {d*24} horas ({d} días)", key="desp_dias_sel")
+
+                        res_48 = db.generar_resumen_despacho_48h(cur_y_n, cur_m_n, dias_adelante=int(dias_aviso))
+                        st.text_area("Mensaje listo para despachar a Producción", value=res_48["texto"], height=145, key="txt_despacho_48h")
+
+                        wa_url = f"https://wa.me/?text={urllib.parse.quote(res_48['texto'])}"
+                        db_c1, db_c2, db_c3 = st.columns(3)
+                        db_c1.link_button("💬 Abrir en WhatsApp", wa_url, use_container_width=True)
+                        if db_c2.button("📧 Enviar por Correo (SMTP)", use_container_width=True, key="btn_send_48_smtp"):
+                            ok_e, msg_e = db.enviar_correo_smtp(
+                                notif_cfg, notif_cfg.get("correo_produccion", ""),
+                                f"Aviso Preventivo Mantenimiento ({cur_m_n} {cur_y_n})", res_48["texto"]
+                            )
+                            st.session_state["auto_feedback_msg" if ok_e else "auto_error_msg"] = msg_e
+                            st.rerun()
+                        if db_c3.button("✈️ Enviar por Telegram", use_container_width=True, key="btn_send_48_tg"):
+                            ok_tg, msg_tg = db.enviar_mensaje_telegram(
+                                notif_cfg.get("telegram_token", ""), notif_cfg.get("telegram_chat_id", ""), res_48["texto"]
+                            )
+                            st.session_state["auto_feedback_msg" if ok_tg else "auto_error_msg"] = msg_tg
+                            st.rerun()
+
+                        st.divider()
+                        st.markdown("#### 🚨 Monitor de Escalamiento Automático (Tickets Abiertos > Meta MTTR)")
+                        meta_g_n = db.get_meta_mttr("GLOBAL")
+                        escalados = db.detectar_escalamientos_mttr(horas_limite=meta_g_n)
+                        if escalados:
+                            st.error(f"⚠️ **{len(escalados)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_n} hrs**:")
+                            df_esc = pd.DataFrame(escalados)
+                            df_esc.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
+                            _render_tabla_industrial(df_esc, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=220)
+                            txt_esc = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
+                                f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
+                                for e in escalados
+                            )
+                            es1, es2 = st.columns(2)
+                            es1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc)}", use_container_width=True)
+                            if es2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp"):
+                                ok_es, msg_es = db.enviar_correo_smtp(
+                                    notif_cfg, notif_cfg.get("correo_supervision", ""),
+                                    f"ESCALAMIENTO MTTR ({len(escalados)} tickets vencidos)", txt_esc
+                                )
+                                st.session_state["auto_feedback_msg" if ok_es else "auto_error_msg"] = msg_es
+                                st.rerun()
+                        else:
+                            st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_n} hrs**.")
+
+                        if is_admin:
+                            st.divider()
+                            with st.expander("⚙️ Configuración de Canales (SMTP / Telegram) y Reglas Auto-OT IoT", expanded=False):
+                                nc1, nc2, nc3 = st.columns(3)
+                                auto_iot_al = nc1.checkbox("🤖 Auto-OT al entrar Baliza en ALARMA", value=bool(notif_cfg.get("auto_ot_iot_alarma", False)), key="cfg_auto_iot_al")
+                                auto_iot_pm = nc2.checkbox("⏱️ Auto-OT al superar % Horómetro PM", value=bool(notif_cfg.get("auto_ot_iot_horometro", False)), key="cfg_auto_iot_pm")
+                                auto_iot_pct = nc3.number_input("Umbral Horómetro (%)", min_value=50.0, max_value=100.0, value=float(notif_cfg.get("auto_ot_iot_horometro_pct", 90.0)), step=5.0, key="cfg_auto_iot_pct")
+
+                                st.markdown("**Correo Saliente (SMTP):**")
+                                sm1, sm2, sm3, sm4 = st.columns([1.4, 0.7, 1.3, 1.2])
+                                s_host = sm1.text_input("Servidor SMTP", value=notif_cfg.get("smtp_host", "smtp.gmail.com"), key="cfg_smtp_h")
+                                s_port = sm2.number_input("Puerto", min_value=25, max_value=65535, value=int(notif_cfg.get("smtp_port", 587)), key="cfg_smtp_p")
+                                s_user = sm3.text_input("Correo remitente", value=notif_cfg.get("smtp_user", ""), key="cfg_smtp_u")
+                                s_pass = sm4.text_input("Contraseña / App Password", value=notif_cfg.get("smtp_pass", ""), type="password", key="cfg_smtp_pw")
+                                sm5, sm6 = st.columns(2)
+                                s_prod = sm5.text_input("Correos Producción (separados por coma)", value=notif_cfg.get("correo_produccion", ""), key="cfg_c_prod")
+                                s_sup = sm6.text_input("Correos Supervisión / Escalamiento", value=notif_cfg.get("correo_supervision", ""), key="cfg_c_sup")
+
+                                st.markdown("**Telegram Bot (Opcional):**")
+                                tg1, tg2 = st.columns(2)
+                                t_tok = tg1.text_input("Bot Token", value=notif_cfg.get("telegram_token", ""), type="password", key="cfg_tg_tok")
+                                t_cid = tg2.text_input("Chat ID / Grupo", value=notif_cfg.get("telegram_chat_id", ""), key="cfg_tg_cid")
+
+                                if st.button("💾 Guardar Configuración de Notificaciones y Auto-OT", type="primary", use_container_width=True, key="btn_save_notif_cfg"):
+                                    cfg["notificaciones_cfg"] = {
+                                        "auto_ot_iot_alarma": bool(auto_iot_al),
+                                        "auto_ot_iot_horometro": bool(auto_iot_pm),
+                                        "auto_ot_iot_horometro_pct": float(auto_iot_pct),
+                                        "smtp_host": s_host.strip(),
+                                        "smtp_port": int(s_port),
+                                        "smtp_user": s_user.strip(),
+                                        "smtp_pass": s_pass.strip(),
+                                        "correo_produccion": s_prod.strip(),
+                                        "correo_supervision": s_sup.strip(),
+                                        "telegram_token": t_tok.strip(),
+                                        "telegram_chat_id": t_cid.strip(),
+                                    }
+                                    db.save_config(cfg)
+                                    st.session_state["auto_feedback_msg"] = "✅ Configuración de canales y reglas Auto-OT IoT guardada."
+                                    st.rerun()
+
+                        # Feed de Alertas Automáticas del Portal
+                        st.divider()
+                        alertas_act = db.get_alertas_automaticas(solo_activas=True, limite=30)
+                        st.markdown(f"#### 🔔 Centro de Alertas Activas ({len(alertas_act)})")
+                        if alertas_act:
+                            for al in alertas_act:
+                                al_c1, al_c2 = st.columns([4.0, 0.9], vertical_alignment="center")
+                                icon_al = "🔴" if al["severidad"] == "Alta" else "🟡"
+                                al_c1.markdown(f"{icon_al} **[{al['tipo']}] {al['titulo']}** — `{al['timestamp']}`  \n<span style='font-size:12px; color:#475569;'>{al['detalle']}</span>", unsafe_allow_html=True)
+                                if can_close_tickets and al_c2.button("✅ Atendida", key=f"ack_al_{al['id']}", use_container_width=True):
+                                    db.marcar_alerta_atendida(al["id"])
+                                    st.rerun()
+                        else:
+                            st.info("No hay alertas pendientes de atención en este momento.")
+
+                    # ----------------------------------------------------------
+                    # SUB-TAB D: HISTORIAL Y PLANTILLAS DE CHECKLISTS DIGITALES PM
+                    # ----------------------------------------------------------
+                    elif tk == "chk":
+                        st.markdown("#### 📋 Historial de Checklists Preventivos Ejecutados y Firmados")
+                        chks_hist = db.get_checklist_ejecuciones(limite=40)
+                        if chks_hist:
+                            for ch_e in chks_hist:
+                                hc1, hc2 = st.columns([3.6, 1.0], vertical_alignment="center")
+                                hc1.markdown(
+                                    f"✅ **{ch_e['fecha_ejecucion']}** • **{ch_e['equipo']}** ({ch_e['area']} — {ch_e['tipo_pm']})  \n"
+                                    f"<span style='font-size:12px; color:#475569;'>{ch_e['titulo_checklist']} • Técnico: <b>{ch_e['tecnico']}</b> • Resultado: <b>{ch_e['resultado']}</b> • OT: `{ch_e['ticket_codigo'] or 'Plan Directo'}`</span>",
+                                    unsafe_allow_html=True
+                                )
+                                hc2.download_button(
+                                    "📄 Comprobante PDF",
+                                    data=charts.build_pdf_comprobante_checklist(ch_e),
+                                    file_name=f"Comprobante_PM_{ch_e.get('codigo_equipo') or ch_e['id']}.pdf",
+                                    mime="application/pdf",
+                                    use_container_width=True,
+                                    key=f"dl_hist_chk_{ch_e['id']}"
+                                )
+                        else:
+                            st.info("Todavía no se han ejecutado checklists digitales. Puedes completarlos desde **🗓️ Plan de Mantenimiento → 📋 Checklist PM** en cada equipo.")
+
+                        if is_admin:
+                            st.divider()
+                            st.markdown("#### 🛠️ Personalizar Plantillas de Checklists Preventivos")
+                            tpls_all = db.get_checklist_plantillas()
+                            map_tpl_ed = {f"{t['titulo']} [{t['clave_perfil']} / {t['frecuencia']}]": t for t in tpls_all}
+                            sel_t_ed = st.selectbox("Seleccionar plantilla a editar", ["➕ Crear nueva plantilla"] + list(map_tpl_ed.keys()), key="ed_chk_tpl_sel")
+                            if sel_t_ed == "➕ Crear nueva plantilla":
+                                cur_tpl = {"id": None, "clave_perfil": "motor", "frecuencia": "ALL", "titulo": "", "items": []}
+                            else:
+                                cur_tpl = map_tpl_ed[sel_t_ed]
+
+                            ct1, ct2, ct3 = st.columns([1.8, 1.0, 0.8])
+                            t_tit_in = ct1.text_input("Título de la Plantilla *", value=cur_tpl["titulo"], placeholder="Ej. Checklist Preventivo — Compresor Tornillo", key=f"tpl_tit_{cur_tpl['id']}")
+                            perfs_k = list(db.get_all_perfiles().keys())
+                            idx_pk = perfs_k.index(cur_tpl["clave_perfil"]) if cur_tpl["clave_perfil"] in perfs_k else 0
+                            t_perf_in = ct2.selectbox("Perfil de Equipo", perfs_k, index=idx_pk, key=f"tpl_pf_{cur_tpl['id']}")
+                            frec_opts = ["ALL", "W", "M", "B", "T", "S", "A"]
+                            idx_fr = frec_opts.index(cur_tpl["frecuencia"]) if cur_tpl["frecuencia"] in frec_opts else 0
+                            t_frec_in = ct3.selectbox("Frecuencia", frec_opts, index=idx_fr, key=f"tpl_fr_{cur_tpl['id']}")
+
+                            t_items_txt = st.text_area(
+                                "Puntos de inspección (uno por línea) *",
+                                value="\n".join(cur_tpl.get("items") or []),
+                                height=160,
+                                key=f"tpl_its_{cur_tpl['id']}"
+                            )
+                            if st.button("💾 Guardar Plantilla de Checklist", type="primary", use_container_width=True, key=f"btn_sv_tpl_{cur_tpl['id']}"):
+                                ok_tp, msg_tp = db.save_checklist_plantilla(
+                                    t_perf_in, t_tit_in, t_items_txt.splitlines(),
+                                    frecuencia=t_frec_in, plantilla_id=cur_tpl["id"]
+                                )
+                                st.session_state["auto_feedback_msg" if ok_tp else "auto_error_msg"] = msg_tp
+                                st.rerun()
 
 
 # Punto de entrada

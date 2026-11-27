@@ -1,8 +1,13 @@
 import sqlite3
 import json
+import math
 import os
-from datetime import datetime
+import calendar
+from datetime import datetime, date, time, timedelta
 import streamlit as st
+import random
+import re
+import unicodedata
 
 DB_FILE = "mantenimiento.db"
 
@@ -10,70 +15,417 @@ DEFAULT_DEPARTAMENTOS = [
     'Mantenimiento', 'Producción', 'Control de Calidad', 'Desarrollo Galénico', 'Almacén'
 ]
 
+# ==============================================================================
+# PERFILES DE EQUIPOS — BALIZA UNIVERSAL REV. 2.1
+# Define el mapeo de canales 4-20 mA (AI1-AI4), RTD (PT100_1/2), DI1-DI4 y RS-485
+# ==============================================================================
+PERFILES_BALIZA = {
+    "caldera": {
+        "nombre": "Caldera Industrial",
+        "icono": "🔥",
+        "widget_tipo": "tank",
+        "widget_titulo": "NIVEL CALDERA",
+        "tank_high": 85.0,
+        "tank_low": 20.0,
+        "tank_low_label": "LWCO 20%",
+        "tank_high_label": "ALTO 85%",
+        "ai": {
+            "ai1": {"label": "Nivel de Agua", "unit": "%", "min": 0.0, "max": 100.0, "alarm_low": 20.0, "warn_low": 30.0, "warn_high": 80.0, "alarm_high": 85.0},
+            "ai2": {"label": "Presión de Vapor", "unit": "bar", "min": 0.0, "max": 16.0, "warn_high": 11.0, "alarm_high": 12.5},
+            "ai3": {"label": "Flujo Agua Alimentación", "unit": "m³/h", "min": 0.0, "max": 25.0},
+            "ai4": {"label": "Conductividad Purga", "unit": "µS/cm", "min": 0.0, "max": 5000.0, "warn_high": 3500.0, "alarm_high": 4200.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Chimenea", "unit": "°C", "max_scale": 400.0, "warn_high": 230.0, "alarm_high": 260.0},
+            "pt100_2": {"label": "Temp. Agua Alimentación", "unit": "°C", "max_scale": 160.0, "warn_high": 115.0, "alarm_high": 130.0},
+        },
+        "di": {
+            "di1": {"label": "1er Bajo Nivel / LWCO", "type": "alarm_on"},
+            "di2": {"label": "Alto Nivel Agua", "type": "alarm_on"},
+            "di3": {"label": "Estado Llama / Quemador", "type": "info"},
+            "di4": {"label": "Bomba Alimentación", "type": "info"},
+        },
+        "modbus_label": "Controlador Quemador",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01",
+    },
+    "compresor": {
+        "nombre": "Compresor de Aire",
+        "icono": "💨",
+        "widget_tipo": "pressure",
+        "widget_titulo": "PRESIÓN DESCARGA",
+        "tank_high": 11.5,
+        "tank_low": 5.0,
+        "tank_low_label": "BAJA 5.0 bar",
+        "tank_high_label": "ALTA 11.5 bar",
+        "ai": {
+            "ai1": {"label": "Presión Descarga", "unit": "bar", "min": 0.0, "max": 16.0, "warn_low": 6.0, "alarm_low": 5.0, "warn_high": 10.5, "alarm_high": 11.5},
+            "ai2": {"label": "ΔP Filtro Separador", "unit": "bar", "min": 0.0, "max": 2.0, "warn_high": 0.8, "alarm_high": 1.1},
+            "ai3": {"label": "Presión Red Planta", "unit": "bar", "min": 0.0, "max": 16.0, "warn_low": 5.8, "alarm_low": 4.8},
+            "ai4": {"label": "Caudal Aire", "unit": "CFM", "min": 0.0, "max": 500.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Aceite Tornillo", "unit": "°C", "max_scale": 140.0, "warn_high": 92.0, "alarm_high": 102.0},
+            "pt100_2": {"label": "Temp. Aire Descarga", "unit": "°C", "max_scale": 120.0, "warn_high": 65.0, "alarm_high": 75.0},
+        },
+        "di": {
+            "di1": {"label": "Válvula en Carga", "type": "info"},
+            "di2": {"label": "Disparo Térmico Motor", "type": "alarm_on"},
+            "di3": {"label": "Secador Refrigerativo OK", "type": "alarm_off"},
+            "di4": {"label": "Parada de Emergencia", "type": "alarm_on"},
+        },
+        "modbus_label": "Controlador Compresor",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 02",
+    },
+    "generador": {
+        "nombre": "Generador (600 kVA+)",
+        "icono": "⚡",
+        "widget_tipo": "tank",
+        "widget_titulo": "NIVEL COMBUSTIBLE",
+        "tank_high": 95.0,
+        "tank_low": 20.0,
+        "tank_low_label": "BAJO 20%",
+        "tank_high_label": "LLENO 95%",
+        "ai": {
+            "ai1": {"label": "Nivel Combustible", "unit": "%", "min": 0.0, "max": 100.0, "warn_low": 30.0, "alarm_low": 20.0},
+            "ai2": {"label": "Presión Aceite", "unit": "bar", "min": 0.0, "max": 10.0, "warn_low": 3.0, "alarm_low": 2.2},
+            "ai3": {"label": "Presión Turbo", "unit": "bar", "min": 0.0, "max": 4.0},
+            "ai4": {"label": "Carga Alternador", "unit": "%", "min": 0.0, "max": 100.0, "warn_high": 85.0, "alarm_high": 95.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Refrigerante", "unit": "°C", "max_scale": 130.0, "warn_high": 92.0, "alarm_high": 98.0},
+            "pt100_2": {"label": "Temp. Gases Escape", "unit": "°C", "max_scale": 600.0, "warn_high": 480.0, "alarm_high": 530.0},
+        },
+        "di": {
+            "di1": {"label": "Motor en Marcha", "type": "info"},
+            "di2": {"label": "Alarma Común EMCP", "type": "alarm_on"},
+            "di3": {"label": "Bajo Nivel Combustible", "type": "alarm_on"},
+            "di4": {"label": "Breaker / ATS Cerrado", "type": "info"},
+        },
+        "modbus_label": "Caterpillar EMCP 4.2",
+        "modbus_meta": "SP3485 / ISO3082 • 19200 bps 8N1 • Slave ID: 03",
+    },
+    "chiller": {
+        "nombre": "Chiller / Sistema HVAC",
+        "icono": "❄️",
+        "widget_tipo": "delta_t",
+        "widget_titulo": "ΔP FILTROS HEPA",
+        "tank_high": 350.0,
+        "tank_low": 40.0,
+        "tank_low_label": "MIN 40 Pa",
+        "tank_high_label": "SAT. 350 Pa",
+        "ai": {
+            "ai1": {"label": "ΔP Filtros HEPA", "unit": "Pa", "min": 0.0, "max": 500.0, "warn_high": 280.0, "alarm_high": 350.0},
+            "ai2": {"label": "Presión Baja Refrig.", "unit": "bar", "min": 0.0, "max": 16.0, "warn_low": 3.2, "alarm_low": 2.5},
+            "ai3": {"label": "Presión Alta Refrig.", "unit": "bar", "min": 0.0, "max": 30.0, "warn_high": 22.0, "alarm_high": 25.0},
+            "ai4": {"label": "Flujo Agua Helada", "unit": "GPM", "min": 0.0, "max": 600.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Agua Suministro", "unit": "°C", "max_scale": 30.0, "warn_high": 10.5, "alarm_high": 13.0},
+            "pt100_2": {"label": "Temp. Agua Retorno", "unit": "°C", "max_scale": 30.0, "warn_high": 17.0, "alarm_high": 20.0},
+        },
+        "di": {
+            "di1": {"label": "Flujo Evaporador OK", "type": "alarm_off"},
+            "di2": {"label": "Alarma Alta Presión", "type": "alarm_on"},
+            "di3": {"label": "Compresor Etapa 1", "type": "info"},
+            "di4": {"label": "Compresor Etapa 2", "type": "info"},
+        },
+        "modbus_label": "Controlador Chiller",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 04",
+    },
+    "bomba": {
+        "nombre": "Bomba de Agua / Proceso",
+        "icono": "💧",
+        "widget_tipo": "pressure",
+        "widget_titulo": "PRESIÓN DESCARGA",
+        "tank_high": 12.0,
+        "tank_low": 2.0,
+        "tank_low_label": "BAJA 2 bar",
+        "tank_high_label": "ALTA 12 bar",
+        "ai": {
+            "ai1": {"label": "Presión Descarga", "unit": "bar", "min": 0.0, "max": 16.0, "warn_low": 3.0, "alarm_low": 2.0, "warn_high": 10.5, "alarm_high": 12.0},
+            "ai2": {"label": "Presión Succión", "unit": "bar", "min": 0.0, "max": 10.0, "warn_low": 0.8, "alarm_low": 0.4},
+            "ai3": {"label": "Caudal Agua Proceso", "unit": "GPM", "min": 0.0, "max": 500.0},
+            "ai4": {"label": "Nivel Cisterna", "unit": "%", "min": 0.0, "max": 100.0, "warn_low": 25.0, "alarm_low": 15.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Rodamiento", "unit": "°C", "max_scale": 120.0, "warn_high": 75.0, "alarm_high": 88.0},
+            "pt100_2": {"label": "Temp. Sello / Carcasa", "unit": "°C", "max_scale": 120.0, "warn_high": 70.0, "alarm_high": 85.0},
+        },
+        "di": {
+            "di1": {"label": "Interruptor de Flujo", "type": "alarm_off"},
+            "di2": {"label": "Bajo Nivel Cisterna", "type": "alarm_on"},
+            "di3": {"label": "Disparo Térmico", "type": "alarm_on"},
+            "di4": {"label": "Selector Modo Auto", "type": "info"},
+        },
+        "modbus_label": "Variador VFD Bomba",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 05",
+    },
+    "farmaceutica": {
+        "nombre": "Farmacéutica / Sala Limpia",
+        "icono": "💊",
+        "widget_tipo": "pressure",
+        "widget_titulo": "ΔP SALA LIMPIA",
+        "tank_high": 45.0,
+        "tank_low": 10.0,
+        "tank_low_label": "MIN 10 Pa",
+        "tank_high_label": "MAX 45 Pa",
+        "ai": {
+            "ai1": {"label": "ΔP Sala Limpia", "unit": "Pa", "min": 0.0, "max": 60.0, "warn_low": 12.0, "alarm_low": 10.0},
+            "ai2": {"label": "Presión Cámara", "unit": "bar", "min": 0.0, "max": 5.0, "warn_high": 2.6, "alarm_high": 3.2},
+            "ai3": {"label": "Conductividad PW", "unit": "µS/cm", "min": 0.0, "max": 5.0, "warn_high": 1.1, "alarm_high": 1.3},
+            "ai4": {"label": "Vel. Flujo Laminar", "unit": "m/s", "min": 0.0, "max": 1.0, "warn_low": 0.36, "alarm_low": 0.30},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Cámara Esteril.", "unit": "°C", "max_scale": 160.0, "warn_high": 126.0, "alarm_high": 132.0},
+            "pt100_2": {"label": "Temp. Sala Limpia", "unit": "°C", "max_scale": 40.0, "warn_high": 24.0, "alarm_high": 26.0},
+        },
+        "di": {
+            "di1": {"label": "Puerta Esclusa Cerrada", "type": "alarm_off"},
+            "di2": {"label": "Ciclo Esteril. Activo", "type": "info"},
+            "di3": {"label": "Desviación GMP", "type": "alarm_on"},
+            "di4": {"label": "Pulso Lote / OEE", "type": "info"},
+        },
+        "modbus_label": "PLC / VFD Farmacéutico",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 06",
+    },
+    "motor": {
+        "nombre": "Motor / Equipo General",
+        "icono": "⚙️",
+        "widget_tipo": "pressure",
+        "widget_titulo": "PRESIÓN NEUMÁTICA",
+        "tank_high": 10.0,
+        "tank_low": 4.0,
+        "tank_low_label": "BAJA 4 bar",
+        "tank_high_label": "MAX 10 bar",
+        "ai": {
+            "ai1": {"label": "Presión Neumática", "unit": "bar", "min": 0.0, "max": 12.0, "warn_low": 5.0, "alarm_low": 4.0},
+            "ai2": {"label": "Nivel de Carga", "unit": "%", "min": 0.0, "max": 100.0},
+            "ai3": {"label": "Entrada AI3", "unit": "%", "min": 0.0, "max": 100.0},
+            "ai4": {"label": "Entrada AI4", "unit": "%", "min": 0.0, "max": 100.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Devanado", "unit": "°C", "max_scale": 140.0, "warn_high": 75.0, "alarm_high": 88.0},
+            "pt100_2": {"label": "Temp. Rodamiento", "unit": "°C", "max_scale": 120.0, "warn_high": 70.0, "alarm_high": 85.0},
+        },
+        "di": {
+            "di1": {"label": "Disparo Térmico", "type": "alarm_on"},
+            "di2": {"label": "Puerta Tablero", "type": "warn_on"},
+            "di3": {"label": "En Marcha", "type": "info"},
+            "di4": {"label": "Paro Emergencia", "type": "alarm_on"},
+        },
+        "modbus_label": "Variador VFD",
+        "modbus_meta": "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 07",
+    },
+    "motor_vfd": {
+        "nombre": "Motor Trifásico + Variador VFD",
+        "icono": "🎛️",
+        "widget_tipo": "pressure",
+        "widget_titulo": "CARGA / TORQUE VFD",
+        "tank_high": 95.0,
+        "tank_low": 10.0,
+        "tank_low_label": "MIN 10%",
+        "tank_high_label": "SOBRECARGA 95%",
+        "ai": {
+            "ai1": {"label": "Carga / Torque VFD (4-20mA)", "unit": "%", "min": 0.0, "max": 100.0, "warn_high": 85.0, "alarm_high": 95.0},
+            "ai2": {"label": "Frecuencia Salida (4-20mA)", "unit": "Hz", "min": 0.0, "max": 60.0},
+            "ai3": {"label": "Presión / Proceso Aux.", "unit": "bar", "min": 0.0, "max": 16.0},
+            "ai4": {"label": "Entrada Auxiliar AI4", "unit": "%", "min": 0.0, "max": 100.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Rodamiento Lado Carga", "unit": "°C", "max_scale": 130.0, "warn_high": 75.0, "alarm_high": 88.0},
+            "pt100_2": {"label": "Temp. Carcasa / Devanado", "unit": "°C", "max_scale": 140.0, "warn_high": 80.0, "alarm_high": 95.0},
+        },
+        "di": {
+            "di1": {"label": "Falla Variador VFD (Relé)", "type": "alarm_on"},
+            "di2": {"label": "Paro de Emergencia / STO", "type": "alarm_on"},
+            "di3": {"label": "Variador en Marcha (RUN)", "type": "info"},
+            "di4": {"label": "Ventilador Tablero VFD OK", "type": "alarm_off"},
+        },
+        "modbus_label": "Variador de Frecuencia (VFD)",
+        "modbus_meta": "SP3485 / ISO3082 • Modbus RTU RS-485 • Slave ID: 01",
+    },
+}
+
+DEFAULT_MODULOS_POR_PERFIL = {
+    "caldera":      {"electrico": True, "analogico": True,  "tanque": True,  "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "compresor":    {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "generador":    {"electrico": True, "analogico": True,  "tanque": True,  "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "chiller":      {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "bomba":        {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "farmaceutica": {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "motor":        {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": False},
+    "motor_vfd":    {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+}
+
+# Catálogo oficial de marcas de Variadores de Frecuencia (VFD) soportadas por RS-485 Modbus RTU
+VFD_MARCAS_MODBUS = {
+    "ninguno": {
+        "nombre": "Sin Variador / Controlador Genérico",
+        "series": "Modbus RTU Estándar",
+        "baud": "9600 bps 8N1",
+        "fw_define": "VFD_GENERICO",
+    },
+    "abb_acs": {
+        "nombre": "ABB — Serie ACS",
+        "series": "ACS580 / ACS355 / ACS880",
+        "baud": "9600 bps 8N1",
+        "fw_define": "VFD_ABB_ACS",
+    },
+    "siemens_sinamics": {
+        "nombre": "Siemens — SINAMICS",
+        "series": "SINAMICS V20 / G120",
+        "baud": "9600 bps 8E1",
+        "fw_define": "VFD_SIEMENS_SINAMICS",
+    },
+    "schneider_altivar": {
+        "nombre": "Schneider Electric — Altivar",
+        "series": "ATV320 / ATV630 / ATV312",
+        "baud": "19200 bps 8E1",
+        "fw_define": "VFD_SCHNEIDER_ALTIVAR",
+    },
+    "danfoss_vlt": {
+        "nombre": "Danfoss — Serie VLT",
+        "series": "VLT FC51 / HVAC FC102 / FC302",
+        "baud": "9600 bps 8E1",
+        "fw_define": "VFD_DANFOSS_VLT",
+    },
+    "delta_ms300": {
+        "nombre": "Delta — VFD Industrial",
+        "series": "MS300 / VFD-E / C2000",
+        "baud": "9600 bps 8N1",
+        "fw_define": "VFD_DELTA_MS300",
+    },
+    "yaskawa_ga500": {
+        "nombre": "Yaskawa — Drives Industriales",
+        "series": "GA500 / V1000 / A1000",
+        "baud": "9600 bps 8N1",
+        "fw_define": "VFD_YASKAWA_GA500",
+    },
+    "mitsubishi_fr": {
+        "nombre": "Mitsubishi Electric — Serie FR",
+        "series": "FR-D700 / FR-E700 / FR-A800",
+        "baud": "19200 bps 8E1",
+        "fw_define": "VFD_MITSUBISHI_FR",
+    },
+    "rockwell_powerflex": {
+        "nombre": "Rockwell Automation (Allen-Bradley)",
+        "series": "PowerFlex 525 / PowerFlex 4M",
+        "baud": "19200 bps 8N1",
+        "fw_define": "VFD_ROCKWELL_POWERFLEX",
+    },
+}
+
+CT_RATIOS_OPCIONES = [
+    "60A / 333mV",
+    "100A / 333mV",
+    "150A / 333mV",
+    "250A / 333mV",
+    "400A / 333mV",
+    "600A / 333mV",
+    "1000A / 333mV",
+    "1500A / 333mV",
+    "2000A / 333mV",
+]
+
+VOLTAJES_NOM_OPCIONES = [208.0, 400.0, 460.0, 480.0]
+
+ICONOS_PERFILES = [
+    ("🔥", "Fuego — Caldera / Horno / Quemador"),
+    ("💨", "Aire — Compresor / Soplador / Neumática"),
+    ("⚡", "Rayo — Generador / Tablero / Transformador"),
+    ("❄️", "Frío — Chiller / HVAC / Refrigeración"),
+    ("🧊", "Hielo — Cámara Congelación / Túnel Frío"),
+    ("💧", "Agua — Bomba / Hidráulica / Tratamiento"),
+    ("🥛", "Lácteos — Pasteurizador / Bebidas / Tanque"),
+    ("🥫", "Alimentos — Envasado / Conservas / Autoclave"),
+    ("🍞", "Panadería — Horno Alimentario / Fermentación"),
+    ("⚗️", "Proceso — Reactor / Mezclador / Estación CIP"),
+    ("💊", "Farmacéutica — Sala Limpia / GMP / Estéril"),
+    ("⚙️", "Engranaje — Motor / Equipo Industrial General"),
+    ("🌡️", "Termómetro — Cámara Térmica / Maduración"),
+    ("🛢️", "Tanque — Silo / Cisterna / Combustible"),
+    ("🌀", "Turbina — Ventilación / Extractor / UMA"),
+    ("🏭", "Planta — Línea de Producción / Empaque"),
+    ("📦", "Caja — Empacadora / Paletizadora / Logística"),
+    ("🧪", "Laboratorio — Instrumento / Control Calidad"),
+    ("🔋", "Energía — UPS / Banco Baterías / Solar"),
+    ("🎛️", "Variador VFD — Motor con Control de Frecuencia"),
+    ("🔧", "Auxiliar — Equipo de Servicio / Utilitario"),
+]
+
+
 DEFAULT_EQUIPOS_POR_AREA = {
+    'Servicios Industriales': [
+        {'nombre': 'Caldera Industrial #01 (Vapor 150 BHP)', 'codigo': 'CAL-01', 'sala': 'Sala de Calderas', 'perfil': 'caldera'},
+        {'nombre': 'Compresor de Aire #02 (Tornillo 75 HP)', 'codigo': 'CMP-01', 'sala': 'Sala de Compresores', 'perfil': 'compresor'},
+        {'nombre': 'Generador Caterpillar #03 (600 kVA)', 'codigo': 'GEN-CAT-600', 'sala': 'Caseta de Generación', 'perfil': 'generador'},
+        {'nombre': 'Chiller Agua Helada #04 (120 TR)', 'codigo': 'CHL-01', 'sala': 'Planta de Chillers', 'perfil': 'chiller'},
+        {'nombre': 'Bomba Centrífuga #05 (Agua Proceso)', 'codigo': 'BOM-01', 'sala': 'Cuarto de Bombas', 'perfil': 'bomba'}
+    ],
     'Sólido': [
-        {'nombre': 'Mezclador V', 'codigo': 'MEZ-V-01', 'sala': 'Mezclado'},
-        {'nombre': 'Tableteadora 1', 'codigo': 'TAB-01', 'sala': 'Compresión 1'},
-        {'nombre': 'Tableteadora 2', 'codigo': 'TAB-02', 'sala': 'Compresión 2'},
-        {'nombre': 'Recubridora', 'codigo': 'REC-01', 'sala': 'Recubrimiento'},
-        {'nombre': 'Granulador', 'codigo': 'GRA-01', 'sala': 'Granulado'}
+        {'nombre': 'Mezclador V', 'codigo': 'MEZ-V-01', 'sala': 'Mezclado', 'perfil': 'motor'},
+        {'nombre': 'Tableteadora 1', 'codigo': 'TAB-01', 'sala': 'Compresión 1', 'perfil': 'farmaceutica'},
+        {'nombre': 'Tableteadora 2', 'codigo': 'TAB-02', 'sala': 'Compresión 2', 'perfil': 'farmaceutica'},
+        {'nombre': 'Recubridora', 'codigo': 'REC-01', 'sala': 'Recubrimiento', 'perfil': 'motor'},
+        {'nombre': 'Granulador', 'codigo': 'GRA-01', 'sala': 'Granulado', 'perfil': 'motor'}
     ],
     'Líquido': [
-        {'nombre': 'Tanque Mezclador L1', 'codigo': 'TML-01', 'sala': 'Preparación 1'},
-        {'nombre': 'Tanque Mezclador L2', 'codigo': 'TML-02', 'sala': 'Preparación 2'},
-        {'nombre': 'Tanque de Almacenamiento', 'codigo': 'TAL-01', 'sala': 'Almacenamiento'},
-        {'nombre': 'Llenadora de Frascos', 'codigo': 'LLF-01', 'sala': 'Llenado Sintético'},
-        {'nombre': 'Marmita 1', 'codigo': 'MAR-01', 'sala': 'Preparación 1'}
+        {'nombre': 'Tanque Mezclador L1', 'codigo': 'TML-01', 'sala': 'Preparación 1', 'perfil': 'motor'},
+        {'nombre': 'Tanque Mezclador L2', 'codigo': 'TML-02', 'sala': 'Preparación 2', 'perfil': 'motor'},
+        {'nombre': 'Tanque de Almacenamiento', 'codigo': 'TAL-01', 'sala': 'Almacenamiento', 'perfil': 'motor'},
+        {'nombre': 'Llenadora de Frascos', 'codigo': 'LLF-01', 'sala': 'Llenado Sintético', 'perfil': 'motor'},
+        {'nombre': 'Marmita 1', 'codigo': 'MAR-01', 'sala': 'Preparación 1', 'perfil': 'motor'}
     ],
     'Semisólido': [
-        {'nombre': 'Mezclador Planetario', 'codigo': 'MEZ-P-01', 'sala': 'Preparación'},
-        {'nombre': 'Llenadora de Tubos', 'codigo': 'LLT-01', 'sala': 'Llenado de Crema'},
-        {'nombre': 'Marmita 2', 'codigo': 'MAR-02', 'sala': 'Preparación'},
-        {'nombre': 'Emulsionador', 'codigo': 'EMU-01', 'sala': 'Preparación'}
+        {'nombre': 'Mezclador Planetario', 'codigo': 'MEZ-P-01', 'sala': 'Preparación', 'perfil': 'motor'},
+        {'nombre': 'Llenadora de Tubos', 'codigo': 'LLT-01', 'sala': 'Llenado de Crema', 'perfil': 'motor'},
+        {'nombre': 'Marmita 2', 'codigo': 'MAR-02', 'sala': 'Preparación', 'perfil': 'motor'},
+        {'nombre': 'Emulsionador', 'codigo': 'EMU-01', 'sala': 'Preparación', 'perfil': 'motor'}
     ],
     'Empaque': [
-        {'nombre': 'Estuchadora A', 'codigo': 'EST-A-01', 'sala': 'Área de Estuchado'},
-        {'nombre': 'Estuchadora B', 'codigo': 'EST-B-01', 'sala': 'Área de Estuchado'},
-        {'nombre': 'Blistera 1', 'codigo': 'BLI-01', 'sala': 'Línea de Blíster 1'},
-        {'nombre': 'Blistera 2', 'codigo': 'BLI-02', 'sala': 'Línea de Blíster 1'},
-        {'nombre': 'Etiquetadora', 'codigo': 'ETI-01', 'sala': 'Área de Estuchado'}
+        {'nombre': 'Estuchadora A', 'codigo': 'EST-A-01', 'sala': 'Área de Estuchado', 'perfil': 'motor'},
+        {'nombre': 'Estuchadora B', 'codigo': 'EST-B-01', 'sala': 'Área de Estuchado', 'perfil': 'motor'},
+        {'nombre': 'Blistera 1', 'codigo': 'BLI-01', 'sala': 'Línea de Blíster 1', 'perfil': 'motor'},
+        {'nombre': 'Blistera 2', 'codigo': 'BLI-02', 'sala': 'Línea de Blíster 1', 'perfil': 'motor'},
+        {'nombre': 'Etiquetadora', 'codigo': 'ETI-01', 'sala': 'Área de Estuchado', 'perfil': 'motor'}
     ],
     'Pesadas': [
-        {'nombre': 'Balanza Analítica 1', 'codigo': 'BAL-A-01', 'sala': 'Cuarto de Pesadas A'},
-        {'nombre': 'Balanza Analítica 2', 'codigo': 'BAL-A-02', 'sala': 'Cuarto de Pesadas B'},
-        {'nombre': 'Cabina de Flujo Laminar', 'codigo': 'CFL-01', 'sala': 'Cuarto de Pesadas A'},
-        {'nombre': 'Báscula de Piso', 'codigo': 'BAS-P-01', 'sala': 'Cuarto de Pesadas B'}
+        {'nombre': 'Balanza Analítica 1', 'codigo': 'BAL-A-01', 'sala': 'Cuarto de Pesadas A', 'perfil': 'farmaceutica'},
+        {'nombre': 'Balanza Analítica 2', 'codigo': 'BAL-A-02', 'sala': 'Cuarto de Pesadas B', 'perfil': 'farmaceutica'},
+        {'nombre': 'Cabina de Flujo Laminar', 'codigo': 'CFL-01', 'sala': 'Cuarto de Pesadas A', 'perfil': 'farmaceutica'},
+        {'nombre': 'Báscula de Piso', 'codigo': 'BAS-P-01', 'sala': 'Cuarto de Pesadas B', 'perfil': 'motor'}
     ],
     'D. Galénico': [
-        {'nombre': 'Mini Mezclador V', 'codigo': 'MMV-01', 'sala': 'Laboratorio Piloto 1'},
-        {'nombre': 'Prensa Piloto', 'codigo': 'PRE-P-01', 'sala': 'Laboratorio Piloto 1'},
-        {'nombre': 'Agitador Magnético', 'codigo': 'AGI-M-01', 'sala': 'Laboratorio Piloto 1'},
-        {'nombre': 'Campana de Extracción', 'codigo': 'CAM-E-01', 'sala': 'Laboratorio Piloto 1'}
+        {'nombre': 'Mini Mezclador V', 'codigo': 'MMV-01', 'sala': 'Laboratorio Piloto 1', 'perfil': 'motor'},
+        {'nombre': 'Prensa Piloto', 'codigo': 'PRE-P-01', 'sala': 'Laboratorio Piloto 1', 'perfil': 'motor'},
+        {'nombre': 'Agitador Magnético', 'codigo': 'AGI-M-01', 'sala': 'Laboratorio Piloto 1', 'perfil': 'motor'},
+        {'nombre': 'Campana de Extracción', 'codigo': 'CAM-E-01', 'sala': 'Laboratorio Piloto 1', 'perfil': 'farmaceutica'}
     ],
     'Lab. Fisicoquímico': [
-        {'nombre': 'HPLC 1', 'codigo': 'HPLC-01', 'sala': 'Sala de Instrumentos'},
-        {'nombre': 'HPLC 2', 'codigo': 'HPLC-02', 'sala': 'Sala de Instrumentos'},
-        {'nombre': 'Espectrofotómetro', 'codigo': 'ESP-01', 'sala': 'Sala de Instrumentos'},
-        {'nombre': 'Cámara de Estabilidad', 'codigo': 'CAM-EST-01', 'sala': 'Área de Muestras'},
-        {'nombre': 'Disolutor', 'codigo': 'DIS-01', 'sala': 'Área de Muestras'}
+        {'nombre': 'HPLC 1', 'codigo': 'HPLC-01', 'sala': 'Sala de Instrumentos', 'perfil': 'farmaceutica'},
+        {'nombre': 'HPLC 2', 'codigo': 'HPLC-02', 'sala': 'Sala de Instrumentos', 'perfil': 'farmaceutica'},
+        {'nombre': 'Espectrofotómetro', 'codigo': 'ESP-01', 'sala': 'Sala de Instrumentos', 'perfil': 'farmaceutica'},
+        {'nombre': 'Cámara de Estabilidad', 'codigo': 'CAM-EST-01', 'sala': 'Área de Muestras', 'perfil': 'farmaceutica'},
+        {'nombre': 'Disolutor', 'codigo': 'DIS-01', 'sala': 'Área de Muestras', 'perfil': 'farmaceutica'}
     ],
     'Microbiología': [
-        {'nombre': 'Autoclave', 'codigo': 'AUT-01', 'sala': 'Área Estéril'},
-        {'nombre': 'Incubadora 1', 'codigo': 'INC-01', 'sala': 'Sala de Incubadoras'},
-        {'nombre': 'Cabina de Bioseguridad', 'codigo': 'CAB-B-01', 'sala': 'Área Estéril'},
-        {'nombre': 'Microscopio', 'codigo': 'MIC-01', 'sala': 'Sala de Incubadoras'},
-        {'nombre': 'Horno de Despirogenización', 'codigo': 'HOR-D-01', 'sala': 'Área Estéril'}
+        {'nombre': 'Autoclave / Sala Limpia #06 (GMP)', 'codigo': 'AUT-01', 'sala': 'Área Estéril', 'perfil': 'farmaceutica'},
+        {'nombre': 'Incubadora 1', 'codigo': 'INC-01', 'sala': 'Sala de Incubadoras', 'perfil': 'farmaceutica'},
+        {'nombre': 'Cabina de Bioseguridad', 'codigo': 'CAB-B-01', 'sala': 'Área Estéril', 'perfil': 'farmaceutica'},
+        {'nombre': 'Microscopio', 'codigo': 'MIC-01', 'sala': 'Sala de Incubadoras', 'perfil': 'motor'},
+        {'nombre': 'Horno de Despirogenización', 'codigo': 'HOR-D-01', 'sala': 'Área Estéril', 'perfil': 'farmaceutica'}
     ],
     'Almacén': [
-        {'nombre': 'Montacargas 1', 'codigo': 'MON-01', 'sala': 'Recepción'},
-        {'nombre': 'Montacargas 2', 'codigo': 'MON-02', 'sala': 'Producto Terminado'},
-        {'nombre': 'Apilador Eléctrico', 'codigo': 'API-E-01', 'sala': 'Cuarentena'},
-        {'nombre': 'Transpaleta Eléctrica', 'codigo': 'TRA-E-01', 'sala': 'Recepción'},
-        {'nombre': 'Banda Transportadora', 'codigo': 'BAN-T-01', 'sala': 'Producto Terminado'}
+        {'nombre': 'Montacargas 1', 'codigo': 'MON-01', 'sala': 'Recepción', 'perfil': 'motor'},
+        {'nombre': 'Montacargas 2', 'codigo': 'MON-02', 'sala': 'Producto Terminado', 'perfil': 'motor'},
+        {'nombre': 'Apilador Eléctrico', 'codigo': 'API-E-01', 'sala': 'Cuarentena', 'perfil': 'motor'},
+        {'nombre': 'Transpaleta Eléctrica', 'codigo': 'TRA-E-01', 'sala': 'Recepción', 'perfil': 'motor'},
+        {'nombre': 'Banda Transportadora', 'codigo': 'BAN-T-01', 'sala': 'Producto Terminado', 'perfil': 'motor'}
     ]
 }
 
 DEFAULT_SALAS_POR_AREA = {
+    'Servicios Industriales': ['Sala de Calderas', 'Sala de Compresores', 'Cuarto de Bombas', 'Planta de Chillers', 'Caseta de Generación'],
     'Sólido': ['Compresión 1', 'Compresión 2', 'Ensobradora', 'Blíster', 'Recubrimiento', 'Granulado', 'Mezclado', 'Control de Proceso'],
     'Líquido': ['Preparación 1', 'Preparación 2', 'Almacenamiento', 'Llenado Sintético', 'Llenado Naturales', 'Llenado Manual', 'Control de Proceso'],
     'Semisólido': ['Preparación', 'Llenado de Crema', 'Óvulo', 'Control de Proceso'],
@@ -87,6 +439,148 @@ DEFAULT_SALAS_POR_AREA = {
 
 NOMBRES_MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
 
+
+
+ESPECIALIDADES_TECNICOS = [
+    "Eléctrica",
+    "Mecánica",
+    "Instrumentación",
+    "HVAC / Servicios",
+    "Multidisciplinario",
+]
+
+ESTADOS_HANDOVER = [
+    "Programado",
+    "Entregado por Producción",
+    "LOTO / En intervención",
+    "Liberado a Producción",
+    "Verificado",
+]
+
+_DEFAULT_CHECKLIST_PLANTILLAS = [
+    {
+        "clave_perfil": "caldera",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Caldera Industrial",
+        "items": [
+            "Aplicar bloqueo y etiquetado (LOTO) y verificar presión cero / enfriamiento seguro",
+            "Probar columna de nivel y corte por bajo nivel de agua (LWCO)",
+            "Inspeccionar quemador, electrodo de ignición y fotocelda UV de llama",
+            "Verificar purga de fondo, conductividad del agua y válvulas de seguridad",
+            "Comprobar temperatura de chimenea, empaques de puerta y hermeticidad de gas",
+            "Verificar tablero eléctrico, contactores, apriete de bornes y consumo en amperios",
+            "Limpieza de área, retiro de LOTO y prueba de arranque controlado",
+        ],
+    },
+    {
+        "clave_perfil": "compresor",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Compresor de Aire",
+        "items": [
+            "Aplicar LOTO y despresurizar completamente el tanque separador",
+            "Inspeccionar/limpiar filtro de admisión de aire y prefiltro de cabina",
+            "Verificar nivel y estado del aceite lubricante y ΔP del separador",
+            "Revisar tensión y desgaste de correas o acople flexible motor-tornillo",
+            "Limpiar radiador/enfriador de aceite y verificar purga automática de condensado",
+            "Medir corrientes trifásicas, temperatura de descarga y vibración en carcasa",
+            "Verificar secador refrigerativo, presión de carga/descarga y limpieza final",
+        ],
+    },
+    {
+        "clave_perfil": "generador",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Generador Eléctrico",
+        "items": [
+            "Colocar selector en OFF/BLOQUEO y verificar batería de arranque (tensión y bornes)",
+            "Revisar nivel y calidad de aceite lubricante, refrigerante y combustible diario",
+            "Inspeccionar filtros de aire, combustible, trampa de agua y mangueras",
+            "Verificar tensión de correas del ventilador/alternador y precalentador de camisas",
+            "Inspeccionar tablero EMCP, transferencia automática (ATS) y apriete de barras",
+            "Ejecutar prueba en vacío / carga verificando frecuencia (60 Hz), voltaje y presión de aceite",
+            "Restaurar selector en AUTOMÁTICO y registrar lectura del horómetro",
+        ],
+    },
+    {
+        "clave_perfil": "chiller",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Chiller / Sistema HVAC",
+        "items": [
+            "Aplicar LOTO en seccionador principal antes de intervenir ventiladores o bombas",
+            "Limpiar serpentines de condensador/evaporador y revisar aletas",
+            "Verificar presión diferencial (ΔP) y estado de filtros HEPA / prefiltros",
+            "Comprobar presiones de alta/baja de refrigerante y ausencia de fugas",
+            "Verificar temperaturas de agua de suministro/retorno y sensor de flujo",
+            "Revisar amperajes de compresores, contactores y drenaje de bandeja de condensados",
+            "Verificar operación estable en modo automático y parámetros en controlador",
+        ],
+    },
+    {
+        "clave_perfil": "bomba",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Bomba Centrífuga / Proceso",
+        "items": [
+            "Aplicar LOTO y cerrar válvulas de succión y descarga",
+            "Inspeccionar sello mecánico o empaquetadura verificando ausencia de fugas",
+            "Verificar alineación eje-motor, estado del acople y lubricación de rodamientos",
+            "Limpiar filtro/canasta de succión y revisar válvulas check y manómetros",
+            "Medir resistencia de aislamiento (Megger) si aplica y revisar conexiones en caja bornera",
+            "Poner en marcha y validar presión de descarga, caudal, temperatura y vibración RMS",
+        ],
+    },
+    {
+        "clave_perfil": "farmaceutica",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Equipo Farmacéutico / Sala Limpia (GMP)",
+        "items": [
+            "Verificar despeje de línea, autorización de Producción y aplicar bloqueo LOTO",
+            "Inspeccionar guardas de seguridad, paros de emergencia e interlocks de puertas",
+            "Lubricar mecanismos con lubricante grado alimenticio (NSF H1) según carta",
+            "Revisar sellos sanitarios, empaques, neumáticos (FRL) y ausencia de contaminación",
+            "Verificar calibración/respuesta de sensores de temperatura, presión y fotoceldas",
+            "Revisar tablero eléctrico, PLC/VFD, limpieza interna y respaldo de parámetros",
+            "Retirar herramientas (conteo 100%), liberar equipo para sanitización y firmar registro GMP",
+        ],
+    },
+    {
+        "clave_perfil": "motor",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Equipo Industrial / Motor General",
+        "items": [
+            "Aplicar procedimiento LOTO y confirmar energía cero",
+            "Inspección visual de carcasa, base de anclaje, tornillería y guardas de protección",
+            "Revisar y lubricar rodamientos/chumaceras según especificación del fabricante",
+            "Inspeccionar transmisión mecánica (correas, cadenas, poleas, reductores y nivel de aceite)",
+            "Revisar tablero de control, apriete de terminales, protecciones térmicas y limpieza",
+            "Verificar parámetros eléctricos (V, I), temperatura y vibración en marcha normal",
+            "Limpieza del puesto de trabajo y entrega conforme a Producción",
+        ],
+    },
+    {
+        "clave_perfil": "motor_vfd",
+        "frecuencia": "ALL",
+        "titulo": "Checklist Preventivo — Motor Trifásico + Variador VFD (IEC 61800)",
+        "items": [
+            "Aplicar LOTO y esperar mínimo 5–10 minutos la descarga de capacitores del Bus DC (verificar < 5 V DC)",
+            "Limpiar disipadores, rejillas y filtros del gabinete VFD; comprobar giro libre de ventiladores internos",
+            "Reapretar borneras de potencia (entrada L1/L2/L3, salida U/V/W, tierra PE) y verificar malla apantallada del cable motor",
+            "Inspeccionar parámetros del VFD (historial de fallas OC/OV/OH/GFF, corriente nominal FLA y rampa)",
+            "Inspeccionar rodamientos del motor, lubricación, alineación de acople y anclaje mecánico",
+            "Verificar aislamiento de devanados (Megger solo con cables U/V/W desconectados del VFD para no dañar los IGBT)",
+            "Poner en marcha verificando frecuencia (Hz), Bus DC, Temp. IGBT, vibración RMS y enlace RS-485 con la baliza",
+        ],
+    },
+]
+
+_DEFAULT_REPUESTOS_STARTER = [
+    ("REP-FIL-001", "Filtro de Aire Compresor Tornillo", "Filtración", "Und", 4.0, 2.0, 48.0, "Estante A-1", "CMP-01", "T,S,A"),
+    ("REP-FIL-002", "Filtro HEPA H14 (610x610mm)", "HVAC / Salas Limpias", "Und", 2.0, 2.0, 165.0, "Estante B-2", "CHL-01,AUT-01", "S,A"),
+    ("REP-ROD-001", "Rodamiento 6308-2RS SKF", "Mecánica", "Und", 6.0, 4.0, 24.5, "Estante C-1", "BOM-01,MEZ-V-01", "S,A"),
+    ("REP-ACE-001", "Aceite Sintético Compresor ISO VG 46", "Lubricación", "Gal", 3.0, 2.0, 62.0, "Cuarto Lubricantes", "CMP-01", "T,S,A"),
+    ("REP-ACE-002", "Grasa Grado Alimenticio NSF H1 (Cartucho)", "Lubricación GMP", "Und", 8.0, 4.0, 18.0, "Cuarto Lubricantes", "TAB-01,TAB-02,EST-A-01", "M,T,S,A"),
+    ("REP-SEL-001", "Sello Mecánico Bomba 1.5 pulg", "Hidráulica", "Und", 1.0, 2.0, 85.0, "Estante C-3", "BOM-01", "S,A"),
+    ("REP-COR-001", "Juego Correas Dentadas Perfil B-68", "Transmisión", "Jgo", 3.0, 2.0, 32.0, "Estante D-1", "CMP-01,EST-A-01", "T,S,A"),
+    ("REP-ELE-001", "Contactor Trifásico 40A Bobina 110V", "Eléctrica", "Und", 2.0, 2.0, 54.0, "Gabinete Eléctrico", "CAL-01,CHL-01,GEN-CAT-600", "S,A"),
+]
 
 def get_connection():
     """Retorna conexión SQLite local o PostgreSQL en la nube si existe en secrets."""
@@ -102,24 +596,151 @@ def get_connection():
     return sqlite3.connect(DB_FILE, check_same_thread=False), "sqlite"
 
 
+def _ph(db_type):
+    return "%s" if db_type == "postgres" else "?"
+
+
+def _migrar_columnas_telemetria(c, db_type):
+    """Agrega de forma segura las columnas de la Baliza Rev. 2.1 a tablas ya existentes."""
+    nuevas_cols = [
+        ("perfil_equipo", "TEXT", "'motor'"),
+        ("frecuencia_hz", "REAL", "60.0"),
+        ("horometro_hrs", "REAL", "0.0"),
+        ("pm_intervalo_hrs", "REAL", "2000.0"),
+        ("kwh_acum", "REAL", "14598.0"),
+        ("ct_ratio", "TEXT", "'100A / 333mV'"),
+        ("arranques_hr", "INTEGER", "0"),
+        ("ai1_ma", "REAL", "4.0"),
+        ("ai2_ma", "REAL", "4.0"),
+        ("ai3_ma", "REAL", "4.0"),
+        ("ai4_ma", "REAL", "4.0"),
+        ("pt100_1", "REAL", "0.0"),
+        ("pt100_2", "REAL", "0.0"),
+        ("di1", "INTEGER", "0"),
+        ("di2", "INTEGER", "0"),
+        ("di3", "INTEGER", "0"),
+        ("di4", "INTEGER", "0"),
+        ("temp_tablero", "REAL", "28.0"),
+        ("humedad_tablero", "REAL", "50.0"),
+        ("punto_rocio", "REAL", "16.5"),
+        ("modbus_json", "TEXT", "'{}'"),
+        ("alertas_json", "TEXT", "'[]'"),
+    ]
+
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'telemetria_equipos'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(telemetria_equipos)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(
+                f"ALTER TABLE telemetria_equipos ADD COLUMN {col_name} {col_type} DEFAULT {default_val}"
+            )
+
+
+def _migrar_columnas_plan(c, db_type):
+    """Agrega de forma segura las columnas de programación por fecha/hora a plan_mantenimiento_items."""
+    nuevas_cols = [
+        ("fecha_programada", "TEXT", "''"),
+        ("hora_inicio", "TEXT", "''"),
+        ("hora_fin", "TEXT", "''"),
+        ("duracion_hrs", "REAL", "2.0"),
+        ("es_fin_de_semana", "INTEGER", "0"),
+        ("estado_agenda", "TEXT", "'Sin agendar'"),
+        ("tecnico_slot", "TEXT", "''"),
+        ("nota_agenda", "TEXT", "''"),
+        ("estado_handover", "TEXT", "'Programado'"),
+        ("ts_entregado", "TEXT", "''"),
+        ("ts_inicio_loto", "TEXT", "''"),
+        ("ts_liberado", "TEXT", "''"),
+        ("ts_verificado", "TEXT", "''"),
+        ("espera_prod_hrs", "REAL", "0.0"),
+        ("ejecucion_real_hrs", "REAL", "0.0"),
+    ]
+
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'plan_mantenimiento_items'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(plan_mantenimiento_items)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(
+                f"ALTER TABLE plan_mantenimiento_items ADD COLUMN {col_name} {col_type} DEFAULT {default_val}"
+            )
+
+
+def _migrar_columnas_users(c, db_type):
+    """Agrega la columna 'role' a la tabla users y garantiza que 'admin' sea 'superadmin'."""
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'users'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(users)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    if "role" not in existentes:
+        c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'usuario'")
+
+    c.execute("UPDATE users SET role = 'superadmin' WHERE LOWER(username) = 'admin'")
+    c.execute("UPDATE users SET role = 'usuario' WHERE role IS NULL OR TRIM(role) = ''")
+
+
+def _migrar_columnas_balizas(c, db_type):
+    """Agrega de forma segura vfd_marca y modbus_slave_id a balizas_config en BD existentes."""
+    nuevas_cols = [
+        ("vfd_marca", "TEXT", "'ninguno'"),
+        ("modbus_slave_id", "INTEGER", "1"),
+    ]
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'balizas_config'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(balizas_config)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(f"ALTER TABLE balizas_config ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
+
+
 def init_db():
     conn, db_type = get_connection()
     c = conn.cursor()
+    ph = _ph(db_type)
+    pk_auto = "SERIAL PRIMARY KEY" if db_type == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
 
-    # Tabla de usuarios
     c.execute("""
         CREATE TABLE IF NOT EXISTS users (
             username TEXT PRIMARY KEY,
             password TEXT NOT NULL,
             name TEXT NOT NULL,
-            departamento TEXT NOT NULL
+            departamento TEXT NOT NULL,
+            role TEXT DEFAULT 'usuario'
         )
     """)
+    _migrar_columnas_users(c, db_type)
 
-    # Historial de accesos
-    c.execute("""
+    c.execute(f"""
         CREATE TABLE IF NOT EXISTS login_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {pk_auto},
             username TEXT,
             name TEXT,
             departamento TEXT,
@@ -128,7 +749,6 @@ def init_db():
         )
     """)
 
-    # Configuración maestra (JSON)
     c.execute("""
         CREATE TABLE IF NOT EXISTS config (
             key TEXT PRIMARY KEY,
@@ -136,7 +756,6 @@ def init_db():
         )
     """)
 
-    # Matriz de solicitudes y preventivos por año/mes/área
     c.execute("""
         CREATE TABLE IF NOT EXISTS matriz_solicitudes (
             anio TEXT,
@@ -151,7 +770,6 @@ def init_db():
         )
     """)
 
-    # Tickets (Activos y Resueltos)
     c.execute("""
         CREATE TABLE IF NOT EXISTS tickets (
             codigo TEXT PRIMARY KEY,
@@ -178,10 +796,9 @@ def init_db():
         )
     """)
 
-    # Historial de fallas correctivas
-    c.execute("""
+    c.execute(f"""
         CREATE TABLE IF NOT EXISTS historial_fallas (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id {pk_auto},
             anio TEXT,
             mes TEXT,
             area TEXT,
@@ -195,7 +812,6 @@ def init_db():
         )
     """)
 
-    # Parámetros operativos (Meta MTTR global y por área)
     c.execute("""
         CREATE TABLE IF NOT EXISTS parametros (
             scope TEXT PRIMARY KEY,
@@ -203,15 +819,15 @@ def init_db():
         )
     """)
 
-    # Insertar usuario admin inicial si no existe
-    c.execute("SELECT COUNT(*) FROM users WHERE username = 'admin'")
+    c.execute("SELECT COUNT(*) FROM users WHERE LOWER(username) = 'admin'")
     if c.fetchone()[0] == 0:
         c.execute(
-            "INSERT INTO users (username, password, name, departamento) VALUES (?, ?, ?, ?)",
-            ('admin', '123', 'Administrador Principal', 'Mantenimiento')
+            f"INSERT INTO users (username, password, name, departamento, role) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+            ('admin', '123', 'Administrador Principal', 'Mantenimiento', 'superadmin')
         )
+    else:
+        c.execute("UPDATE users SET role = 'superadmin' WHERE LOWER(username) = 'admin'")
 
-    # Insertar configuración inicial si no existe
     c.execute("SELECT COUNT(*) FROM config WHERE key = 'maestros'")
     if c.fetchone()[0] == 0:
         default_cfg = {
@@ -219,20 +835,419 @@ def init_db():
             "salasPorArea": DEFAULT_SALAS_POR_AREA,
             "departamentos": DEFAULT_DEPARTAMENTOS
         }
-        c.execute("INSERT INTO config (key, value) VALUES ('maestros', ?)", (json.dumps(default_cfg),))
-        conn.commit()  # <-- Asegura que se guarde antes de leerlo abajo
+        c.execute(f"INSERT INTO config (key, value) VALUES ('maestros', {ph})", (json.dumps(default_cfg),))
+        conn.commit()
 
-    # Inicializar matriz 2025 y 2026 si está vacía
     c.execute("SELECT COUNT(*) FROM matriz_solicitudes")
     if c.fetchone()[0] == 0:
         areas = list(DEFAULT_EQUIPOS_POR_AREA.keys())
         for anio in ['2025', '2026']:
             for mes in NOMBRES_MESES:
                 for area in areas:
-                    c.execute("""
+                    c.execute(f"""
                         INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
-                        VALUES (?, ?, ?, 0, 0, 0, 0, 0)
+                        VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
                     """, (anio, mes, area))
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS telemetria_equipos (
+            id {pk_auto},
+            baliza_id TEXT NOT NULL,
+            codigo_equipo TEXT NOT NULL,
+            equipo TEXT NOT NULL,
+            area TEXT NOT NULL,
+            sala TEXT,
+            perfil_equipo TEXT DEFAULT 'motor',
+            timestamp TEXT NOT NULL,
+            v_l1_l2 REAL DEFAULT 0.0,
+            v_l2_l3 REAL DEFAULT 0.0,
+            v_l3_l1 REAL DEFAULT 0.0,
+            voltaje_prom REAL DEFAULT 0.0,
+            desequilibrio_v_pct REAL DEFAULT 0.0,
+            i_l1 REAL DEFAULT 0.0,
+            i_l2 REAL DEFAULT 0.0,
+            i_l3 REAL DEFAULT 0.0,
+            corriente_prom REAL DEFAULT 0.0,
+            desbalance_i_pct REAL DEFAULT 0.0,
+            potencia_kw REAL DEFAULT 0.0,
+            factor_potencia REAL DEFAULT 0.0,
+            frecuencia_hz REAL DEFAULT 60.0,
+            horometro_hrs REAL DEFAULT 0.0,
+            pm_intervalo_hrs REAL DEFAULT 2000.0,
+            kwh_acum REAL DEFAULT 14598.0,
+            ct_ratio TEXT DEFAULT '100A / 333mV',
+            arranques_hr INTEGER DEFAULT 0,
+            temperatura REAL DEFAULT 0.0,
+            vibracion_rms REAL DEFAULT 0.0,
+            ai1_ma REAL DEFAULT 4.0,
+            ai2_ma REAL DEFAULT 4.0,
+            ai3_ma REAL DEFAULT 4.0,
+            ai4_ma REAL DEFAULT 4.0,
+            pt100_1 REAL DEFAULT 0.0,
+            pt100_2 REAL DEFAULT 0.0,
+            di1 INTEGER DEFAULT 0,
+            di2 INTEGER DEFAULT 0,
+            di3 INTEGER DEFAULT 0,
+            di4 INTEGER DEFAULT 0,
+            temp_tablero REAL DEFAULT 28.0,
+            humedad_tablero REAL DEFAULT 50.0,
+            punto_rocio REAL DEFAULT 16.5,
+            modbus_json TEXT DEFAULT '{{}}',
+            alertas_json TEXT DEFAULT '[]',
+            estado TEXT DEFAULT 'OPERANDO'
+        )
+    """)
+
+    _migrar_columnas_telemetria(c, db_type)
+
+    # Catálogo editable de perfiles de sensores (permite crear, clonar, editar y borrar por industria)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS perfiles_baliza (
+            perfil_key TEXT PRIMARY KEY,
+            nombre TEXT NOT NULL,
+            icono TEXT DEFAULT '⚙️',
+            config_json TEXT NOT NULL,
+            modulos_default_json TEXT NOT NULL,
+            es_sistema INTEGER DEFAULT 0
+        )
+    """)
+
+    c.execute("SELECT COUNT(*) FROM perfiles_baliza")
+    if c.fetchone()[0] == 0:
+        for p_key, p_cfg in PERFILES_BALIZA.items():
+            mods_def = DEFAULT_MODULOS_POR_PERFIL.get(p_key, DEFAULT_MODULOS_POR_PERFIL["motor"])
+            es_sist = 1 if p_key == "motor" else 0
+            c.execute(
+                f"INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+                (
+                    p_key,
+                    p_cfg["nombre"],
+                    p_cfg.get("icono", "⚙️"),
+                    json.dumps(p_cfg, ensure_ascii=False),
+                    json.dumps(mods_def, ensure_ascii=False),
+                    es_sist,
+                )
+            )
+
+    # Garantizar que el perfil nativo 'motor_vfd' exista también en bases de datos creadas previamente
+    c.execute("SELECT COUNT(*) FROM perfiles_baliza WHERE perfil_key = 'motor_vfd'")
+    if c.fetchone()[0] == 0 and "motor_vfd" in PERFILES_BALIZA:
+        c.execute(
+            f"INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+            (
+                "motor_vfd",
+                PERFILES_BALIZA["motor_vfd"]["nombre"],
+                PERFILES_BALIZA["motor_vfd"]["icono"],
+                json.dumps(PERFILES_BALIZA["motor_vfd"], ensure_ascii=False),
+                json.dumps(DEFAULT_MODULOS_POR_PERFIL["motor_vfd"], ensure_ascii=False),
+                0,
+            )
+        )
+
+    # Configuración de balizas IoT asignadas por equipo real (planta cliente o demo)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS balizas_config (
+            baliza_id TEXT PRIMARY KEY,
+            codigo_equipo TEXT NOT NULL,
+            equipo TEXT NOT NULL,
+            area TEXT NOT NULL,
+            sala TEXT DEFAULT '',
+            perfil_equipo TEXT DEFAULT 'motor',
+            voltaje_nom REAL DEFAULT 480.0,
+            ct_ratio TEXT DEFAULT '100A / 333mV',
+            pm_intervalo_hrs REAL DEFAULT 2000.0,
+            horometro_base REAL DEFAULT 0.0,
+            modulos_json TEXT DEFAULT '{}',
+            es_demo INTEGER DEFAULT 0,
+            activa INTEGER DEFAULT 1,
+            vfd_marca TEXT DEFAULT 'ninguno',
+            modbus_slave_id INTEGER DEFAULT 1
+        )
+    """)
+    _migrar_columnas_balizas(c, db_type)
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS plan_equipos_seleccionados (
+            anio TEXT,
+            mes TEXT,
+            area TEXT,
+            equipos_json TEXT DEFAULT '[]',
+            PRIMARY KEY (anio, mes, area)
+        )
+    """)
+
+    # Programa Anual de Mantenimiento Preventivo (importable desde Excel/CSV + editable/reprogramable por mes)
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS plan_mantenimiento_items (
+            id {pk_auto},
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            area TEXT NOT NULL,
+            sala TEXT DEFAULT '',
+            codigo_equipo TEXT DEFAULT '',
+            equipo TEXT NOT NULL,
+            marca TEXT DEFAULT '',
+            disciplina TEXT DEFAULT '',
+            tipo_pm TEXT NOT NULL DEFAULT 'Mensual',
+            codigo_frec TEXT DEFAULT 'M',
+            origen TEXT DEFAULT 'Archivo',
+            estado TEXT DEFAULT 'Pendiente',
+            observaciones TEXT DEFAULT '',
+            fecha_programada TEXT DEFAULT '',
+            hora_inicio TEXT DEFAULT '',
+            hora_fin TEXT DEFAULT '',
+            duracion_hrs REAL DEFAULT 2.0,
+            es_fin_de_semana INTEGER DEFAULT 0,
+            estado_agenda TEXT DEFAULT 'Sin agendar',
+            tecnico_slot TEXT DEFAULT '',
+            nota_agenda TEXT DEFAULT ''
+        )
+    """)
+
+    _migrar_columnas_plan(c, db_type)
+
+    # Ventanas ocupadas / cronograma de Producción por mes para cruce automático
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS produccion_bloqueos (
+            id {pk_auto},
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            fecha TEXT NOT NULL,
+            hora_inicio TEXT NOT NULL,
+            hora_fin TEXT NOT NULL,
+            area TEXT DEFAULT '',
+            sala TEXT DEFAULT '',
+            codigo_equipo TEXT DEFAULT '',
+            equipo TEXT DEFAULT '',
+            actividad TEXT DEFAULT '',
+            origen_formato TEXT DEFAULT ''
+        )
+    """)
+
+    # Migración automática de selecciones heredadas (plan_equipos_seleccionados -> plan_mantenimiento_items)
+    c.execute("SELECT COUNT(*) FROM plan_mantenimiento_items")
+    if c.fetchone()[0] == 0:
+        c.execute("SELECT anio, mes, area, equipos_json FROM plan_equipos_seleccionados")
+        for leg_anio, leg_mes, leg_area, leg_json in c.fetchall():
+            try:
+                eq_list = json.loads(leg_json or "[]")
+            except Exception:
+                eq_list = []
+            for eq_label in eq_list:
+                eq_lbl = str(eq_label).strip()
+                if not eq_lbl:
+                    continue
+                cod_eq = ""
+                nom_eq = eq_lbl
+                m_cod = re.match(r"^(.*?)\s*\(([^()]+)\)\s*$", eq_lbl)
+                if m_cod:
+                    nom_eq = m_cod.group(1).strip()
+                    cod_eq = m_cod.group(2).strip()
+                c.execute(f"""
+                    INSERT INTO plan_mantenimiento_items (
+                        anio, mes, area, sala, codigo_equipo, equipo, marca, disciplina,
+                        tipo_pm, codigo_frec, origen, estado, observaciones
+                    ) VALUES ({', '.join([ph]*13)})
+                """, (
+                    leg_anio, leg_mes, leg_area, "", cod_eq, nom_eq, "", "",
+                    "Mensual", "M", "Manual", "Pendiente", ""
+                ))
+
+    # --- TABLAS DE AUTONOMÍA TOTAL (HANDOVER, CAMBIOS PM, TÉCNICOS REALES, CHECKLISTS, REPUESTOS, RCA, ALERTAS, DOCS) ---
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS solicitudes_cambio_pm (
+            id {pk_auto},
+            plan_item_id INTEGER NOT NULL,
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            equipo TEXT NOT NULL,
+            codigo_equipo TEXT DEFAULT '',
+            area TEXT DEFAULT '',
+            fecha_actual TEXT DEFAULT '',
+            hora_actual TEXT DEFAULT '',
+            solicitante TEXT NOT NULL,
+            departamento TEXT DEFAULT '',
+            motivo TEXT NOT NULL,
+            estado TEXT DEFAULT 'Pendiente',
+            fecha_creacion TEXT NOT NULL,
+            fecha_resolucion TEXT DEFAULT '',
+            resuelto_por TEXT DEFAULT '',
+            nueva_fecha_asignada TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS tecnicos_planta (
+            id {pk_auto},
+            nombre TEXT NOT NULL,
+            especialidad TEXT NOT NULL DEFAULT 'Multidisciplinario',
+            turno TEXT DEFAULT 'Diurno 08:00-17:00',
+            activo INTEGER DEFAULT 1,
+            ausencias_json TEXT DEFAULT '[]'
+        )
+    """)
+
+    c.execute("SELECT COUNT(*) FROM tecnicos_planta")
+    if c.fetchone()[0] == 0:
+        default_tecs = [
+            ("Técnico 1 — Eléctrica", "Eléctrica", "Diurno 08:00-17:00", 1, "[]"),
+            ("Técnico 2 — Mecánica", "Mecánica", "Diurno 08:00-17:00", 1, "[]"),
+            ("Técnico 3 — Mecánica", "Mecánica", "Diurno 08:00-17:00", 1, "[]"),
+            ("Técnico 4 — Instrumentación", "Instrumentación", "Diurno 08:00-17:00", 1, "[]"),
+            ("Técnico 5 — HVAC / Servicios", "HVAC / Servicios", "Diurno 08:00-17:00", 1, "[]"),
+        ]
+        for row_t in default_tecs:
+            c.execute(
+                f"INSERT INTO tecnicos_planta (nombre, especialidad, turno, activo, ausencias_json) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+                row_t
+            )
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS checklist_plantillas (
+            id {pk_auto},
+            clave_perfil TEXT NOT NULL,
+            frecuencia TEXT NOT NULL DEFAULT 'ALL',
+            titulo TEXT NOT NULL,
+            items_json TEXT NOT NULL
+        )
+    """)
+
+    c.execute("SELECT COUNT(*) FROM checklist_plantillas")
+    if c.fetchone()[0] == 0:
+        for tpl in _DEFAULT_CHECKLIST_PLANTILLAS:
+            c.execute(
+                f"INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json) VALUES ({ph}, {ph}, {ph}, {ph})",
+                (tpl["clave_perfil"], tpl["frecuencia"], tpl["titulo"], json.dumps(tpl["items"], ensure_ascii=False))
+            )
+    else:
+        c.execute("SELECT COUNT(*) FROM checklist_plantillas WHERE clave_perfil = 'motor_vfd'")
+        if c.fetchone()[0] == 0:
+            tpl_vfd = next((t for t in _DEFAULT_CHECKLIST_PLANTILLAS if t["clave_perfil"] == "motor_vfd"), None)
+            if tpl_vfd:
+                c.execute(
+                    f"INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json) VALUES ({ph}, {ph}, {ph}, {ph})",
+                    (tpl_vfd["clave_perfil"], tpl_vfd["frecuencia"], tpl_vfd["titulo"], json.dumps(tpl_vfd["items"], ensure_ascii=False))
+                )
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS checklist_ejecuciones (
+            id {pk_auto},
+            plan_item_id INTEGER,
+            ticket_codigo TEXT DEFAULT '',
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            area TEXT NOT NULL,
+            sala TEXT DEFAULT '',
+            codigo_equipo TEXT DEFAULT '',
+            equipo TEXT NOT NULL,
+            tipo_pm TEXT DEFAULT '',
+            titulo_checklist TEXT DEFAULT '',
+            tecnico TEXT NOT NULL,
+            firma_digital TEXT DEFAULT '',
+            fecha_ejecucion TEXT NOT NULL,
+            resultado TEXT DEFAULT 'Conforme',
+            observaciones TEXT DEFAULT '',
+            respuestas_json TEXT NOT NULL,
+            repuestos_json TEXT DEFAULT '[]'
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS repuestos_inventario (
+            id {pk_auto},
+            codigo TEXT NOT NULL,
+            nombre TEXT NOT NULL,
+            categoria TEXT DEFAULT 'General',
+            unidad TEXT DEFAULT 'Und',
+            stock_actual REAL DEFAULT 0.0,
+            stock_minimo REAL DEFAULT 2.0,
+            costo_unitario REAL DEFAULT 0.0,
+            ubicacion TEXT DEFAULT 'Almacén Mant.',
+            equipos_asociados TEXT DEFAULT '',
+            frecuencias_pm TEXT DEFAULT 'M,T,S,A'
+        )
+    """)
+
+    c.execute("SELECT COUNT(*) FROM repuestos_inventario")
+    if c.fetchone()[0] == 0:
+        for sp in _DEFAULT_REPUESTOS_STARTER:
+            c.execute(f"""
+                INSERT INTO repuestos_inventario (
+                    codigo, nombre, categoria, unidad, stock_actual, stock_minimo,
+                    costo_unitario, ubicacion, equipos_asociados, frecuencias_pm
+                ) VALUES ({', '.join([ph]*10)})
+            """, sp)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS repuestos_movimientos (
+            id {pk_auto},
+            repuesto_id INTEGER NOT NULL,
+            codigo_repuesto TEXT DEFAULT '',
+            nombre_repuesto TEXT DEFAULT '',
+            tipo TEXT NOT NULL,
+            cantidad REAL NOT NULL,
+            referencia_ot TEXT DEFAULT '',
+            equipo TEXT DEFAULT '',
+            usuario TEXT DEFAULT '',
+            fecha TEXT NOT NULL,
+            nota TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS analisis_rca (
+            id {pk_auto},
+            fecha TEXT NOT NULL,
+            area TEXT NOT NULL,
+            equipo TEXT NOT NULL,
+            codigo_equipo TEXT DEFAULT '',
+            problema TEXT NOT NULL,
+            porque_1 TEXT DEFAULT '',
+            porque_2 TEXT DEFAULT '',
+            porque_3 TEXT DEFAULT '',
+            porque_4 TEXT DEFAULT '',
+            porque_5 TEXT DEFAULT '',
+            causa_raiz TEXT NOT NULL,
+            accion_correctiva TEXT NOT NULL,
+            ajuste_pm_sugerido TEXT DEFAULT '',
+            responsable TEXT DEFAULT '',
+            estado TEXT DEFAULT 'Abierto'
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS alertas_automaticas (
+            id {pk_auto},
+            timestamp TEXT NOT NULL,
+            tipo TEXT NOT NULL,
+            severidad TEXT DEFAULT 'Media',
+            titulo TEXT NOT NULL,
+            detalle TEXT DEFAULT '',
+            referencia TEXT DEFAULT '',
+            estado TEXT DEFAULT 'Activa',
+            canal_enviado TEXT DEFAULT 'Portal'
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS equipos_documentos (
+            id {pk_auto},
+            area TEXT NOT NULL,
+            codigo_equipo TEXT DEFAULT '',
+            equipo TEXT NOT NULL,
+            titulo TEXT NOT NULL,
+            tipo_doc TEXT DEFAULT 'Manual',
+            url_referencia TEXT DEFAULT '',
+            notas TEXT DEFAULT '',
+            fecha_carga TEXT NOT NULL
+        )
+    """)
+
+    # Sincronizar prev_programados y prev_realizados de cualquier año ya cargado en plan_mantenimiento_items
+    c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
+    anios_plan_exist = [r[0] for r in c.fetchall()]
+    for a_sync in anios_plan_exist:
+        _sync_matriz_prev_programados_conn(c, db_type, a_sync)
 
     conn.commit()
     conn.close()
@@ -256,48 +1271,127 @@ def get_config():
 
 
 def save_config(cfg_dict):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("UPDATE config SET value = ? WHERE key = 'maestros'", (json.dumps(cfg_dict),))
+    ph = _ph(db_type)
+    c.execute(f"UPDATE config SET value = {ph} WHERE key = 'maestros'", (json.dumps(cfg_dict),))
     conn.commit()
     conn.close()
 
 
+def _normalizar_role(username, raw_role):
+    if (username or "").strip().lower() == "admin":
+        return "superadmin"
+    r = (raw_role or "usuario").strip().lower()
+    return r if r in ("superadmin", "admin_interno", "usuario") else "usuario"
+
+
 def authenticate_user(username, password):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT username, password, name, departamento FROM users WHERE LOWER(username) = LOWER(?)", (username.strip(),))
+    ph = _ph(db_type)
+    c.execute(
+        f"SELECT username, password, name, departamento, role FROM users WHERE LOWER(username) = LOWER({ph})",
+        (username.strip(),)
+    )
     row = c.fetchone()
     conn.close()
     if row and row[1] == password:
-        return {"username": row[0], "name": row[2], "departamento": row[3]}
+        return {
+            "username": row[0],
+            "name": row[2],
+            "departamento": row[3],
+            "role": _normalizar_role(row[0], row[4]),
+        }
     return None
 
 
-def register_user(username, password, name, departamento):
-    conn, _ = get_connection()
+def register_user(username, password, name, departamento, role="usuario"):
+    role_clean = role if role in ("usuario", "admin_interno") else "usuario"
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?)", (username.strip(),))
+    ph = _ph(db_type)
+    c.execute(f"SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER({ph})", (username.strip(),))
     if c.fetchone()[0] > 0:
         conn.close()
         return False, "El nombre de usuario ya existe. Elige otro."
     c.execute(
-        "INSERT INTO users (username, password, name, departamento) VALUES (?, ?, ?, ?)",
-        (username.strip(), password, name.strip(), departamento)
+        f"INSERT INTO users (username, password, name, departamento, role) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
+        (username.strip(), password, name.strip(), departamento, role_clean)
     )
     conn.commit()
     conn.close()
+    if role_clean == "admin_interno":
+        return True, f"Administrador Interno '{username.strip()}' creado exitosamente."
     return True, "¡Usuario registrado exitosamente! Ahora puedes iniciar sesión."
 
 
-def log_login(user):
-    conn, _ = get_connection()
+def create_admin_interno(username, password, name, departamento="Mantenimiento"):
+    """Crea un Administrador Interno de planta (solo invocable por el Administrador Principal)."""
+    u_clean = (username or "").strip()
+    p_clean = (password or "").strip()
+    n_clean = (name or "").strip()
+    d_clean = (departamento or "Mantenimiento").strip() or "Mantenimiento"
+
+    if not n_clean:
+        return False, "Ingresa el nombre completo del Administrador Interno."
+    if not u_clean or " " in u_clean or len(u_clean) < 3:
+        return False, "El usuario debe tener al menos 3 caracteres y sin espacios (ej. C.Lopez)."
+    if u_clean.lower() == "admin":
+        return False, "El usuario 'admin' está reservado para el Administrador Principal."
+    if len(p_clean) < 4:
+        return False, "La contraseña/PIN debe tener al menos 4 caracteres."
+
+    return register_user(u_clean, p_clean, n_clean, d_clean, role="admin_interno")
+
+
+def update_user_role(username, new_role):
+    """Permite al Administrador Principal promover a 'admin_interno' o devolver a 'usuario'."""
+    if (username or "").strip().lower() == "admin":
+        return False, "No se puede modificar el rol del Administrador Principal."
+    if new_role not in ("usuario", "admin_interno"):
+        return False, "Rol inválido."
+    conn, db_type = get_connection()
     c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"UPDATE users SET role = {ph} WHERE LOWER(username) = LOWER({ph})", (new_role, username.strip()))
+    upd = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    if upd == 0:
+        return False, "No se encontró el usuario indicado."
+    etq = "Administrador Interno" if new_role == "admin_interno" else "Usuario Estándar"
+    return True, f"Rol de '{username}' actualizado a {etq}."
+
+
+def reset_user_password(username, new_password):
+    """Permite al Administrador Principal restablecer la contraseña de un usuario o Admin Interno."""
+    if (username or "").strip().lower() == "admin":
+        return False, "Usa las credenciales maestras para la cuenta principal."
+    p_clean = (new_password or "").strip()
+    if len(p_clean) < 4:
+        return False, "La nueva contraseña/PIN debe tener al menos 4 caracteres."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"UPDATE users SET password = {ph} WHERE LOWER(username) = LOWER({ph})", (p_clean, username.strip()))
+    upd = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    if upd == 0:
+        return False, "Usuario no encontrado."
+    return True, f"Contraseña de '{username}' actualizada correctamente."
+
+
+def log_login(user):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
     now = datetime.now()
     date_str = now.strftime("%d/%m/%Y")
     time_str = now.strftime("%I:%M %p").lstrip("0")
     c.execute(
-        "INSERT INTO login_history (username, name, departamento, date, time) VALUES (?, ?, ?, ?, ?)",
+        f"INSERT INTO login_history (username, name, departamento, date, time) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
         (user["username"], user["name"], user.get("departamento", "No especificado"), date_str, time_str)
     )
     conn.commit()
@@ -317,13 +1411,14 @@ def get_login_history():
 
 
 def get_next_ticket_code():
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
+    ph = _ph(db_type)
     c.execute("SELECT COUNT(*) FROM tickets")
     count = c.fetchone()[0] + 1
     while True:
         code = f"TKT-{count:03d}"
-        c.execute("SELECT COUNT(*) FROM tickets WHERE codigo = ?", (code,))
+        c.execute(f"SELECT COUNT(*) FROM tickets WHERE codigo = {ph}", (code,))
         if c.fetchone()[0] == 0:
             conn.close()
             return code
@@ -331,19 +1426,20 @@ def get_next_ticket_code():
 
 
 def create_ticket(ticket_data):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM tickets WHERE LOWER(codigo) = LOWER(?)", (ticket_data["codigo"],))
+    ph = _ph(db_type)
+    c.execute(f"SELECT COUNT(*) FROM tickets WHERE LOWER(codigo) = LOWER({ph})", (ticket_data["codigo"],))
     if c.fetchone()[0] > 0:
         conn.close()
         return False, "Este código de ticket ya está en uso."
 
-    c.execute("""
+    c.execute(f"""
         INSERT INTO tickets (
             codigo, estado, anio, mes, fecha_visual, hora_visual,
             area, sala, equipo, codigo_equipo, solicitante, codigo_empleado,
             origen, tipo_tarea, descripcion
-        ) VALUES (?, 'Abierto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES ({ph}, 'Abierto', {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
     """, (
         ticket_data["codigo"], ticket_data["anio"], ticket_data["mes"],
         ticket_data["fechaVisual"], ticket_data["horaVisual"],
@@ -353,12 +1449,21 @@ def create_ticket(ticket_data):
         ticket_data["tipoTarea"], ticket_data["descripcion"]
     ))
 
-    # Incrementar 'creadas' en matriz_solicitudes
-    c.execute("""
-        UPDATE matriz_solicitudes
-        SET creadas = creadas + 1
-        WHERE anio = ? AND mes = ? AND area = ?
+    c.execute(f"""
+        SELECT COUNT(*) FROM matriz_solicitudes
+        WHERE anio = {ph} AND mes = {ph} AND area = {ph}
     """, (ticket_data["anio"], ticket_data["mes"], ticket_data["area"]))
+    if c.fetchone()[0] == 0:
+        c.execute(f"""
+            INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+            VALUES ({ph}, {ph}, {ph}, 1, 0, 0, 0, 0)
+        """, (ticket_data["anio"], ticket_data["mes"], ticket_data["area"]))
+    else:
+        c.execute(f"""
+            UPDATE matriz_solicitudes
+            SET creadas = creadas + 1
+            WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+        """, (ticket_data["anio"], ticket_data["mes"], ticket_data["area"]))
 
     conn.commit()
     conn.close()
@@ -366,9 +1471,11 @@ def create_ticket(ticket_data):
 
 
 def get_tickets(estado="Abierto"):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM tickets WHERE estado = ? ORDER BY rowid DESC", (estado,))
+    ph = _ph(db_type)
+    order_col = "codigo DESC" if db_type == "postgres" else "rowid DESC"
+    c.execute(f"SELECT * FROM tickets WHERE estado = {ph} ORDER BY {order_col}", (estado,))
     cols = [desc[0] for desc in c.description]
     rows = [dict(zip(cols, r)) for r in c.fetchall()]
     conn.close()
@@ -376,9 +1483,10 @@ def get_tickets(estado="Abierto"):
 
 
 def get_ticket_by_code(codigo):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM tickets WHERE LOWER(codigo) = LOWER(?) AND estado = 'Abierto'", (codigo.strip(),))
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM tickets WHERE LOWER(codigo) = LOWER({ph}) AND estado = 'Abierto'", (codigo.strip(),))
     row = c.fetchone()
     if not row:
         conn.close()
@@ -389,31 +1497,30 @@ def get_ticket_by_code(codigo):
 
 
 def close_ticket(cierre_data, tiempo_horas_dec):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
+    ph = _ph(db_type)
 
-    # Verificar si el ticket existe
-    c.execute("SELECT COUNT(*) FROM tickets WHERE LOWER(codigo) = LOWER(?) AND estado = 'Abierto'", (cierre_data["codigo"],))
+    c.execute(f"SELECT COUNT(*) FROM tickets WHERE LOWER(codigo) = LOWER({ph}) AND estado = 'Abierto'", (cierre_data["codigo"],))
     exists = c.fetchone()[0] > 0
 
     if exists:
-        c.execute("""
+        c.execute(f"""
             UPDATE tickets
-            SET estado = 'Cerrado', tipo_tarea = ?, tipo_falla = ?, tecnico = ?,
-                accion_tomada = ?, hora_inicio = ?, hora_fin = ?, tiempo_total = ?
-            WHERE LOWER(codigo) = LOWER(?)
+            SET estado = 'Cerrado', tipo_tarea = {ph}, tipo_falla = {ph}, tecnico = {ph},
+                accion_tomada = {ph}, hora_inicio = {ph}, hora_fin = {ph}, tiempo_total = {ph}
+            WHERE LOWER(codigo) = LOWER({ph})
         """, (
             cierre_data["tipo"], cierre_data["tipoFalla"], cierre_data["tecnico"],
             cierre_data["accionTomada"], cierre_data["horaInicio"], cierre_data["horaFin"],
             cierre_data["tiempoTotal"], cierre_data["codigo"]
         ))
     else:
-        # Cierre directo sin ticket previo abierto
-        c.execute("""
+        c.execute(f"""
             INSERT INTO tickets (
                 codigo, estado, anio, mes, area, sala, equipo, codigo_equipo,
                 tipo_tarea, tipo_falla, tecnico, accion_tomada, hora_inicio, hora_fin, tiempo_total
-            ) VALUES (?, 'Cerrado', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES ({ph}, 'Cerrado', {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
         """, (
             cierre_data["codigo"], cierre_data["anio"], cierre_data["mes"],
             cierre_data["area"], cierre_data["sala"], cierre_data["equipo"],
@@ -422,10 +1529,9 @@ def close_ticket(cierre_data, tiempo_horas_dec):
             cierre_data["horaFin"], cierre_data["tiempoTotal"]
         ))
 
-    # Actualizar matriz_solicitudes
-    c.execute("""
+    c.execute(f"""
         SELECT creadas, resueltas FROM matriz_solicitudes
-        WHERE anio = ? AND mes = ? AND area = ?
+        WHERE anio = {ph} AND mes = {ph} AND area = {ph}
     """, (cierre_data["anio"], cierre_data["mes"], cierre_data["area"]))
     row = c.fetchone()
     if row:
@@ -433,23 +1539,42 @@ def close_ticket(cierre_data, tiempo_horas_dec):
         if resueltas >= creadas:
             creadas = resueltas + 1
         resueltas += 1
-        prev_inc = 1 if cierre_data["tipo"] == "Preventivo" else 0
         corr_inc = 1 if cierre_data["tipo"] == "Correctivo" else 0
-        c.execute("""
+        c.execute(f"""
             UPDATE matriz_solicitudes
-            SET creadas = ?, resueltas = ?,
-                prev_realizados = prev_realizados + ?,
-                corr_realizados = corr_realizados + ?
-            WHERE anio = ? AND mes = ? AND area = ?
-        """, (creadas, resueltas, prev_inc, corr_inc, cierre_data["anio"], cierre_data["mes"], cierre_data["area"]))
+            SET creadas = {ph}, resueltas = {ph},
+                corr_realizados = corr_realizados + {ph}
+            WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+        """, (creadas, resueltas, corr_inc, cierre_data["anio"], cierre_data["mes"], cierre_data["area"]))
 
-    # Registrar en historial_fallas si es Correctivo con tiempo > 0
+    if cierre_data["tipo"] == "Preventivo":
+        if cierre_data.get("equipo"):
+            eq_target = cierre_data["equipo"].strip()
+            cod_target = (cierre_data.get("codigoEquipo") or "").strip()
+            if cod_target:
+                c.execute(f"""
+                    UPDATE plan_mantenimiento_items
+                    SET estado = 'Ejecutado'
+                    WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+                      AND (LOWER(codigo_equipo) = LOWER({ph}) OR LOWER(equipo) = LOWER({ph}))
+                """, (cierre_data["anio"], cierre_data["mes"], cierre_data["area"], cod_target, eq_target))
+            else:
+                c.execute(f"""
+                    UPDATE plan_mantenimiento_items
+                    SET estado = 'Ejecutado'
+                    WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+                      AND LOWER(equipo) = LOWER({ph})
+                """, (cierre_data["anio"], cierre_data["mes"], cierre_data["area"], eq_target))
+        _sync_matriz_prev_programados_conn(
+            c, db_type, cierre_data["anio"], mes=cierre_data["mes"], area=cierre_data["area"]
+        )
+
     if cierre_data["tipo"] == "Correctivo" and tiempo_horas_dec > 0:
         impacto = "Alto" if tiempo_horas_dec > 4 else ("Medio" if tiempo_horas_dec > 2 else "Bajo")
         detalle = cierre_data["tipoFalla"] if cierre_data["tipoFalla"] not in ("N/A", "") else "Falla General"
-        c.execute("""
+        c.execute(f"""
             INSERT INTO historial_fallas (anio, mes, area, sala, equipo, codigo_equipo, detalle, averias, tiempo, impacto)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 1, {ph}, {ph})
         """, (
             cierre_data["anio"], cierre_data["mes"], cierre_data["area"],
             cierre_data["sala"], cierre_data["equipo"], cierre_data["codigoEquipo"],
@@ -481,28 +1606,37 @@ def get_matriz_solicitudes():
 
 
 def update_prev_programados(anio, mes, area, valor):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("""
+    ph = _ph(db_type)
+    c.execute(f"""
         UPDATE matriz_solicitudes
-        SET prev_programados = ?
-        WHERE anio = ? AND mes = ? AND area = ?
+        SET prev_programados = {ph}
+        WHERE anio = {ph} AND mes = {ph} AND area = {ph}
     """, (valor, anio, mes, area))
     conn.commit()
     conn.close()
 
 
 def add_area_to_matriz(nombre_area):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
+    ph = _ph(db_type)
     c.execute("SELECT DISTINCT anio FROM matriz_solicitudes")
     anios = [r[0] for r in c.fetchall()] or ['2025', '2026']
     for anio in anios:
         for mes in NOMBRES_MESES:
-            c.execute("""
-                INSERT OR IGNORE INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
-                VALUES (?, ?, ?, 0, 0, 0, 0, 0)
-            """, (anio, mes, nombre_area))
+            if db_type == "postgres":
+                c.execute(f"""
+                    INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+                    ON CONFLICT (anio, mes, area) DO NOTHING
+                """, (anio, mes, nombre_area))
+            else:
+                c.execute(f"""
+                    INSERT OR IGNORE INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+                """, (anio, mes, nombre_area))
     conn.commit()
     conn.close()
 
@@ -518,20 +1652,5500 @@ def get_historial_fallas():
 
 
 def get_meta_mttr(scope="GLOBAL"):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT meta_mttr FROM parametros WHERE scope = ?", (scope,))
+    ph = _ph(db_type)
+    c.execute(f"SELECT meta_mttr FROM parametros WHERE scope = {ph}", (scope,))
     row = c.fetchone()
     conn.close()
     return float(row[0]) if row else 3.0
 
 
 def set_meta_mttr(scope, valor):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("""
-        INSERT INTO parametros (scope, meta_mttr) VALUES (?, ?)
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO parametros (scope, meta_mttr) VALUES ({ph}, {ph})
         ON CONFLICT(scope) DO UPDATE SET meta_mttr = excluded.meta_mttr
     """, (scope, valor))
     conn.commit()
     conn.close()
+
+
+# ==============================================================================
+# FUNCIONES DE CÁLCULO Y TELEMETRÍA — BALIZA UNIVERSAL REV. 2.1
+# ==============================================================================
+
+def calcular_desbalance_nema(val1, val2, val3):
+    prom = (val1 + val2 + val3) / 3.0
+    if prom <= 0:
+        return 0.0, 0.0
+    max_dev = max(abs(val1 - prom), abs(val2 - prom), abs(val3 - prom))
+    pct = (max_dev / prom) * 100.0
+    return round(prom, 2), round(pct, 2)
+
+
+def evaluar_nivel_tension(v_prom):
+    if v_prom < 260.0:
+        v_nom = 208.0
+        etiqueta_red = "208V 3P"
+    elif v_prom < 430.0:
+        v_nom = 400.0
+        etiqueta_red = "400V 3P"
+    else:
+        v_nom = 480.0
+        etiqueta_red = "480V 3P"
+
+    desv_pct = round(((v_prom - v_nom) / v_nom) * 100.0, 2)
+    return v_nom, etiqueta_red, desv_pct
+
+
+def calcular_punto_rocio(temp_c, rh_pct):
+    rh = max(1.0, min(100.0, float(rh_pct)))
+    t = float(temp_c)
+    a, b = 17.27, 237.7
+    gamma = ((a * t) / (b + t)) + math.log(rh / 100.0)
+    dp = (b * gamma) / (a - gamma)
+    return round(dp, 1)
+
+
+def escalar_4_20ma(ma_val, min_val, max_val):
+    ma = float(ma_val)
+    if ma < 3.5:
+        return None
+    frac = max(0.0, min(1.0, (ma - 4.0) / 16.0))
+    return round(min_val + frac * (max_val - min_val), 2)
+
+
+def valor_a_4_20ma(valor, min_val, max_val):
+    if max_val <= min_val:
+        return 4.0
+    frac = max(0.0, min(1.0, (float(valor) - min_val) / (max_val - min_val)))
+    return round(4.0 + frac * 16.0, 2)
+
+
+def _slugify_perfil_key(nombre_str):
+    limpio = "".join(
+        c for c in unicodedata.normalize("NFD", str(nombre_str or "").strip().lower())
+        if unicodedata.category(c) != "Mn"
+    )
+    slug = re.sub(r"[^a-z0-9]+", "_", limpio).strip("_")
+    return slug[:32] or "perfil_custom"
+
+
+def _normalizar_num_opc(val):
+    if val is None or val == "":
+        return None
+    try:
+        return round(float(val), 2)
+    except Exception:
+        return None
+
+
+def get_all_perfiles():
+    """Retorna todos los perfiles de sensores almacenados en BD como dict ordenado {key: cfg}."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema FROM perfiles_baliza ORDER BY es_sistema ASC, nombre ASC")
+        rows = c.fetchall()
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+
+    if not rows:
+        out = {}
+        for k, v in PERFILES_BALIZA.items():
+            d = json.loads(json.dumps(v))
+            d["perfil_key"] = k
+            d["modulos_default"] = dict(DEFAULT_MODULOS_POR_PERFIL.get(k, DEFAULT_MODULOS_POR_PERFIL["motor"]))
+            d["es_sistema"] = 1 if k == "motor" else 0
+            out[k] = d
+        return out
+
+    # Mantener orden amigable: primero los base conocidos en su orden, luego los personalizados alfabéticamente
+    orden_base = list(PERFILES_BALIZA.keys())
+    parsed = {}
+    for p_key, nombre, icono, cfg_json, mods_json, es_sist in rows:
+        try:
+            d = json.loads(cfg_json or "{}")
+        except Exception:
+            d = json.loads(json.dumps(PERFILES_BALIZA.get(p_key, PERFILES_BALIZA["motor"])))
+        try:
+            mods_def = json.loads(mods_json or "{}")
+        except Exception:
+            mods_def = dict(DEFAULT_MODULOS_POR_PERFIL.get(p_key, DEFAULT_MODULOS_POR_PERFIL["motor"]))
+        d["perfil_key"] = p_key
+        d["nombre"] = nombre or d.get("nombre", p_key)
+        d["icono"] = icono or d.get("icono", "⚙️")
+        d["modulos_default"] = mods_def
+        d["es_sistema"] = int(es_sist or 0)
+        parsed[p_key] = d
+
+    ordered = {}
+    for k in orden_base:
+        if k in parsed:
+            ordered[k] = parsed[k]
+    for k in sorted(parsed.keys()):
+        if k not in ordered:
+            ordered[k] = parsed[k]
+    return ordered
+
+
+def get_perfil_config(perfil_key):
+    perfiles = get_all_perfiles()
+    if perfil_key and perfil_key in perfiles:
+        return perfiles[perfil_key]
+    if "motor" in perfiles:
+        return perfiles["motor"]
+    return next(iter(perfiles.values()), PERFILES_BALIZA["motor"])
+
+
+def get_default_modulos(perfil_key):
+    p_cfg = get_perfil_config(perfil_key)
+    mods_def = p_cfg.get("modulos_default")
+    if isinstance(mods_def, dict) and mods_def:
+        base = dict(DEFAULT_MODULOS_POR_PERFIL["motor"])
+        for k in base:
+            if k in mods_def:
+                base[k] = bool(mods_def[k])
+        if not base["analogico"]:
+            base["tanque"] = False
+        return base
+    base = DEFAULT_MODULOS_POR_PERFIL.get(perfil_key or "motor", DEFAULT_MODULOS_POR_PERFIL["motor"])
+    return dict(base)
+
+
+def save_perfil_config(perfil_data, modulos_default=None, old_perfil_key=None):
+    """Crea o actualiza un perfil de sensores personalizado en perfiles_baliza."""
+    nombre = (perfil_data.get("nombre") or "").strip()
+    if not nombre:
+        return False, "Ingresa un nombre para el perfil de sensores.", None
+
+    icono = (perfil_data.get("icono") or "⚙️").strip() or "⚙️"
+    if old_perfil_key:
+        perfil_key = old_perfil_key.strip()
+    else:
+        base_key = _slugify_perfil_key(perfil_data.get("perfil_key") or nombre)
+        existentes = get_all_perfiles()
+        perfil_key = base_key
+        idx = 2
+        while perfil_key in existentes:
+            perfil_key = f"{base_key}_{idx}"
+            idx += 1
+
+    # Normalizar canales AI1..AI4
+    ai_in = perfil_data.get("ai") or {}
+    ai_clean = {}
+    for k in ["ai1", "ai2", "ai3", "ai4"]:
+        src_ai = ai_in.get(k) or {}
+        min_v = float(src_ai.get("min", 0.0))
+        max_v = float(src_ai.get("max", 100.0))
+        if max_v <= min_v:
+            max_v = min_v + 10.0
+        entry = {
+            "label": (src_ai.get("label") or f"Entrada {k.upper()}").strip(),
+            "unit": (src_ai.get("unit") or "%").strip(),
+            "min": round(min_v, 2),
+            "max": round(max_v, 2),
+        }
+        al_lo = _normalizar_num_opc(src_ai.get("alarm_low"))
+        wn_lo = _normalizar_num_opc(src_ai.get("warn_low"))
+        wn_hi = _normalizar_num_opc(src_ai.get("warn_high"))
+        al_hi = _normalizar_num_opc(src_ai.get("alarm_high"))
+        if al_lo is not None:
+            entry["alarm_low"] = al_lo
+        if wn_lo is not None:
+            entry["warn_low"] = wn_lo
+        elif al_lo is not None:
+            entry["warn_low"] = round(min(max_v, al_lo + 0.08 * (max_v - min_v)), 2)
+        if wn_hi is not None:
+            entry["warn_high"] = wn_hi
+        elif al_hi is not None:
+            entry["warn_high"] = round(max(min_v, al_hi - 0.08 * (max_v - min_v)), 2)
+        if al_hi is not None:
+            entry["alarm_high"] = al_hi
+        ai_clean[k] = entry
+
+    # Normalizar sondas PT100-1 y PT100-2 (con soporte de alarma baja y alta para HACCP/alimentos)
+    pt_in = perfil_data.get("pt100") or {}
+    pt_clean = {}
+    for k, def_lbl in [("pt100_1", "Temp. Principal"), ("pt100_2", "Temp. Secundaria")]:
+        src_pt = pt_in.get(k) or {}
+        entry_pt = {
+            "label": (src_pt.get("label") or def_lbl).strip(),
+            "unit": "°C",
+            "max_scale": round(float(src_pt.get("max_scale", 150.0)), 1),
+        }
+        if src_pt.get("min_scale") is not None:
+            entry_pt["min_scale"] = round(float(src_pt["min_scale"]), 1)
+        for th_k in ("alarm_low", "warn_low", "warn_high", "alarm_high"):
+            v_th = _normalizar_num_opc(src_pt.get(th_k))
+            if v_th is not None:
+                entry_pt[th_k] = v_th
+        # Ajustar escala automáticamente si hay umbrales bajos negativos o altos mayores que max_scale
+        if entry_pt.get("alarm_high") is not None and entry_pt["alarm_high"] >= entry_pt["max_scale"]:
+            entry_pt["max_scale"] = round(entry_pt["alarm_high"] * 1.25, 1)
+        if entry_pt.get("alarm_low") is not None and entry_pt["alarm_low"] < 0:
+            entry_pt["min_scale"] = round(entry_pt["alarm_low"] - 10.0, 1)
+        pt_clean[k] = entry_pt
+
+    # Normalizar digitales DI1..DI4
+    di_in = perfil_data.get("di") or {}
+    di_clean = {}
+    tipos_di_validos = {"alarm_on", "alarm_off", "warn_on", "info"}
+    for k in ["di1", "di2", "di3", "di4"]:
+        src_di = di_in.get(k) or {}
+        dtype = src_di.get("type", "info")
+        if dtype not in tipos_di_validos:
+            dtype = "info"
+        di_clean[k] = {
+            "label": (src_di.get("label") or f"Entrada Digital {k.upper()}").strip(),
+            "type": dtype,
+        }
+
+    ai1_c = ai_clean["ai1"]
+    span1 = ai1_c["max"] - ai1_c["min"]
+    tank_high = float(perfil_data.get("tank_high") if perfil_data.get("tank_high") is not None else ai1_c.get("alarm_high", ai1_c["min"] + 0.85 * span1))
+    tank_low = float(perfil_data.get("tank_low") if perfil_data.get("tank_low") is not None else ai1_c.get("alarm_low", ai1_c["min"] + 0.20 * span1))
+
+    clean_cfg = {
+        "nombre": nombre,
+        "icono": icono,
+        "widget_tipo": perfil_data.get("widget_tipo", "tank"),
+        "widget_titulo": (perfil_data.get("widget_titulo") or ai1_c["label"].upper()).strip(),
+        "tank_high": round(tank_high, 2),
+        "tank_low": round(tank_low, 2),
+        "tank_high_label": (perfil_data.get("tank_high_label") or f"ALTO {tank_high:g} {ai1_c['unit']}".strip()).strip(),
+        "tank_low_label": (perfil_data.get("tank_low_label") or f"BAJO {tank_low:g} {ai1_c['unit']}".strip()).strip(),
+        "ai": ai_clean,
+        "pt100": pt_clean,
+        "di": di_clean,
+        "modbus_label": (perfil_data.get("modbus_label") or "Controlador Industrial").strip(),
+        "modbus_meta": (perfil_data.get("modbus_meta") or "SP3485 / ISO3082 • 9600 bps 8N1 • Slave ID: 01").strip(),
+    }
+
+    mods_clean = _normalizar_modulos(modulos_default, "motor")
+    es_sist = 1 if perfil_key == "motor" else 0
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema)
+        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+        ON CONFLICT(perfil_key) DO UPDATE SET
+            nombre = excluded.nombre,
+            icono = excluded.icono,
+            config_json = excluded.config_json,
+            modulos_default_json = excluded.modulos_default_json
+    """, (
+        perfil_key,
+        nombre,
+        icono,
+        json.dumps(clean_cfg, ensure_ascii=False),
+        json.dumps(mods_clean, ensure_ascii=False),
+        es_sist,
+    ))
+    conn.commit()
+    conn.close()
+    accion = "actualizado" if old_perfil_key else "creado"
+    return True, f"Perfil '{icono} {nombre}' {accion} correctamente.", perfil_key
+
+
+def get_uso_perfil(perfil_key):
+    """Retorna las balizas y equipos registrados que utilizan actualmente un perfil."""
+    balizas_uso = [
+        f"{b['equipo']} ({b['baliza_id']})"
+        for b in get_balizas_config(solo_activas=False)
+        if b.get("perfil_equipo") == perfil_key
+    ]
+    cfg = get_config()
+    equipos_uso = []
+    for area, eqs in cfg.get("equiposPorArea", {}).items():
+        for e in eqs:
+            if e.get("perfil") == perfil_key:
+                equipos_uso.append(f"{e['nombre']} [{area}]")
+    return {"balizas": balizas_uso, "equipos": equipos_uso}
+
+
+def delete_perfil_config(perfil_key):
+    """Elimina un perfil si no es el perfil base 'motor' y no está asignado a ninguna baliza o equipo."""
+    if perfil_key == "motor":
+        return False, "El perfil base '⚙️ Motor / Equipo General' está protegido como respaldo del sistema."
+
+    uso = get_uso_perfil(perfil_key)
+    if uso["balizas"] or uso["equipos"]:
+        detalles = []
+        if uso["balizas"]:
+            detalles.append(f"{len(uso['balizas'])} baliza(s): {', '.join(uso['balizas'][:3])}")
+        if uso["equipos"]:
+            detalles.append(f"{len(uso['equipos'])} equipo(s): {', '.join(uso['equipos'][:3])}")
+        return False, f"No se puede eliminar este perfil porque está en uso por {' y '.join(detalles)}. Reasígnalos primero."
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM perfiles_baliza WHERE perfil_key = {ph}", (perfil_key,))
+    conn.commit()
+    conn.close()
+    return True, "Perfil eliminado correctamente."
+
+
+def restaurar_perfiles_base():
+    """Restaura únicamente los perfiles base de fábrica que falten (sin sobrescribir ediciones personalizadas)."""
+    existentes = get_all_perfiles()
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    agregados = 0
+    for p_key, p_cfg in PERFILES_BALIZA.items():
+        if p_key not in existentes:
+            mods_def = DEFAULT_MODULOS_POR_PERFIL.get(p_key, DEFAULT_MODULOS_POR_PERFIL["motor"])
+            es_sist = 1 if p_key == "motor" else 0
+            c.execute(
+                f"INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+                (
+                    p_key,
+                    p_cfg["nombre"],
+                    p_cfg.get("icono", "⚙️"),
+                    json.dumps(p_cfg, ensure_ascii=False),
+                    json.dumps(mods_def, ensure_ascii=False),
+                    es_sist,
+                )
+            )
+            agregados += 1
+    conn.commit()
+    conn.close()
+    return agregados
+
+
+def _normalizar_modulos(modulos_raw, perfil_key="motor"):
+    defaults = get_default_modulos(perfil_key)
+    if isinstance(modulos_raw, str):
+        try:
+            modulos_raw = json.loads(modulos_raw)
+        except Exception:
+            modulos_raw = {}
+    if not isinstance(modulos_raw, dict):
+        return defaults
+    res = {}
+    for k, dv in defaults.items():
+        res[k] = bool(modulos_raw.get(k, dv))
+    if not res["analogico"]:
+        res["tanque"] = False
+    return res
+
+
+def get_balizas_config(solo_activas=True):
+    conn, _ = get_connection()
+    c = conn.cursor()
+    if solo_activas:
+        c.execute("SELECT * FROM balizas_config WHERE activa = 1 ORDER BY es_demo ASC, area ASC, equipo ASC, baliza_id ASC")
+    else:
+        c.execute("SELECT * FROM balizas_config ORDER BY es_demo ASC, area ASC, equipo ASC, baliza_id ASC")
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        d["perfil_equipo"] = d.get("perfil_equipo") or "motor"
+        d["voltaje_nom"] = float(d.get("voltaje_nom") or 480.0)
+        d["pm_intervalo_hrs"] = float(d.get("pm_intervalo_hrs") or 2000.0)
+        d["horometro_base"] = float(d.get("horometro_base") or 0.0)
+        d["ct_ratio"] = d.get("ct_ratio") or "100A / 333mV"
+        d["es_demo"] = int(d.get("es_demo") or 0)
+        d["activa"] = int(d.get("activa") if d.get("activa") is not None else 1)
+        d["vfd_marca"] = (d.get("vfd_marca") or "ninguno").strip()
+        d["modbus_slave_id"] = int(d.get("modbus_slave_id") or 1)
+        d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def get_baliza_by_id(baliza_id):
+    if not baliza_id:
+        return None
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id.strip(),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return None
+    cols = [desc[0] for desc in c.description]
+    conn.close()
+    d = dict(zip(cols, row))
+    d["perfil_equipo"] = d.get("perfil_equipo") or "motor"
+    d["voltaje_nom"] = float(d.get("voltaje_nom") or 480.0)
+    d["pm_intervalo_hrs"] = float(d.get("pm_intervalo_hrs") or 2000.0)
+    d["horometro_base"] = float(d.get("horometro_base") or 0.0)
+    d["ct_ratio"] = d.get("ct_ratio") or "100A / 333mV"
+    d["es_demo"] = int(d.get("es_demo") or 0)
+    d["activa"] = int(d.get("activa") if d.get("activa") is not None else 1)
+    d["vfd_marca"] = (d.get("vfd_marca") or "ninguno").strip()
+    d["modbus_slave_id"] = int(d.get("modbus_slave_id") or 1)
+    d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
+    return d
+
+
+def save_baliza_config(cfg_data, old_baliza_id=None):
+    """Guarda o actualiza la configuración de una baliza IoT vinculada a un equipo."""
+    baliza_id = (cfg_data.get("baliza_id") or "").strip().upper()
+    if not baliza_id:
+        return False, "Ingresa un ID de baliza válido (ej. B3P-UNI-EMP01)."
+
+    equipo = (cfg_data.get("equipo") or "").strip()
+    area = (cfg_data.get("area") or "").strip()
+    if not equipo or not area:
+        return False, "Selecciona un Área y un Equipo para vincular la baliza."
+
+    codigo_equipo = (cfg_data.get("codigo_equipo") or "").strip() or baliza_id
+    sala = (cfg_data.get("sala") or "").strip()
+    perfil = cfg_data.get("perfil_equipo") or "motor"
+    voltaje_nom = float(cfg_data.get("voltaje_nom") or 480.0)
+    ct_ratio = (cfg_data.get("ct_ratio") or "100A / 333mV").strip()
+    pm_intervalo = max(50.0, float(cfg_data.get("pm_intervalo_hrs") or 2000.0))
+    horometro_base = max(0.0, float(cfg_data.get("horometro_base") or 0.0))
+    modulos = _normalizar_modulos(cfg_data.get("modulos"), perfil)
+    es_demo = int(cfg_data.get("es_demo") or 0)
+    activa = int(cfg_data.get("activa") if cfg_data.get("activa") is not None else 1)
+    vfd_marca = (cfg_data.get("vfd_marca") or "ninguno").strip()
+    if vfd_marca not in VFD_MARCAS_MODBUS:
+        vfd_marca = "ninguno"
+    modbus_slave_id = max(1, min(247, int(cfg_data.get("modbus_slave_id") or 1)))
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    # Si cambió el baliza_id durante edición, verificar que el nuevo no exista en otra baliza
+    if old_baliza_id and old_baliza_id.strip().upper() != baliza_id:
+        c.execute(f"SELECT COUNT(*) FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id,))
+        if c.fetchone()[0] > 0:
+            conn.close()
+            return False, f"Ya existe otra baliza registrada con el ID '{baliza_id}'."
+        c.execute(f"DELETE FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (old_baliza_id.strip(),))
+        c.execute(
+            f"UPDATE telemetria_equipos SET baliza_id = {ph}, codigo_equipo = {ph}, equipo = {ph}, area = {ph}, sala = {ph}, perfil_equipo = {ph} WHERE LOWER(baliza_id) = LOWER({ph})",
+            (baliza_id, codigo_equipo, equipo, area, sala, perfil, old_baliza_id.strip())
+        )
+    elif not old_baliza_id:
+        c.execute(f"SELECT COUNT(*) FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id,))
+        if c.fetchone()[0] > 0:
+            conn.close()
+            return False, f"El ID de baliza '{baliza_id}' ya está registrado. Edítalo desde la lista inferior o usa otro ID."
+
+    c.execute(f"""
+        INSERT INTO balizas_config (
+            baliza_id, codigo_equipo, equipo, area, sala, perfil_equipo,
+            voltaje_nom, ct_ratio, pm_intervalo_hrs, horometro_base,
+            modulos_json, es_demo, activa, vfd_marca, modbus_slave_id
+        ) VALUES ({', '.join([ph]*15)})
+        ON CONFLICT(baliza_id) DO UPDATE SET
+            codigo_equipo = excluded.codigo_equipo,
+            equipo = excluded.equipo,
+            area = excluded.area,
+            sala = excluded.sala,
+            perfil_equipo = excluded.perfil_equipo,
+            voltaje_nom = excluded.voltaje_nom,
+            ct_ratio = excluded.ct_ratio,
+            pm_intervalo_hrs = excluded.pm_intervalo_hrs,
+            horometro_base = excluded.horometro_base,
+            modulos_json = excluded.modulos_json,
+            es_demo = excluded.es_demo,
+            activa = excluded.activa,
+            vfd_marca = excluded.vfd_marca,
+            modbus_slave_id = excluded.modbus_slave_id
+    """, (
+        baliza_id, codigo_equipo, equipo, area, sala, perfil,
+        voltaje_nom, ct_ratio, pm_intervalo, horometro_base,
+        json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id
+    ))
+
+    # Si se editó una baliza existente, limpiar su historial previo si cambió de equipo/perfil/voltaje
+    # para que el dashboard refleje de inmediato la nueva configuración
+    if old_baliza_id:
+        c.execute(
+            f"UPDATE telemetria_equipos SET codigo_equipo = {ph}, equipo = {ph}, area = {ph}, sala = {ph}, perfil_equipo = {ph}, ct_ratio = {ph}, pm_intervalo_hrs = {ph} WHERE LOWER(baliza_id) = LOWER({ph})",
+            (codigo_equipo, equipo, area, sala, perfil, ct_ratio, pm_intervalo, baliza_id)
+        )
+
+    conn.commit()
+    conn.close()
+    return True, f"Baliza '{baliza_id}' vinculada correctamente a '{equipo}'."
+
+
+def delete_baliza_config(baliza_id, borrar_telemetria=True):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id.strip(),))
+    if borrar_telemetria:
+        c.execute(f"DELETE FROM telemetria_equipos WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id.strip(),))
+    conn.commit()
+    conn.close()
+
+
+def evaluar_telemetria_rev21(data, modulos=None):
+    """
+    Evalúa variables activas según los módulos habilitados de la baliza.
+    Los módulos deshabilitados en balizas_config NO generan falsas alarmas.
+    """
+    perfil_key = data.get("perfil_equipo", "motor")
+    perfil = get_perfil_config(perfil_key)
+    mods = _normalizar_modulos(modulos, perfil_key) if modulos is not None else get_default_modulos(perfil_key)
+
+    alertas = []
+    nivel = 0
+
+    def _add(sev, msg):
+        nonlocal nivel
+        nivel = max(nivel, sev)
+        prefix = "🔴" if sev == 2 else "🟡"
+        alertas.append(f"{prefix} {msg}")
+
+    # 1. Bloque Eléctrico 3Φ (NEMA MG-1)
+    if mods.get("electrico", True):
+        deseq_v = float(data.get("desequilibrio_v_pct", 0.0))
+        desb_i = float(data.get("desbalance_i_pct", 0.0))
+        v_prom = float(data.get("voltaje_prom", 0.0))
+        _, _, desv_v_pct = evaluar_nivel_tension(v_prom)
+
+        if deseq_v > 2.0:
+            _add(2, f"Desequilibrio Tensión crítico ({deseq_v}%)")
+        elif deseq_v >= 1.0:
+            _add(1, f"Desequilibrio Tensión elevado ({deseq_v}%)")
+
+        if desb_i > 10.0:
+            _add(2, f"Desbalance Corriente crítico ({desb_i}%)")
+        elif desb_i >= 5.0:
+            _add(1, f"Desbalance Corriente elevado ({desb_i}%)")
+
+        if abs(desv_v_pct) > 10.0:
+            _add(2, f"Voltaje fuera de banda nominal ({desv_v_pct:+.1f}%)")
+        elif abs(desv_v_pct) >= 5.0:
+            _add(1, f"Desviación de voltaje ({desv_v_pct:+.1f}%)")
+
+    # 2. Vibración ISO 20816
+    if mods.get("vibracion", True):
+        vib = float(data.get("vibracion_rms", 0.0))
+        if vib >= 7.1:
+            _add(2, f"Vibración ISO 20816 Zona D crítica ({vib} mm/s)")
+        elif vib >= 4.5:
+            _add(1, f"Vibración ISO 20816 Zona C restringida ({vib} mm/s)")
+
+    # 3. Canales Analógicos 4–20 mA (AI1–AI4)
+    if mods.get("analogico", False):
+        for ai_key, cfg_ai in perfil["ai"].items():
+            ma_val = float(data.get(f"{ai_key}_ma", 4.0))
+            val_esc = escalar_4_20ma(ma_val, cfg_ai["min"], cfg_ai["max"])
+            if val_esc is None:
+                _add(2, f"{cfg_ai['label']}: Lazo 4-20 mA abierto ({ma_val} mA)")
+                continue
+            if "alarm_low" in cfg_ai and val_esc <= cfg_ai["alarm_low"]:
+                _add(2, f"{cfg_ai['label']} crítico bajo ({val_esc} {cfg_ai['unit']})")
+            elif "warn_low" in cfg_ai and val_esc <= cfg_ai["warn_low"]:
+                _add(1, f"{cfg_ai['label']} bajo ({val_esc} {cfg_ai['unit']})")
+            if "alarm_high" in cfg_ai and val_esc >= cfg_ai["alarm_high"]:
+                _add(2, f"{cfg_ai['label']} crítico alto ({val_esc} {cfg_ai['unit']})")
+            elif "warn_high" in cfg_ai and val_esc >= cfg_ai["warn_high"]:
+                _add(1, f"{cfg_ai['label']} alto ({val_esc} {cfg_ai['unit']})")
+
+    # 4. Sondas RTD PT100 (soporta umbrales mínimos y máximos — ideal para industria alimentaria / HACCP)
+    if mods.get("rtd", True):
+        for pt_key, cfg_pt in perfil["pt100"].items():
+            t_val = float(data.get(pt_key, 0.0))
+            if cfg_pt.get("alarm_low") is not None and t_val <= float(cfg_pt["alarm_low"]):
+                _add(2, f"{cfg_pt['label']} crítica baja ({t_val} °C)")
+            elif cfg_pt.get("warn_low") is not None and t_val <= float(cfg_pt["warn_low"]):
+                _add(1, f"{cfg_pt['label']} baja ({t_val} °C)")
+            if cfg_pt.get("alarm_high") is not None and t_val >= float(cfg_pt["alarm_high"]):
+                _add(2, f"{cfg_pt['label']} crítica alta ({t_val} °C)")
+            elif cfg_pt.get("warn_high") is not None and t_val >= float(cfg_pt["warn_high"]):
+                _add(1, f"{cfg_pt['label']} elevada ({t_val} °C)")
+
+    # 5. Entradas Digitales Optoacopladas (DI1–DI4)
+    if mods.get("digital", True):
+        for di_key, cfg_di in perfil["di"].items():
+            di_val = int(data.get(di_key, 0))
+            di_type = cfg_di.get("type", "info")
+            if di_type == "alarm_on" and di_val == 1:
+                _add(2, f"Disparo digital: {cfg_di['label']}")
+            elif di_type == "alarm_off" and di_val == 0:
+                _add(2, f"Pérdida de señal: {cfg_di['label']}")
+            elif di_type == "warn_on" and di_val == 1:
+                _add(1, f"Aviso digital: {cfg_di['label']}")
+
+    # 6. Ambiente Interno del Tablero (SHT40 — siempre presente en PCB Rev. 2.1)
+    t_tab = float(data.get("temp_tablero", 28.0))
+    dp_tab = float(data.get("punto_rocio", 16.0))
+    margen_rocio = round(t_tab - dp_tab, 1)
+    if margen_rocio <= 2.5:
+        _add(2, f"Riesgo condensación en tablero (ΔRocío {margen_rocio}°C)")
+    elif margen_rocio <= 5.0:
+        _add(1, f"Humedad alta en tablero (ΔRocío {margen_rocio}°C)")
+    if t_tab >= 55.0:
+        _add(2, f"Sobretemperatura interna tablero ({t_tab}°C)")
+    elif t_tab >= 45.0:
+        _add(1, f"Temperatura elevada en tablero ({t_tab}°C)")
+
+    # 7. Bus RS-485 Modbus RTU (Batería EMCP + Diagnóstico Inteligente de Variadores VFD)
+    if mods.get("modbus", False):
+        modbus = data.get("modbus_data") or {}
+        if isinstance(modbus, str):
+            try:
+                modbus = json.loads(modbus)
+            except Exception:
+                modbus = {}
+
+        def _extraer_num_mb(val_raw):
+            m_n = re.search(r"-?\d+(?:\.\d+)?", str(val_raw or "").replace(",", ""))
+            return float(m_n.group(0)) if m_n else None
+
+        # 7a. Batería arranque generadores Caterpillar EMCP
+        for k_bat in ("bateria_vdc", "Batería Arranque"):
+            if k_bat in modbus:
+                bat = _extraer_num_mb(modbus[k_bat])
+                if bat is not None:
+                    if bat < 22.5:
+                        _add(2, f"Batería arranque EMCP crítica ({bat} V DC)")
+                    elif bat < 24.0:
+                        _add(1, f"Batería arranque EMCP baja ({bat} V DC)")
+
+        # 7b. Temperatura IGBT / Disipador o Estado Térmico del Variador VFD
+        for k_igbt in ("Temp. IGBT", "Temp. Disipador", "temp_igbt_c", "Estado Térmico VFD"):
+            if k_igbt in modbus:
+                raw_s = str(modbus[k_igbt])
+                t_igbt = _extraer_num_mb(raw_s)
+                if t_igbt is not None:
+                    if "%" in raw_s or "Térmico" in k_igbt:
+                        if t_igbt >= 105.0:
+                            _add(2, f"Sobrecarga térmica VFD crítica ({t_igbt:.0f}%)")
+                        elif t_igbt >= 90.0:
+                            _add(1, f"Carga térmica VFD elevada ({t_igbt:.0f}%)")
+                    else:
+                        if t_igbt >= 85.0:
+                            _add(2, f"Sobretemperatura crítica IGBT VFD ({t_igbt:.1f} °C)")
+                        elif t_igbt >= 75.0:
+                            _add(1, f"Temperatura IGBT VFD elevada ({t_igbt:.1f} °C)")
+
+        # 7c. Torque / Carga del Motor en VFD
+        for k_trq in ("Torque Motor", "Torque VFD", "torque_pct"):
+            if k_trq in modbus:
+                trq = _extraer_num_mb(modbus[k_trq])
+                if trq is not None:
+                    if trq >= 105.0:
+                        _add(2, f"Sobrecarga severa de torque VFD ({trq:.1f}%)")
+                    elif trq >= 90.0:
+                        _add(1, f"Torque elevado en motor VFD ({trq:.1f}%)")
+
+        # 7d. Tensión de Bus DC del Variador VFD (detecta sobretensión OV / subtensión LU)
+        for k_dc in ("Bus DC", "Voltaje Bus DC", "bus_dc_v"):
+            if k_dc in modbus:
+                v_dc = _extraer_num_mb(modbus[k_dc])
+                if v_dc is not None and v_dc > 50.0:
+                    v_nom_ref, _, _ = evaluar_nivel_tension(float(data.get("voltaje_prom", 480.0)) or 480.0)
+                    if v_nom_ref < 300.0:  # Red 208V-240V (Bus DC nominal ~295-340V)
+                        if v_dc > 400.0:
+                            _add(2, f"Sobretensión Bus DC VFD ({v_dc:.0f} V DC — riesgo OV)")
+                        elif v_dc < 220.0:
+                            _add(2, f"Subtensión Bus DC VFD ({v_dc:.0f} V DC — riesgo LU)")
+                    else:  # Red 400V-480V (Bus DC nominal ~565-680V)
+                        if v_dc > 780.0:
+                            _add(2, f"Sobretensión Bus DC VFD ({v_dc:.0f} V DC — riesgo OV)")
+                        elif v_dc < 480.0:
+                            _add(2, f"Subtensión Bus DC VFD ({v_dc:.0f} V DC — riesgo LU)")
+                        elif v_dc > 740.0 or v_dc < 515.0:
+                            _add(1, f"Bus DC VFD fuera de banda nominal ({v_dc:.0f} V DC)")
+
+        # 7e. Código de Falla / Estado del Variador VFD (OC, OV, OH, GFF, LU, etc.)
+        ok_tokens = {"", "0", "0X0000", "NINGUNA", "SIN FALLA", "NO FAULT", "OK", "NORMAL", "RUN", "RUN AUTO", "LISTO", "STOP", "EN LÍNEA OK", "NONE"}
+        ok_substrings = ("SIN FALLA", "NINGUNA", "NO FAULT", "NORMAL", "RUN AUTO", "EN LÍNEA OK", "CONFORME")
+        for k_flt in ("Código Falla", "Falla VFD", "Estado VFD", "falla_vfd"):
+            if k_flt in modbus:
+                val_flt = str(modbus[k_flt]).strip()
+                up_flt = val_flt.upper()
+                if up_flt in ok_tokens or any(s in up_flt for s in ok_substrings):
+                    continue
+                if any(w in up_flt for w in ("FALLA", "FAULT", "TRIP", "ERROR", "ALARMA", "OC", "OV", "OH", "GFF", "LU", "CAVIT", "SOBRE", "CORTE", "E-")) or (k_flt in ("Código Falla", "Falla VFD", "falla_vfd") and up_flt not in ok_tokens):
+                    _add(2, f"Variador VFD reporta {k_flt}: {val_flt}")
+
+    estado = "ALARMA" if nivel == 2 else ("ADVERTENCIA" if nivel == 1 else "OPERANDO")
+    return estado, alertas
+
+
+def insert_telemetria(data):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    modbus_json = data.get("modbus_json")
+    if modbus_json is None:
+        modbus_json = json.dumps(data.get("modbus_data", {}), ensure_ascii=False)
+    alertas_json = data.get("alertas_json")
+    if alertas_json is None:
+        alertas_json = json.dumps(data.get("alertas", []), ensure_ascii=False)
+
+    cols = [
+        "baliza_id", "codigo_equipo", "equipo", "area", "sala", "perfil_equipo", "timestamp",
+        "v_l1_l2", "v_l2_l3", "v_l3_l1", "voltaje_prom", "desequilibrio_v_pct",
+        "i_l1", "i_l2", "i_l3", "corriente_prom", "desbalance_i_pct",
+        "potencia_kw", "factor_potencia", "frecuencia_hz", "horometro_hrs",
+        "pm_intervalo_hrs", "kwh_acum", "ct_ratio", "arranques_hr",
+        "temperatura", "vibracion_rms",
+        "ai1_ma", "ai2_ma", "ai3_ma", "ai4_ma",
+        "pt100_1", "pt100_2",
+        "di1", "di2", "di3", "di4",
+        "temp_tablero", "humedad_tablero", "punto_rocio",
+        "modbus_json", "alertas_json", "estado"
+    ]
+    vals = (
+        data["baliza_id"], data["codigo_equipo"], data["equipo"],
+        data["area"], data.get("sala", ""), data.get("perfil_equipo", "motor"), data["timestamp"],
+        data["v_l1_l2"], data["v_l2_l3"], data["v_l3_l1"],
+        data["voltaje_prom"], data["desequilibrio_v_pct"],
+        data["i_l1"], data["i_l2"], data["i_l3"],
+        data["corriente_prom"], data["desbalance_i_pct"],
+        data["potencia_kw"], data["factor_potencia"],
+        data.get("frecuencia_hz", 60.0), data.get("horometro_hrs", 0.0),
+        data.get("pm_intervalo_hrs", 2000.0), data.get("kwh_acum", 14598.0),
+        data.get("ct_ratio", "100A / 333mV"), data.get("arranques_hr", 0),
+        data["temperatura"], data["vibracion_rms"],
+        data.get("ai1_ma", 4.0), data.get("ai2_ma", 4.0), data.get("ai3_ma", 4.0), data.get("ai4_ma", 4.0),
+        data.get("pt100_1", data["temperatura"]), data.get("pt100_2", 0.0),
+        int(data.get("di1", 0)), int(data.get("di2", 0)), int(data.get("di3", 0)), int(data.get("di4", 0)),
+        data.get("temp_tablero", 28.0), data.get("humedad_tablero", 50.0), data.get("punto_rocio", 16.5),
+        modbus_json, alertas_json, data["estado"]
+    )
+    c.execute(
+        f"INSERT INTO telemetria_equipos ({', '.join(cols)}) VALUES ({', '.join([ph]*len(cols))})",
+        vals
+    )
+    conn.commit()
+    conn.close()
+
+
+def ingestar_trama_baliza_json(payload, area=None, sala=None, equipo=None, codigo_equipo=None, perfil_equipo=None):
+    """
+    Ingesta una trama JSON estándar desde el ESP32-S3 (Rev. 2.1).
+    Si el device_id está registrado en balizas_config, resuelve automáticamente
+    el Área, Sala, Equipo, Perfil, CT, intervalo PM y módulos habilitados.
+    """
+    device_id = (payload.get("device_id") or "B3P-UNI-001").strip().upper()
+    baliza_cfg = get_baliza_by_id(device_id)
+
+    if baliza_cfg:
+        area = area or baliza_cfg["area"]
+        sala = sala if sala is not None else baliza_cfg["sala"]
+        equipo = equipo or baliza_cfg["equipo"]
+        codigo_equipo = codigo_equipo or baliza_cfg["codigo_equipo"]
+        perfil_equipo = perfil_equipo or baliza_cfg["perfil_equipo"]
+        ct_ratio = payload.get("ct_ratio") or baliza_cfg["ct_ratio"]
+        pm_intervalo = baliza_cfg["pm_intervalo_hrs"]
+        modulos = baliza_cfg["modulos"]
+    else:
+        area = area or "Servicios Industriales"
+        sala = sala or "Planta"
+        equipo = equipo or f"Equipo {device_id}"
+        codigo_equipo = codigo_equipo or device_id
+        perfil_equipo = perfil_equipo or "motor"
+        ct_ratio = payload.get("ct_ratio", "100A / 333mV")
+        pm_intervalo = float(payload.get("electric", {}).get("pm_interval_hrs", 2000.0))
+        modulos = get_default_modulos(perfil_equipo)
+
+    elec = payload.get("electric", {})
+    v_arr = elec.get("v", [480.0, 480.0, 480.0])
+    i_arr = elec.get("i", [0.0, 0.0, 0.0])
+    v_prom, deseq_v = calcular_desbalance_nema(v_arr[0], v_arr[1], v_arr[2])
+    i_prom, desb_i = calcular_desbalance_nema(i_arr[0], i_arr[1], i_arr[2])
+
+    ai = payload.get("analog_ma", {})
+    rtd = payload.get("rtd_c", {})
+    dig = payload.get("digital", {})
+    env = payload.get("panel_env", {})
+    t_tab = float(env.get("temp_c", 28.0))
+    rh_tab = float(env.get("rh_pct", 50.0))
+    dp_tab = calcular_punto_rocio(t_tab, rh_tab)
+    modbus_data = payload.get("modbus_rs485", {})
+
+    registro = {
+        "baliza_id": device_id,
+        "codigo_equipo": codigo_equipo,
+        "equipo": equipo,
+        "area": area,
+        "sala": sala,
+        "perfil_equipo": perfil_equipo,
+        "timestamp": payload.get("timestamp", datetime.now().strftime("%H:%M:%S")),
+        "v_l1_l2": round(float(v_arr[0]), 1),
+        "v_l2_l3": round(float(v_arr[1]), 1),
+        "v_l3_l1": round(float(v_arr[2]), 1),
+        "voltaje_prom": v_prom,
+        "desequilibrio_v_pct": deseq_v,
+        "i_l1": round(float(i_arr[0]), 2),
+        "i_l2": round(float(i_arr[1]), 2),
+        "i_l3": round(float(i_arr[2]), 2),
+        "corriente_prom": i_prom,
+        "desbalance_i_pct": desb_i,
+        "potencia_kw": round(float(elec.get("kw", 0.0)), 2),
+        "factor_potencia": round(float(elec.get("pf", 0.90)), 2),
+        "frecuencia_hz": round(float(elec.get("freq_hz", 60.0)), 2),
+        "horometro_hrs": round(float(elec.get("runtime_hrs", 0.0)), 1),
+        "pm_intervalo_hrs": round(float(pm_intervalo), 1),
+        "kwh_acum": round(float(elec.get("kwh_total", 0.0)), 1),
+        "ct_ratio": ct_ratio,
+        "arranques_hr": int(elec.get("starts_hr", 0)),
+        "temperatura": round(float(rtd.get("pt100_1", 0.0)), 1),
+        "vibracion_rms": round(float(payload.get("vibration_rms_mms", 0.0)), 2),
+        "ai1_ma": round(float(ai.get("ai1", 4.0)), 2),
+        "ai2_ma": round(float(ai.get("ai2", 4.0)), 2),
+        "ai3_ma": round(float(ai.get("ai3", 4.0)), 2),
+        "ai4_ma": round(float(ai.get("ai4", 4.0)), 2),
+        "pt100_1": round(float(rtd.get("pt100_1", 0.0)), 1),
+        "pt100_2": round(float(rtd.get("pt100_2", 0.0)), 1),
+        "di1": int(dig.get("di1", 0)),
+        "di2": int(dig.get("di2", 0)),
+        "di3": int(dig.get("di3", 0)),
+        "di4": int(dig.get("di4", 0)),
+        "temp_tablero": t_tab,
+        "humedad_tablero": rh_tab,
+        "punto_rocio": dp_tab,
+        "modbus_data": modbus_data,
+    }
+    estado, alertas = evaluar_telemetria_rev21(registro, modulos=modulos)
+    registro["estado"] = estado
+    registro["alertas"] = alertas
+    insert_telemetria(registro)
+    return registro
+
+
+def _hidratar_telemetria_row(row_dict):
+    try:
+        row_dict["modbus_data"] = json.loads(row_dict.get("modbus_json") or "{}")
+    except Exception:
+        row_dict["modbus_data"] = {}
+    try:
+        row_dict["alertas"] = json.loads(row_dict.get("alertas_json") or "[]")
+    except Exception:
+        row_dict["alertas"] = []
+    row_dict["perfil_equipo"] = row_dict.get("perfil_equipo") or "motor"
+    row_dict["pm_intervalo_hrs"] = float(row_dict.get("pm_intervalo_hrs") or 2000.0)
+    row_dict["kwh_acum"] = float(row_dict.get("kwh_acum") or 14598.0)
+    row_dict["ct_ratio"] = row_dict.get("ct_ratio") or "100A / 333mV"
+    return row_dict
+
+
+def get_ultima_telemetria_equipos():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("""
+        SELECT t1.*
+        FROM telemetria_equipos t1
+        INNER JOIN (
+            SELECT codigo_equipo, MAX(id) AS max_id
+            FROM telemetria_equipos
+            GROUP BY codigo_equipo
+        ) t2 ON t1.codigo_equipo = t2.codigo_equipo AND t1.id = t2.max_id
+        ORDER BY t1.baliza_id, t1.equipo
+    """)
+    cols = [desc[0] for desc in c.description]
+    rows = [_hidratar_telemetria_row(dict(zip(cols, r))) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_historico_telemetria(codigo_equipo, limite=20):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT timestamp, perfil_equipo, v_l1_l2, v_l2_l3, v_l3_l1, voltaje_prom, desequilibrio_v_pct,
+               i_l1, i_l2, i_l3, corriente_prom, desbalance_i_pct,
+               potencia_kw, factor_potencia, frecuencia_hz, horometro_hrs,
+               pm_intervalo_hrs, kwh_acum, ct_ratio, arranques_hr,
+               temperatura, vibracion_rms,
+               ai1_ma, ai2_ma, ai3_ma, ai4_ma,
+               pt100_1, pt100_2,
+               di1, di2, di3, di4,
+               temp_tablero, humedad_tablero, punto_rocio,
+               modbus_json, alertas_json, estado
+        FROM telemetria_equipos
+        WHERE codigo_equipo = {ph}
+        ORDER BY id DESC
+        LIMIT {ph}
+    """, (codigo_equipo, limite))
+    cols = [desc[0] for desc in c.description]
+    rows = [_hidratar_telemetria_row(dict(zip(cols, r))) for r in c.fetchall()]
+    conn.close()
+    return list(reversed(rows))
+
+
+def get_historico_telemetria_por_baliza(baliza_id, limite=20):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT timestamp, baliza_id, codigo_equipo, equipo, area, sala,
+               perfil_equipo, v_l1_l2, v_l2_l3, v_l3_l1, voltaje_prom, desequilibrio_v_pct,
+               i_l1, i_l2, i_l3, corriente_prom, desbalance_i_pct,
+               potencia_kw, factor_potencia, frecuencia_hz, horometro_hrs,
+               pm_intervalo_hrs, kwh_acum, ct_ratio, arranques_hr,
+               temperatura, vibracion_rms,
+               ai1_ma, ai2_ma, ai3_ma, ai4_ma,
+               pt100_1, pt100_2,
+               di1, di2, di3, di4,
+               temp_tablero, humedad_tablero, punto_rocio,
+               modbus_json, alertas_json, estado
+        FROM telemetria_equipos
+        WHERE LOWER(baliza_id) = LOWER({ph})
+        ORDER BY id DESC
+        LIMIT {ph}
+    """, (baliza_id.strip(), limite))
+    cols = [desc[0] for desc in c.description]
+    rows = [_hidratar_telemetria_row(dict(zip(cols, r))) for r in c.fetchall()]
+    conn.close()
+    return list(reversed(rows))
+
+
+def _plantillas_equipos_demo(forzar_falla=False):
+    return [
+        {
+            "baliza_id": "B3P-UNI-CALD01", "area": "Servicios Industriales", "sala": "Sala de Calderas",
+            "equipo": "Caldera Industrial #01 (Vapor 150 BHP)", "codigo_equipo": "CAL-01", "perfil": "caldera",
+            "v_base": 480.0, "i_base": 42.6, "vib_base": 6.4 if forzar_falla else 1.85,
+            "horometro": 1843.1, "pm_intervalo": 2000.0, "kwh_acum": 14598.0, "ct_ratio": "100A / 333mV",
+            "arranques": 8 if forzar_falla else 3,
+            "ai_vals": (16.5, 13.4, 21.0, 4420.0) if forzar_falla else (61.8, 9.3, 8.4, 2204.0),
+            "pt_vals": (274.5, 98.2) if forzar_falla else (184.4, 89.6),
+            "di_vals": (1, 0, 0, 1) if forzar_falla else (0, 0, 1, 1),
+            "env": (39.2, 82.0) if forzar_falla else (36.4, 54.2),
+            "modbus": {
+                "Modulación": "0 %" if forzar_falla else "68 %",
+                "Secuencia Llama": "CORTE LWCO" if forzar_falla else "EN FUEGO",
+                "Presión Gas": "245 mbar",
+                "Señal UV Llama": "0 %" if forzar_falla else "88 %",
+                "Horas Fuego": "1,610 h",
+            },
+            "falla_elec": False,
+        },
+        {
+            "baliza_id": "B3P-UNI-COMP02", "area": "Servicios Industriales", "sala": "Sala de Compresores",
+            "equipo": "Compresor de Aire #02 (Tornillo 75 HP)", "codigo_equipo": "CMP-01", "perfil": "compresor",
+            "v_base": 480.0, "i_base": 86.2, "vib_base": 7.6 if forzar_falla else 2.15,
+            "horometro": 3620.4, "pm_intervalo": 4000.0, "kwh_acum": 48920.0, "ct_ratio": "150A / 333mV",
+            "arranques": 9 if forzar_falla else 3,
+            "ai_vals": (4.6, 1.32, 4.4, 305.0) if forzar_falla else (8.4, 0.36, 8.1, 345.0),
+            "pt_vals": (106.4, 78.5) if forzar_falla else (81.5, 48.2),
+            "di_vals": (1, 1 if forzar_falla else 0, 1, 0),
+            "env": (34.2, 58.0),
+            "modbus": {
+                "Estado Válvula": "DESCARGA" if forzar_falla else "EN CARGA",
+                "Horas en Carga": "3,140 h",
+                "Punto Consigna": "8.5 bar",
+                "Presión Interna": "9.1 bar",
+                "Código Falla": "E-04 ALTA T. ACEITE" if forzar_falla else "NINGUNA",
+            },
+            "falla_elec": forzar_falla,
+        },
+        {
+            "baliza_id": "B3P-UNI-GEN03", "area": "Servicios Industriales", "sala": "Caseta de Generación",
+            "equipo": "Generador Caterpillar #03 (600 kVA)", "codigo_equipo": "GEN-CAT-600", "perfil": "generador",
+            "v_base": 480.0, "i_base": 512.0, "vib_base": 7.4 if forzar_falla else 2.65,
+            "horometro": 1486.2, "pm_intervalo": 1500.0, "kwh_acum": 182450.0, "ct_ratio": "1000A / 333mV",
+            "arranques": 2 if forzar_falla else 1,
+            "ai_vals": (15.5, 2.0, 2.1, 96.0) if forzar_falla else (78.4, 4.8, 2.2, 70.5),
+            "pt_vals": (101.2, 542.0) if forzar_falla else (86.5, 412.0),
+            "di_vals": (1, 1 if forzar_falla else 0, 1 if forzar_falla else 0, 1),
+            "env": (35.1, 55.4),
+            "modbus": {
+                "Batería Arranque": "21.6 V DC" if forzar_falla else "26.8 V DC",
+                "Velocidad Motor": "1,800 RPM",
+                "Presión Aceite": "2.0 bar" if forzar_falla else "4.8 bar",
+                "Combustible EMCP": "15.5 %" if forzar_falla else "78.4 %",
+                "Estado EMCP": "SPN 168 BAT BAJA" if forzar_falla else "EMCP 4.2 OK",
+            },
+            "falla_elec": False,
+        },
+        {
+            "baliza_id": "B3P-UNI-CHIL04", "area": "Servicios Industriales", "sala": "Planta de Chillers",
+            "equipo": "Chiller Agua Helada #04 (120 TR)", "codigo_equipo": "CHL-01", "perfil": "chiller",
+            "v_base": 480.0, "i_base": 148.0, "vib_base": 5.8 if forzar_falla else 2.10,
+            "horometro": 5412.6, "pm_intervalo": 6000.0, "kwh_acum": 96340.0, "ct_ratio": "250A / 333mV",
+            "arranques": 4 if forzar_falla else 1,
+            "ai_vals": (382.0, 2.3, 26.2, 310.0) if forzar_falla else (168.0, 4.8, 16.4, 385.0),
+            "pt_vals": (13.8, 19.6) if forzar_falla else (7.2, 12.6),
+            "di_vals": (1, 1 if forzar_falla else 0, 1, 1),
+            "env": (31.0, 88.5) if forzar_falla else (29.5, 56.0),
+            "modbus": {
+                "COP Estimado": "2.9" if forzar_falla else "4.6",
+                "Carga Compresor": "96 %" if forzar_falla else "74 %",
+                "Subenfriamiento": "5.8 °C",
+                "Etapas Activas": "2 / 2",
+                "Alarma Chiller": "ALTA PRESIÓN + HEPA" if forzar_falla else "NORMAL",
+            },
+            "falla_elec": False,
+        },
+        {
+            "baliza_id": "B3P-UNI-BOMB05", "area": "Servicios Industriales", "sala": "Cuarto de Bombas",
+            "equipo": "Bomba Centrífuga #05 (Agua Proceso)", "codigo_equipo": "BOM-01", "perfil": "bomba",
+            "v_base": 460.0, "i_base": 29.4, "vib_base": 7.5 if forzar_falla else 1.55,
+            "horometro": 3190.8, "pm_intervalo": 3500.0, "kwh_acum": 22410.0, "ct_ratio": "100A / 333mV",
+            "arranques": 6 if forzar_falla else 2,
+            "ai_vals": (1.6, 0.25, 110.0, 12.0) if forzar_falla else (6.4, 1.8, 242.0, 78.0),
+            "pt_vals": (91.4, 86.2) if forzar_falla else (58.0, 49.0),
+            "di_vals": (0 if forzar_falla else 1, 1 if forzar_falla else 0, 0, 1),
+            "env": (31.5, 60.0),
+            "modbus": {
+                "Frecuencia VFD": "54.5 Hz",
+                "Torque Motor": "94 %" if forzar_falla else "71 %",
+                "Temp. IGBT": "72.4 °C" if forzar_falla else "46.2 °C",
+                "Velocidad": "1,635 RPM",
+                "Estado VFD": "CAVITACIÓN / SECO" if forzar_falla else "RUN AUTO",
+            },
+            "falla_elec": False,
+        },
+        {
+            "baliza_id": "B3P-UNI-FARM06", "area": "Microbiología", "sala": "Área Estéril",
+            "equipo": "Autoclave / Sala Limpia #06 (GMP)", "codigo_equipo": "AUT-01", "perfil": "farmaceutica",
+            "v_base": 480.0, "i_base": 24.5, "vib_base": 5.2 if forzar_falla else 1.25,
+            "horometro": 2910.5, "pm_intervalo": 3000.0, "kwh_acum": 19840.0, "ct_ratio": "60A / 333mV",
+            "arranques": 4 if forzar_falla else 2,
+            "ai_vals": (6.5, 3.35, 1.48, 0.27) if forzar_falla else (18.5, 2.15, 0.82, 0.45),
+            "pt_vals": (134.2, 26.8) if forzar_falla else (121.4, 21.2),
+            "di_vals": (0 if forzar_falla else 1, 1, 1 if forzar_falla else 0, 1),
+            "env": (24.5, 48.0),
+            "modbus": {
+                "Ciclos / Hora": "4",
+                "OEE Lote": "78.4 %" if forzar_falla else "94.2 %",
+                "Estado GMP": "DESVIACIÓN ΔP" if forzar_falla else "CONFORME GMP",
+                "Lote Activo": "L-2026-418",
+                "Validación": "21 CFR Part 11",
+            },
+            "falla_elec": False,
+        },
+    ]
+
+
+def _parse_ct_amperaje(ct_ratio_str):
+    """Extrae el amperaje primario de una cadena como '250A / 333mV' -> 250.0."""
+    try:
+        token = str(ct_ratio_str or "100A").split("/")[0].upper().replace("A", "").strip()
+        return max(10.0, float(token))
+    except Exception:
+        return 100.0
+
+
+def _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False):
+    """
+    Construye una plantilla realista para cualquier equipo configurado en balizas_config,
+    usando su voltaje real, relación de CT, perfil de sensores, horómetro y módulos habilitados.
+    """
+    perfil = baliza_cfg.get("perfil_equipo") or "motor"
+    # Buscar referencia por perfil en las plantillas base (o motor por defecto)
+    ref_por_perfil = {p["perfil"]: p for p in _plantillas_equipos_demo(forzar_falla=forzar_falla)}
+    ct_amp = _parse_ct_amperaje(baliza_cfg.get("ct_ratio", "100A / 333mV"))
+    i_est = round(ct_amp * 0.46, 1)
+
+    if perfil in ref_por_perfil:
+        base = dict(ref_por_perfil[perfil])
+        # Si es un equipo personalizado (no el ID demo exacto), ajustar corriente al CT real elegido
+        if baliza_cfg["baliza_id"] != base["baliza_id"]:
+            base["i_base"] = i_est
+    elif perfil == "motor_vfd":
+        vfd_k = (baliza_cfg.get("vfd_marca") or "abb_acs").strip()
+        vfd_info = VFD_MARCAS_MODBUS.get(vfd_k, VFD_MARCAS_MODBUS["abb_acs"])
+        v_nom_t = float(baliza_cfg.get("voltaje_nom") or 480.0)
+        bus_dc_ok = 315 if v_nom_t < 300.0 else 668
+        bus_dc_err = 418 if v_nom_t < 300.0 else 795
+        base = {
+            "vib_base": 7.6 if forzar_falla else 1.65,
+            "arranques": 7 if forzar_falla else 2,
+            "ai_vals": (97.0, 58.5, 6.2, 50.0) if forzar_falla else (68.0, 52.4, 6.2, 48.0),
+            "pt_vals": (91.5, 96.8) if forzar_falla else (61.2, 56.4),
+            "di_vals": (1, 0, 0, 0) if forzar_falla else (0, 0, 1, 1),
+            "env": (48.5, 76.0) if forzar_falla else (33.8, 49.5),
+            "modbus": {
+                "Marca VFD": vfd_info["nombre"],
+                "Frecuencia Salida": "58.4 Hz" if forzar_falla else "52.4 Hz",
+                "Corriente Motor": f"{round(i_est * 1.18, 1)} A" if forzar_falla else f"{i_est} A",
+                "Torque Motor": "108.5 %" if forzar_falla else "68.2 %",
+                "Bus DC": f"{bus_dc_err} V DC" if forzar_falla else f"{bus_dc_ok} V DC",
+                "Temp. IGBT": "87.4 °C" if forzar_falla else "51.6 °C",
+                "Código Falla": "OH / OVERHEAT + OV" if forzar_falla else "0 (SIN FALLA)",
+            },
+            "falla_elec": forzar_falla,
+            "i_base": i_est,
+        }
+    else:
+        p_cfg = get_perfil_config(perfil)
+        # Generar valores AI realistas dentro del rango seguro (o fuera de umbral en falla)
+        ai_vals_gen = []
+        for idx_a, ak in enumerate(["ai1", "ai2", "ai3", "ai4"]):
+            ca = p_cfg["ai"][ak]
+            mn, mx = float(ca["min"]), float(ca["max"])
+            span = max(0.01, mx - mn)
+            lo_safe = float(ca.get("warn_low", ca.get("alarm_low", mn + 0.2 * span)))
+            hi_safe = float(ca.get("warn_high", ca.get("alarm_high", mx - 0.2 * span)))
+            if hi_safe <= lo_safe:
+                lo_safe, hi_safe = mn + 0.25 * span, mx - 0.25 * span
+            if forzar_falla and idx_a == 0:
+                if ca.get("alarm_low") is not None:
+                    v_a = max(mn, float(ca["alarm_low"]) - 0.08 * span)
+                elif ca.get("alarm_high") is not None:
+                    v_a = min(mx, float(ca["alarm_high"]) + 0.08 * span)
+                else:
+                    v_a = mn + 0.92 * span
+            else:
+                v_a = round((lo_safe + hi_safe) / 2.0, 2)
+            ai_vals_gen.append(round(v_a, 2))
+
+        # Generar valores PT100 realistas (soporta cámaras frías negativas y pasteurizadores/hornos)
+        pt_vals_gen = []
+        for idx_p, pk in enumerate(["pt100_1", "pt100_2"]):
+            cp = p_cfg["pt100"][pk]
+            al_lo = cp.get("alarm_low")
+            wn_lo = cp.get("warn_low")
+            wn_hi = cp.get("warn_high")
+            al_hi = cp.get("alarm_high")
+            if al_lo is not None and al_hi is not None:
+                lo_s = float(wn_lo if wn_lo is not None else al_lo)
+                hi_s = float(wn_hi if wn_hi is not None else al_hi)
+                if forzar_falla and idx_p == 0:
+                    v_p = round(float(al_hi) + max(2.0, abs(hi_s - lo_s) * 0.35), 1)
+                else:
+                    v_p = round((lo_s + hi_s) / 2.0, 1)
+            elif al_lo is not None:
+                lo_s = float(wn_lo if wn_lo is not None else al_lo)
+                v_p = round(float(al_lo) - 3.0, 1) if (forzar_falla and idx_p == 0) else round(lo_s + 6.0, 1)
+            elif al_hi is not None:
+                hi_s = float(wn_hi if wn_hi is not None else al_hi)
+                v_p = round(float(al_hi) + 6.0, 1) if (forzar_falla and idx_p == 0) else (round(hi_s - 6.0, 1) if hi_s <= 10.0 else round(hi_s * 0.72, 1))
+            else:
+                v_p = 75.0 if (forzar_falla and idx_p == 0) else (52.0 if idx_p == 0 else 44.0)
+            pt_vals_gen.append(v_p)
+
+        # Generar estados digitales coherentes con su comportamiento configurado
+        di_vals_gen = []
+        falla_di_disparada = False
+        for dk in ["di1", "di2", "di3", "di4"]:
+            dt = p_cfg["di"][dk].get("type", "info")
+            if forzar_falla and not falla_di_disparada and dt in ("alarm_on", "alarm_off"):
+                di_vals_gen.append(1 if dt == "alarm_on" else 0)
+                falla_di_disparada = True
+            else:
+                di_vals_gen.append(1 if dt in ("alarm_off", "info") else 0)
+
+        base = {
+            "vib_base": 7.5 if forzar_falla else 1.75,
+            "arranques": 8 if forzar_falla else 2,
+            "ai_vals": tuple(ai_vals_gen),
+            "pt_vals": tuple(pt_vals_gen),
+            "di_vals": tuple(di_vals_gen),
+            "env": (37.5, 84.0) if forzar_falla else (31.4, 54.0),
+            "modbus": {
+                "Estado Controlador": "ALARMA ACTIVA" if forzar_falla else "EN LÍNEA OK",
+                "Modo Operación": "AUTOMÁTICO",
+                "Consigna Activa": f"{pt_vals_gen[0]} °C",
+                "Comunicación": "9600 bps OK",
+            },
+            "falla_elec": forzar_falla,
+            "i_base": i_est,
+        }
+
+    # Forzar falla eléctrica si el equipo tiene deshabilitados otros sensores de proceso
+    mods = baliza_cfg.get("modulos") or get_default_modulos(perfil)
+    falla_elec = bool(base.get("falla_elec", False)) or (forzar_falla and (perfil == "motor" or not mods.get("analogico", False)))
+
+    horo_base = float(baliza_cfg.get("horometro_base") or 0.0)
+    v_nom = float(baliza_cfg.get("voltaje_nom") or 480.0)
+    kwh_est = round(max(120.0, horo_base * (1.732 * v_nom * base["i_base"] * 0.9 / 1000.0) * 0.35), 0)
+
+    return {
+        "baliza_id": baliza_cfg["baliza_id"],
+        "area": baliza_cfg["area"],
+        "sala": baliza_cfg.get("sala") or "",
+        "equipo": baliza_cfg["equipo"],
+        "codigo_equipo": baliza_cfg["codigo_equipo"],
+        "perfil": perfil,
+        "v_base": v_nom,
+        "i_base": base["i_base"],
+        "vib_base": base["vib_base"],
+        "horometro": horo_base,
+        "pm_intervalo": float(baliza_cfg.get("pm_intervalo_hrs") or 2000.0),
+        "kwh_acum": kwh_est,
+        "ct_ratio": baliza_cfg.get("ct_ratio") or "100A / 333mV",
+        "arranques": base["arranques"],
+        "ai_vals": base["ai_vals"],
+        "pt_vals": base["pt_vals"],
+        "di_vals": base["di_vals"],
+        "env": base["env"],
+        "modbus": base["modbus"],
+        "falla_elec": falla_elec,
+        "modulos": mods,
+    }
+
+
+def _generar_registro_desde_plantilla(item, ts_str):
+    perfil_cfg = get_perfil_config(item["perfil"])
+    mods = item.get("modulos") or get_default_modulos(item["perfil"])
+    v_base = item["v_base"]
+    i_base = item["i_base"]
+
+    if item["falla_elec"]:
+        v12 = round(v_base + random.uniform(7.5, 12.5), 1)
+        v23 = round(v_base - random.uniform(9.0, 14.5), 1)
+        v31 = round(v_base + random.uniform(-2.0, 2.0), 1)
+        i1 = round(i_base * random.uniform(1.09, 1.14), 2)
+        i2 = round(i_base * random.uniform(0.84, 0.90), 2)
+        i3 = round(i_base * random.uniform(0.98, 1.03), 2)
+    else:
+        v12 = round(v_base + random.uniform(-1.5, 1.6), 1)
+        v23 = round(v_base + random.uniform(-1.5, 1.6), 1)
+        v31 = round(v_base + random.uniform(-1.5, 1.6), 1)
+        i1 = round(max(0.0, i_base + random.uniform(-0.6, 0.6)), 1)
+        i2 = round(max(0.0, i_base + random.uniform(-0.6, 0.6)), 1)
+        i3 = round(max(0.0, i_base + random.uniform(-0.6, 0.6)), 1)
+
+    v_prom, deseq_v = calcular_desbalance_nema(v12, v23, v31)
+    i_prom, desb_i = calcular_desbalance_nema(i1, i2, i3)
+    pf = round(random.uniform(0.89, 0.92), 2)
+    kw = round((1.73205 * v_prom * i_prom * pf) / 1000.0, 1)
+    freq = round(60.0 + random.uniform(-0.04, 0.04), 2)
+    vib = round(max(0.2, item["vib_base"] + random.uniform(-0.18, 0.22)), 2)
+
+    ai_ma = {}
+    for idx_ai, ai_k in enumerate(["ai1", "ai2", "ai3", "ai4"]):
+        c_ai = perfil_cfg["ai"][ai_k]
+        span = c_ai["max"] - c_ai["min"]
+        val_jitter = item["ai_vals"][idx_ai] + random.uniform(-0.01 * span, 0.01 * span)
+        ai_ma[f"{ai_k}_ma"] = valor_a_4_20ma(val_jitter, c_ai["min"], c_ai["max"])
+
+    pt1 = round(item["pt_vals"][0] + random.uniform(-0.6, 0.7), 1)
+    pt2 = round(item["pt_vals"][1] + random.uniform(-0.5, 0.5), 1)
+
+    t_tab = round(item["env"][0] + random.uniform(-0.3, 0.4), 1)
+    rh_tab = round(max(20.0, min(96.0, item["env"][1] + random.uniform(-0.8, 0.9))), 1)
+    dp_tab = calcular_punto_rocio(t_tab, rh_tab)
+    di1, di2, di3, di4 = item["di_vals"]
+
+    registro = {
+        "baliza_id": item["baliza_id"],
+        "codigo_equipo": item["codigo_equipo"],
+        "equipo": item["equipo"],
+        "area": item["area"],
+        "sala": item["sala"],
+        "perfil_equipo": item["perfil"],
+        "timestamp": ts_str,
+        "v_l1_l2": v12, "v_l2_l3": v23, "v_l3_l1": v31,
+        "voltaje_prom": v_prom, "desequilibrio_v_pct": deseq_v,
+        "i_l1": i1, "i_l2": i2, "i_l3": i3,
+        "corriente_prom": i_prom, "desbalance_i_pct": desb_i,
+        "potencia_kw": kw, "factor_potencia": pf,
+        "frecuencia_hz": freq,
+        "horometro_hrs": round(item["horometro"] + random.uniform(0.0, 0.1), 1),
+        "pm_intervalo_hrs": item["pm_intervalo"],
+        "kwh_acum": round(item["kwh_acum"] + random.uniform(0.0, 2.0), 0),
+        "ct_ratio": item["ct_ratio"],
+        "arranques_hr": item["arranques"],
+        "temperatura": pt1,
+        "vibracion_rms": vib,
+        "ai1_ma": ai_ma["ai1_ma"], "ai2_ma": ai_ma["ai2_ma"],
+        "ai3_ma": ai_ma["ai3_ma"], "ai4_ma": ai_ma["ai4_ma"],
+        "pt100_1": pt1, "pt100_2": pt2,
+        "di1": di1, "di2": di2, "di3": di3, "di4": di4,
+        "temp_tablero": t_tab, "humedad_tablero": rh_tab, "punto_rocio": dp_tab,
+        "modbus_data": item["modbus"],
+    }
+    estado, alertas = evaluar_telemetria_rev21(registro, modulos=mods)
+    registro["estado"] = estado
+    registro["alertas"] = alertas
+    return registro
+
+
+def asegurar_historial_baliza(baliza_cfg, n_puntos=12):
+    """Si una baliza configurada aún no tiene historial, siembra n_puntos base para las gráficas en vivo."""
+    hist = get_historico_telemetria_por_baliza(baliza_cfg["baliza_id"], limite=2)
+    if len(hist) >= 2:
+        return
+    now = datetime.now()
+    plantilla = _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False)
+    for step in range(n_puntos, 0, -1):
+        ts = (now - timedelta(seconds=step * 2)).strftime("%H:%M:%S")
+        reg = _generar_registro_desde_plantilla(plantilla, ts)
+        insert_telemetria(reg)
+
+
+def cargar_balizas_demo(n_puntos=14):
+    """Registra las 6 balizas industriales de demostración (es_demo=1) y siembra historial suave."""
+    plantillas = _plantillas_equipos_demo(forzar_falla=False)
+    for p in plantillas:
+        mods = get_default_modulos(p["perfil"])
+        save_baliza_config({
+            "baliza_id": p["baliza_id"],
+            "codigo_equipo": p["codigo_equipo"],
+            "equipo": p["equipo"],
+            "area": p["area"],
+            "sala": p["sala"],
+            "perfil_equipo": p["perfil"],
+            "voltaje_nom": p["v_base"],
+            "ct_ratio": p["ct_ratio"],
+            "pm_intervalo_hrs": p["pm_intervalo"],
+            "horometro_base": p["horometro"],
+            "modulos": mods,
+            "es_demo": 1,
+            "activa": 1,
+        }, old_baliza_id=p["baliza_id"])
+        baliza = get_baliza_by_id(p["baliza_id"])
+        if baliza:
+            asegurar_historial_baliza(baliza, n_puntos=n_puntos)
+
+
+def vaciar_balizas_demo():
+    """Elimina únicamente las balizas de demostración (es_demo=1) y su telemetría, conservando las reales."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute("SELECT baliza_id FROM balizas_config WHERE es_demo = 1")
+    demo_ids = [r[0] for r in c.fetchall()]
+    for bid in demo_ids:
+        c.execute(f"DELETE FROM telemetria_equipos WHERE LOWER(baliza_id) = LOWER({ph})", (bid,))
+    c.execute("DELETE FROM balizas_config WHERE es_demo = 1")
+    conn.commit()
+    conn.close()
+    return len(demo_ids)
+
+
+def asegurar_historial_demo_balizas(n_puntos=14):
+    """Compatibilidad hacia atrás: carga las 6 balizas demo si se invoca explícitamente."""
+    cargar_balizas_demo(n_puntos=n_puntos)
+
+
+def simular_lectura_balizas(forzar_falla=False, codigo_objetivo=None, baliza_id_objetivo=None):
+    """
+    Inserta una lectura nueva en tiempo real para las balizas configuradas en balizas_config.
+    Si baliza_id_objetivo o codigo_objetivo está definido, actualiza solo ese nodo.
+    """
+    now_str = datetime.now().strftime("%H:%M:%S")
+    balizas = get_balizas_config(solo_activas=True)
+    for b in balizas:
+        if baliza_id_objetivo is not None and b["baliza_id"].lower() != baliza_id_objetivo.strip().lower():
+            continue
+        if codigo_objetivo is not None and b["codigo_equipo"].lower() != codigo_objetivo.strip().lower():
+            continue
+        plantilla = _construir_plantilla_desde_baliza(b, forzar_falla=forzar_falla)
+        reg = _generar_registro_desde_plantilla(plantilla, now_str)
+        insert_telemetria(reg)
+
+
+def limpiar_telemetria():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("DELETE FROM telemetria_equipos")
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# PROGRAMA ANUAL DE MANTENIMIENTO PREVENTIVO (EXCEL / CSV FOR-MAN-102 + EDICIÓN)
+# ==============================================================================
+
+FRECUENCIAS_PM = {
+    "W": "Semanal",
+    "M": "Mensual",
+    "B": "Bimensual",
+    "T": "Trimestral",
+    "S": "Semestral",
+    "A": "Anual",
+    "P": "Preventivo",
+}
+
+ORDEN_FRECUENCIAS = ["W", "M", "B", "T", "S", "A"]
+
+OPCIONES_TIPO_PM = [
+    ("Mensual", "M"),
+    ("Bimensual", "B"),
+    ("Trimestral", "T"),
+    ("Semestral", "S"),
+    ("Anual", "A"),
+    ("Semanal", "W"),
+    ("Mensual + Semestral", "M+S"),
+    ("Mensual + Anual", "M+A"),
+    ("Trimestral + Anual", "T+A"),
+    ("Semestral + Anual", "S+A"),
+]
+
+_MAP_MESES_ALIAS = {
+    "ene": "Ene", "enero": "Ene", "jan": "Ene", "january": "Ene",
+    "feb": "Feb", "febrero": "Feb", "february": "Feb",
+    "mar": "Mar", "marzo": "Mar", "march": "Mar",
+    "abr": "Abr", "abril": "Abr", "apr": "Abr", "april": "Abr",
+    "may": "May", "mayo": "May",
+    "jun": "Jun", "junio": "Jun", "june": "Jun",
+    "jul": "Jul", "julio": "Jul", "july": "Jul",
+    "ago": "Ago", "agosto": "Ago", "aug": "Ago", "august": "Ago",
+    "sep": "Sep", "sept": "Sep", "septiembre": "Sep", "set": "Sep", "setiembre": "Sep",
+    "oct": "Oct", "octubre": "Oct", "october": "Oct",
+    "nov": "Nov", "noviembre": "Nov", "november": "Nov",
+    "dic": "Dic", "diciembre": "Dic", "dec": "Dic", "december": "Dic",
+}
+
+
+def _norm_txt_plan(val):
+    if val is None:
+        return ""
+    s = str(val).strip()
+    s = "".join(c for c in unicodedata.normalize("NFD", s.lower()) if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _detectar_mes_header(cell_val):
+    norm = _norm_txt_plan(cell_val)
+    if not norm:
+        return None
+    if norm in _MAP_MESES_ALIAS:
+        return _MAP_MESES_ALIAS[norm]
+    first_tok = re.split(r"[\s\-/_.,]+", norm)[0]
+    return _MAP_MESES_ALIAS.get(first_tok)
+
+
+def parse_frecuencia_pm(raw_val):
+    """
+    Convierte el contenido de una celda de mes ('M', 'T', 'S', 'A', 'B', 'W', 'MA', 'T/A',
+    'Mensual', 'Trimestral', 'X', etc.) en (codigo_canonico, etiqueta_legible).
+    Retorna (None, None) si la celda no representa una tarea preventiva.
+    """
+    if raw_val is None:
+        return None, None
+    txt = _norm_txt_plan(raw_val)
+    if not txt or txt in ("nan", "none", "-", "--", "n/a", "na", "0", "no", "false"):
+        return None, None
+
+    found = []
+
+    def _add(code):
+        if code not in found:
+            found.append(code)
+
+    # Palabras completas primero
+    word_map = [
+        ("semanal", "W"),
+        ("mensual", "M"),
+        ("bimensual", "B"),
+        ("bimestral", "B"),
+        ("trimestral", "T"),
+        ("semestral", "S"),
+        ("anual", "A"),
+    ]
+    for word, code in word_map:
+        if word in txt:
+            _add(code)
+
+    # Si no hubo palabras completas, analizar códigos cortos (ej. 'M', 'T', 'M/A', 'MA', 'T S')
+    if not found:
+        upper_clean = re.sub(r"[^A-Z0-9+/,\s]", "", str(raw_val).upper()).strip()
+        if not upper_clean:
+            return None, None
+        tokens = [t for t in re.split(r"[\s/,+&-]+", upper_clean) if t]
+        for tok in tokens:
+            if tok in ("X", "SI", "YES", "1", "PM", "P", "OK"):
+                _add("P")
+            elif len(tok) <= 4 and all(ch in "WMBTSA" for ch in tok):
+                for ch in tok:
+                    _add(ch)
+            elif tok in FRECUENCIAS_PM:
+                _add(tok)
+
+    if not found:
+        return None, None
+
+    # Si se encontraron frecuencias reales, descartar marcador genérico 'P'
+    reales = [c for c in ORDEN_FRECUENCIAS if c in found]
+    if reales:
+        cod = "+".join(reales)
+        lbl = " + ".join(FRECUENCIAS_PM[c] for c in reales)
+        return cod, lbl
+
+    if "P" in found:
+        return "P", "Preventivo"
+    return None, None
+
+
+def _combinar_codigos_frec(lista_codigos):
+    reales = []
+    tiene_p = False
+    for cod in lista_codigos:
+        if not cod:
+            continue
+        for part in str(cod).split("+"):
+            part = part.strip().upper()
+            if part in ORDEN_FRECUENCIAS and part not in reales:
+                reales.append(part)
+            elif part == "P":
+                tiene_p = True
+    if reales:
+        reales_ord = [c for c in ORDEN_FRECUENCIAS if c in reales]
+        return "+".join(reales_ord), " + ".join(FRECUENCIAS_PM[c] for c in reales_ord)
+    if tiene_p:
+        return "P", "Preventivo"
+    return None, None
+
+
+def _resolver_area_maestra(area_raw, areas_existentes):
+    """Empareja el área del archivo con las áreas del portal (ignorando tildes, mayúsculas y singular/plural)."""
+    limpia = " ".join(str(area_raw or "").strip().split())
+    if not limpia:
+        return "General"
+    norm_in = _norm_txt_plan(limpia)
+    norm_in_sing = norm_in[:-1] if (len(norm_in) > 4 and norm_in.endswith("s")) else norm_in
+
+    for a in areas_existentes:
+        na = _norm_txt_plan(a)
+        na_sing = na[:-1] if (len(na) > 4 and na.endswith("s")) else na
+        if norm_in == na or norm_in_sing == na_sing:
+            return a
+
+    # Capitalización limpia para áreas nuevas (evitar TODO MAYÚSCULAS si viene así del Excel)
+    if limpia.isupper() and len(limpia) > 3:
+        return limpia.title()
+    return limpia
+
+
+def parse_programa_mantenimiento_archivo(file_bytes, filename, areas_existentes=None, omitir_fuera_servicio=True):
+    """
+    Lee un archivo Excel (.xlsx/.xlsm) o CSV (.csv) con formato FOR-MAN-102 o tabla anual estándar.
+    Detecta automáticamente:
+      - La fila de encabezados (aunque existan filas de título/logo arriba).
+      - El año del documento si aparece en las filas superiores.
+      - Columnas de metadatos (CÓDIGO, DESCRIPCIÓN/EQUIPO, MARCA, UBICACIÓN/SALA, ÁREA, DISCIPLINA, OBSERVACIONES).
+      - Los 12 meses (tanto 1 columna por mes como encabezados combinados con sub-columnas semanales).
+    Retorna un diccionario con 'anio_detectado', 'items', 'equipos_unicos', 'omitidos', 'errores'.
+    """
+    areas_existentes = list(areas_existentes or [])
+    ext = os.path.splitext(filename or "")[1].lower()
+    rows_matrix = []
+    merged_header_spans = {}  # (row_idx_0, col_idx_0) -> end_col_idx_0
+
+    if ext in (".xlsx", ".xlsm"):
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(file_bytes), data_only=True)
+        ws = wb.active
+
+        # Registrar celdas combinadas (clave para encabezados mensuales con 4 sub-columnas semanales)
+        merged_value_map = {}
+        for rng in ws.merged_cells.ranges:
+            top_val = ws.cell(rng.min_row, rng.min_col).value
+            if rng.min_row == rng.max_row and rng.max_col > rng.min_col:
+                merged_header_spans[(rng.min_row - 1, rng.min_col - 1)] = rng.max_col - 1
+            for rr in range(rng.min_row, rng.max_row + 1):
+                for cc in range(rng.min_col, rng.max_col + 1):
+                    if rr != rng.min_row or cc != rng.min_col:
+                        merged_value_map[(rr - 1, cc - 1)] = (rng.min_row - 1, rng.min_col - 1, top_val)
+
+        max_r = ws.max_row or 0
+        max_c = ws.max_column or 0
+        for r_i in range(max_r):
+            row_vals = []
+            for c_i in range(max_c):
+                val = ws.cell(r_i + 1, c_i + 1).value
+                # Rellenar celdas combinadas verticalmente (ej. si Área o Equipo está combinado entre filas)
+                if val is None and (r_i, c_i) in merged_value_map:
+                    src_r, src_c, src_val = merged_value_map[(r_i, c_i)]
+                    if src_c == c_i and src_r != r_i:
+                        val = src_val
+                row_vals.append(val)
+            rows_matrix.append(row_vals)
+    elif ext == ".csv":
+        import csv
+        import io
+        text_decoded = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1", "cp1252"):
+            try:
+                text_decoded = file_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if text_decoded is None:
+            return {"ok": False, "error": "No se pudo decodificar el archivo CSV."}
+        sample = text_decoded[:2048]
+        delim = ";" if sample.count(";") > sample.count(",") else ","
+        reader = csv.reader(io.StringIO(text_decoded), delimiter=delim)
+        rows_matrix = [list(r) for r in reader]
+    else:
+        return {"ok": False, "error": "Formato no soportado. Adjunta un archivo Excel (.xlsx) o CSV (.csv)."}
+
+    if not rows_matrix:
+        return {"ok": False, "error": "El archivo está vacío."}
+
+    # 1. Buscar la fila que contiene los nombres de los meses (al menos 3 meses reconocidos)
+    header_row_idx = None
+    best_month_count = 0
+    for r_i, row in enumerate(rows_matrix[:35]):
+        meses_en_fila = {_detectar_mes_header(v) for v in row if _detectar_mes_header(v)}
+        if len(meses_en_fila) >= 3 and len(meses_en_fila) > best_month_count:
+            best_month_count = len(meses_en_fila)
+            header_row_idx = r_i
+
+    if header_row_idx is None:
+        return {
+            "ok": False,
+            "error": "No se encontraron las columnas de los meses (ENE, FEB, MAR ... DIC). Descarga la plantilla modelo o verifica los encabezados."
+        }
+
+    # 2. Detectar año en las filas superiores o en la misma fila de cabecera
+    anio_detectado = None
+    for r_i in range(0, min(len(rows_matrix), header_row_idx + 1)):
+        for v in rows_matrix[r_i]:
+            if v is None:
+                continue
+            m_y = re.search(r"\b(202[0-9]|203[0-9])\b", str(v))
+            if m_y:
+                anio_detectado = m_y.group(1)
+
+    # 3. Mapear columnas de meses (soporta 1 columna por mes o columnas combinadas por semanas)
+    header_row = rows_matrix[header_row_idx]
+    prev_header_row = rows_matrix[header_row_idx - 1] if header_row_idx > 0 else []
+
+    month_cols = {}  # col_idx -> 'Ene'..'Dic'
+    month_starts = []
+    for c_i, val in enumerate(header_row):
+        m_name = _detectar_mes_header(val)
+        if m_name:
+            month_starts.append((c_i, m_name))
+            end_c = merged_header_spans.get((header_row_idx, c_i), c_i)
+            for cc in range(c_i, end_c + 1):
+                month_cols[cc] = m_name
+
+    # Si no hubo merged_cells pero existen huecos en blanco entre meses consecutivos (ej. CSV exportado de tabla semanal),
+    # asignar esas columnas intermedias vacías al mes inmediatamente anterior.
+    if month_starts:
+        for idx_ms, (c_start, m_name) in enumerate(month_starts):
+            if idx_ms + 1 < len(month_starts):
+                c_next = month_starts[idx_ms + 1][0]
+                if c_next - c_start > 1 and all(
+                    (header_row[cc] is None or str(header_row[cc]).strip() == "")
+                    for cc in range(c_start + 1, c_next)
+                ):
+                    for cc in range(c_start, c_next):
+                        month_cols[cc] = m_name
+
+    # 4. Mapear columnas de metadatos (buscando en header_row y en header_row - 1 por si los meses están una fila debajo del año)
+    col_map = {
+        "codigo": None, "equipo": None, "marca": None,
+        "ubicacion": None, "area": None, "disciplina": None, "observaciones": None
+    }
+    aliases_meta = {
+        "codigo": ("codigo", "cod", "cod.", "code", "id equipo", "tag"),
+        "equipo": ("descripcion", "equipo", "activo", "maquina", "nombre equipo", "equipo / maquina", "nombre"),
+        "marca": ("marca", "fabricante", "brand"),
+        "ubicacion": ("ubicacion", "sala", "sala / ubicacion", "localizacion", "lugar"),
+        "area": ("area", "sector", "zona", "departamento", "linea"),
+        "disciplina": ("disciplina", "categoria", "tipo"),
+        "observaciones": ("observaciones", "observacion", "notas", "comentarios", "estado"),
+    }
+
+    for candidate_row in (header_row, prev_header_row):
+        for c_i, val in enumerate(candidate_row):
+            if c_i in month_cols:
+                continue
+            nv = _norm_txt_plan(val)
+            if not nv:
+                continue
+            for field, keys in aliases_meta.items():
+                if col_map[field] is not None:
+                    continue
+                if nv in keys or any(nv.startswith(k + " ") for k in keys):
+                    col_map[field] = c_i
+
+    if col_map["equipo"] is None:
+        return {
+            "ok": False,
+            "error": "No se encontró la columna de equipo ('DESCRIPCIÓN' o 'EQUIPO'). Verifica los encabezados del archivo."
+        }
+
+    # 5. Leer filas de equipos debajo del encabezado
+    items_parsed = []
+    equipos_unicos = {}
+    omitidos_fuera_serv = 0
+
+    for r_i in range(header_row_idx + 1, len(rows_matrix)):
+        row = rows_matrix[r_i]
+        if not row or all(v is None or str(v).strip() == "" for v in row):
+            continue
+
+        def _get(field):
+            idx = col_map.get(field)
+            if idx is None or idx >= len(row) or row[idx] is None:
+                return ""
+            return " ".join(str(row[idx]).strip().split())
+
+        equipo = _get("equipo")
+        codigo = _get("codigo")
+        marca = _get("marca")
+        ubicacion = _get("ubicacion")
+        area_raw = _get("area")
+        disciplina = _get("disciplina")
+        obs = _get("observaciones")
+
+        # Detener o saltar filas de leyenda / pie de firma al final del documento
+        norm_eq = _norm_txt_plan(equipo)
+        norm_cod = _norm_txt_plan(codigo)
+        if norm_cod in ("leyenda", "codigo", "aprobado por:", "elaborado por:") or norm_eq in ("leyenda", "descripcion", "equipo"):
+            continue
+        if any(w in norm_cod for w in ("mantenimiento anual", "mantenimiento mensual", "mantenimiento trimestral", "mantenimiento semestral", "aprobado por")):
+            continue
+        if not equipo:
+            continue
+
+        # Verificar estado Fuera de Servicio / Fuera de Uso
+        norm_obs = _norm_txt_plan(obs)
+        if omitir_fuera_servicio and any(flag in norm_obs for flag in ("fuera de servicio", "fuera de uso", "inactivo", "desincorporado", "dado de baja")):
+            omitidos_fuera_serv += 1
+            continue
+
+        area_resuelta = _resolver_area_maestra(area_raw or disciplina or "General", areas_existentes)
+
+        # Recolectar tareas por mes
+        mes_codigos = {m: [] for m in NOMBRES_MESES}
+        for c_i, m_name in month_cols.items():
+            if c_i < len(row):
+                cod_f, _ = parse_frecuencia_pm(row[c_i])
+                if cod_f:
+                    mes_codigos[m_name].append(cod_f)
+
+        tiene_algun_pm = False
+        for m_name in NOMBRES_MESES:
+            if not mes_codigos[m_name]:
+                continue
+            cod_comb, lbl_comb = _combinar_codigos_frec(mes_codigos[m_name])
+            if not cod_comb:
+                continue
+            tiene_algun_pm = True
+            items_parsed.append({
+                "mes": m_name,
+                "area": area_resuelta,
+                "sala": ubicacion,
+                "codigo_equipo": codigo,
+                "equipo": equipo,
+                "marca": marca,
+                "disciplina": disciplina,
+                "tipo_pm": lbl_comb,
+                "codigo_frec": cod_comb,
+                "origen": "Archivo",
+                "estado": "Pendiente",
+                "observaciones": obs,
+            })
+
+        if tiene_algun_pm:
+            eq_key = (area_resuelta, equipo.lower(), codigo.lower())
+            equipos_unicos[eq_key] = {
+                "area": area_resuelta,
+                "sala": ubicacion,
+                "nombre": equipo,
+                "codigo": codigo,
+            }
+
+    if not items_parsed:
+        return {
+            "ok": False,
+            "error": "No se detectaron tareas preventivas (M, B, T, S, A, W o nombres de frecuencia) en las columnas de los meses."
+        }
+
+    return {
+        "ok": True,
+        "anio_detectado": anio_detectado,
+        "items": items_parsed,
+        "equipos_unicos": list(equipos_unicos.values()),
+        "omitidos_fuera_servicio": omitidos_fuera_serv,
+        "meses_detectados": sorted(list(set(month_cols.values())), key=lambda m: NOMBRES_MESES.index(m)),
+    }
+
+
+def ensure_anio_en_matriz(anio, areas=None):
+    """Garantiza que existan filas en matriz_solicitudes para el año indicado y todas las áreas."""
+    anio_str = str(anio).strip()
+    if areas is None:
+        cfg = get_config()
+        areas = list(cfg.get("equiposPorArea", {}).keys())
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    for mes in NOMBRES_MESES:
+        for area in areas:
+            if db_type == "postgres":
+                c.execute(f"""
+                    INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+                    ON CONFLICT (anio, mes, area) DO NOTHING
+                """, (anio_str, mes, area))
+            else:
+                c.execute(f"""
+                    INSERT OR IGNORE INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+                """, (anio_str, mes, area))
+    conn.commit()
+    conn.close()
+
+
+def _sync_matriz_prev_programados_conn(c, db_type, anio, mes=None, area=None):
+    """
+    Recalcula prev_programados y prev_realizados en matriz_solicitudes y sincroniza plan_equipos_seleccionados.
+    Combina tareas marcadas como 'Ejecutado' en el Plan Anual + tickets Preventivos cerrados de equipos fuera del plan,
+    evitando doble conteo y actualizando automáticamente Visor de Resultados y Mapa de Calor PMP.
+    """
+    ph = _ph(db_type)
+    anio_str = str(anio)
+
+    meses_sync = [mes] if mes else list(NOMBRES_MESES)
+    if area:
+        areas_sync = [area]
+    else:
+        c.execute(f"SELECT DISTINCT area FROM matriz_solicitudes WHERE anio = {ph}", (anio_str,))
+        areas_set = {r[0] for r in c.fetchall()}
+        c.execute(f"SELECT DISTINCT area FROM plan_mantenimiento_items WHERE anio = {ph}", (anio_str,))
+        areas_set.update(r[0] for r in c.fetchall())
+        areas_sync = sorted(list(areas_set))
+
+    for m in meses_sync:
+        for a in areas_sync:
+            c.execute(f"""
+                SELECT equipo, codigo_equipo, tipo_pm, estado
+                FROM plan_mantenimiento_items
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+                ORDER BY id ASC
+            """, (anio_str, m, a))
+            rows = c.fetchall()
+            cnt_prog = len(rows)
+            cnt_exec_plan = sum(1 for r in rows if (r[3] or "").strip() == "Ejecutado")
+
+            plan_codes = {(r[1] or "").strip().lower() for r in rows if (r[1] or "").strip()}
+            plan_names = {(r[0] or "").strip().lower() for r in rows if (r[0] or "").strip()}
+
+            # Sumar tickets Preventivos cerrados que correspondan a equipos NO listados en el plan de ese mes
+            c.execute(f"""
+                SELECT codigo_equipo, equipo
+                FROM tickets
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+                  AND estado = 'Cerrado' AND tipo_tarea = 'Preventivo'
+            """, (anio_str, m, a))
+            cnt_tickets_extra = 0
+            for t_cod, t_eq in c.fetchall():
+                c_l = (t_cod or "").strip().lower()
+                e_l = (t_eq or "").strip().lower()
+                if (c_l and c_l in plan_codes) or (e_l and e_l in plan_names):
+                    continue
+                cnt_tickets_extra += 1
+
+            cnt_real = cnt_exec_plan + cnt_tickets_extra
+
+            eq_labels = [
+                f"{r[0]} ({r[1]}) — {r[2]}" if r[1] else f"{r[0]} — {r[2]}"
+                for r in rows
+            ]
+
+            if db_type == "postgres":
+                c.execute(f"""
+                    INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, {ph}, {ph}, 0)
+                    ON CONFLICT (anio, mes, area) DO UPDATE SET
+                        prev_programados = excluded.prev_programados,
+                        prev_realizados = excluded.prev_realizados
+                """, (anio_str, m, a, cnt_prog, cnt_real))
+            else:
+                c.execute(f"""
+                    INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+                    VALUES ({ph}, {ph}, {ph}, 0, 0, {ph}, {ph}, 0)
+                    ON CONFLICT(anio, mes, area) DO UPDATE SET
+                        prev_programados = excluded.prev_programados,
+                        prev_realizados = excluded.prev_realizados
+                """, (anio_str, m, a, cnt_prog, cnt_real))
+
+            c.execute(f"""
+                INSERT INTO plan_equipos_seleccionados (anio, mes, area, equipos_json)
+                VALUES ({ph}, {ph}, {ph}, {ph})
+                ON CONFLICT(anio, mes, area) DO UPDATE SET equipos_json = excluded.equipos_json
+            """, (anio_str, m, a, json.dumps(eq_labels, ensure_ascii=False)))
+
+
+def importar_plan_anual_items(anio, items, equipos_unicos=None, reemplazar_anio=True, registrar_maestros=True):
+    """Guarda todo el programa anual parseado en BD, registra maestros nuevos si se pide y sincroniza KPIs."""
+    anio_str = str(anio).strip()
+    areas_nuevas = []
+    equipos_nuevos = 0
+
+    if registrar_maestros and equipos_unicos:
+        cfg = get_config()
+        eq_por_area = cfg.setdefault("equiposPorArea", {})
+        salas_por_area = cfg.setdefault("salasPorArea", {})
+        cambio_cfg = False
+
+        for eq in equipos_unicos:
+            a = eq["area"]
+            if a not in eq_por_area:
+                eq_por_area[a] = []
+                salas_por_area.setdefault(a, [])
+                areas_nuevas.append(a)
+                cambio_cfg = True
+            sala_eq = eq.get("sala", "")
+            if sala_eq and sala_eq not in salas_por_area.setdefault(a, []):
+                salas_por_area[a].append(sala_eq)
+                cambio_cfg = True
+            ya_existe = any(
+                (e.get("codigo") and eq.get("codigo") and e["codigo"].strip().lower() == eq["codigo"].strip().lower())
+                or e["nombre"].strip().lower() == eq["nombre"].strip().lower()
+                for e in eq_por_area[a]
+            )
+            if not ya_existe:
+                eq_por_area[a].append({
+                    "nombre": eq["nombre"],
+                    "codigo": eq.get("codigo", ""),
+                    "sala": sala_eq,
+                    "perfil": "motor",
+                })
+                equipos_nuevos += 1
+                cambio_cfg = True
+
+        if cambio_cfg:
+            save_config(cfg)
+            for a_new in areas_nuevas:
+                add_area_to_matriz(a_new)
+
+    ensure_anio_en_matriz(anio_str)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    if reemplazar_anio:
+        c.execute(f"DELETE FROM plan_mantenimiento_items WHERE anio = {ph}", (anio_str,))
+
+    insertados = 0
+    for it in items:
+        # En modo combinar, evitar duplicar mismo equipo+mes+tipo_pm
+        if not reemplazar_anio:
+            c.execute(f"""
+                SELECT COUNT(*) FROM plan_mantenimiento_items
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+                  AND LOWER(equipo) = LOWER({ph}) AND LOWER(codigo_equipo) = LOWER({ph})
+            """, (anio_str, it["mes"], it["area"], it["equipo"], it.get("codigo_equipo", "")))
+            if c.fetchone()[0] > 0:
+                continue
+
+        c.execute(f"""
+            INSERT INTO plan_mantenimiento_items (
+                anio, mes, area, sala, codigo_equipo, equipo, marca, disciplina,
+                tipo_pm, codigo_frec, origen, estado, observaciones
+            ) VALUES ({', '.join([ph]*13)})
+        """, (
+            anio_str,
+            it["mes"],
+            it["area"],
+            it.get("sala", ""),
+            it.get("codigo_equipo", ""),
+            it["equipo"],
+            it.get("marca", ""),
+            it.get("disciplina", ""),
+            it.get("tipo_pm", "Mensual"),
+            it.get("codigo_frec", "M"),
+            it.get("origen", "Archivo"),
+            it.get("estado", "Pendiente"),
+            it.get("observaciones", ""),
+        ))
+        insertados += 1
+
+    _sync_matriz_prev_programados_conn(c, db_type, anio_str)
+    conn.commit()
+    conn.close()
+    return {
+        "insertados": insertados,
+        "areas_nuevas": len(areas_nuevas),
+        "equipos_nuevos": equipos_nuevos,
+    }
+
+
+def get_plan_items(anio, mes=None, area=None):
+    """Retorna la lista de tareas preventivas programadas para un año/mes/área."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds = [f"anio = {ph}"]
+    params = [str(anio)]
+    if mes:
+        conds.append(f"mes = {ph}")
+        params.append(mes)
+    if area:
+        conds.append(f"area = {ph}")
+        params.append(area)
+    sql = f"SELECT * FROM plan_mantenimiento_items WHERE {' AND '.join(conds)} ORDER BY area ASC, codigo_equipo ASC, equipo ASC, id ASC"
+    c.execute(sql, tuple(params))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def add_plan_item(anio, mes, area, equipo, tipo_pm="Mensual", codigo_frec="M",
+                  codigo_equipo="", sala="", marca="", disciplina="",
+                  origen="Manual", estado="Pendiente", observaciones=""):
+    """Agrega manualmente (o como reprogramado) un equipo al plan preventivo de un mes."""
+    anio_str = str(anio).strip()
+    ensure_anio_en_matriz(anio_str)
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO plan_mantenimiento_items (
+            anio, mes, area, sala, codigo_equipo, equipo, marca, disciplina,
+            tipo_pm, codigo_frec, origen, estado, observaciones
+        ) VALUES ({', '.join([ph]*13)})
+    """, (
+        anio_str, mes, area, sala, codigo_equipo, equipo.strip(), marca, disciplina,
+        tipo_pm, codigo_frec, origen, estado, observaciones
+    ))
+    _sync_matriz_prev_programados_conn(c, db_type, anio_str, mes=mes, area=area)
+    conn.commit()
+    conn.close()
+
+
+def delete_plan_item(item_id):
+    """Elimina un equipo programado de un mes y actualiza los contadores de cumplimiento."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT anio, mes, area FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False
+    anio, mes, area = row
+    c.execute(f"DELETE FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    _sync_matriz_prev_programados_conn(c, db_type, anio, mes=mes, area=area)
+    conn.commit()
+    conn.close()
+    return True
+
+
+def update_plan_item_estado(item_id, nuevo_estado):
+    """Cambia el estado (Ejecutado / Pendiente) y actualiza al instante Prev. Realizados y Prev. Prog. en matriz_solicitudes."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT anio, mes, area FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False
+    anio, mes, area = row
+    c.execute(f"UPDATE plan_mantenimiento_items SET estado = {ph} WHERE id = {ph}", (nuevo_estado, int(item_id)))
+    _sync_matriz_prev_programados_conn(c, db_type, anio, mes=mes, area=area)
+    conn.commit()
+    conn.close()
+    return True
+
+
+def reprogramar_plan_item_mes_siguiente(item_id):
+    """
+    Mueve una tarea preventiva que no pudo ejecutarse al mes siguiente
+    (ej. Nov -> Dic, o Dic 2025 -> Ene 2026), conservando su tipo de mantenimiento
+    y dejando trazabilidad de que fue reprogramada.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "No se encontró el registro."
+    cols = [desc[0] for desc in c.description]
+    item = dict(zip(cols, row))
+
+    idx_mes = NOMBRES_MESES.index(item["mes"]) if item["mes"] in NOMBRES_MESES else 0
+    if idx_mes == 11:
+        mes_dest = "Ene"
+        anio_dest = str(int(item["anio"]) + 1)
+    else:
+        mes_dest = NOMBRES_MESES[idx_mes + 1]
+        anio_dest = str(item["anio"])
+
+    conn.close()
+    ensure_anio_en_matriz(anio_dest)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    nota_reprog = f"Reprogramado desde {item['mes']} {item['anio']}"
+    obs_prev = (item.get("observaciones") or "").strip()
+    obs_nueva = f"{nota_reprog} | {obs_prev}" if (obs_prev and nota_reprog not in obs_prev) else nota_reprog
+
+    c.execute(f"""
+        UPDATE plan_mantenimiento_items
+        SET anio = {ph}, mes = {ph}, origen = 'Reprogramado', estado = 'Pendiente', observaciones = {ph},
+            fecha_programada = '', hora_inicio = '', hora_fin = '', es_fin_de_semana = 0,
+            estado_agenda = 'Sin agendar', tecnico_slot = '', nota_agenda = ''
+        WHERE id = {ph}
+    """, (anio_dest, mes_dest, obs_nueva, int(item_id)))
+
+    _sync_matriz_prev_programados_conn(c, db_type, item["anio"], mes=item["mes"], area=item["area"])
+    _sync_matriz_prev_programados_conn(c, db_type, anio_dest, mes=mes_dest, area=item["area"])
+    conn.commit()
+    conn.close()
+    return True, f"'{item['equipo']}' ({item['tipo_pm']}) movido a {mes_dest} {anio_dest}."
+
+
+def vaciar_plan_anio(anio):
+    """Elimina toda la programación preventiva del año indicado y pone prev_programados en 0."""
+    anio_str = str(anio)
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM plan_mantenimiento_items WHERE anio = {ph}", (anio_str,))
+    _sync_matriz_prev_programados_conn(c, db_type, anio_str)
+    conn.commit()
+    conn.close()
+
+
+def get_equipos_plan(anio, mes, area):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT equipos_json FROM plan_equipos_seleccionados
+        WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+    """, (anio, mes, area))
+    row = c.fetchone()
+    conn.close()
+    if row and row[0]:
+        return json.loads(row[0])
+    return []
+
+
+def save_equipos_plan(anio, mes, area, lista_equipos):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO plan_equipos_seleccionados (anio, mes, area, equipos_json)
+        VALUES ({ph}, {ph}, {ph}, {ph})
+        ON CONFLICT(anio, mes, area) DO UPDATE SET equipos_json = excluded.equipos_json
+    """, (anio, mes, area, json.dumps(lista_equipos)))
+    conn.commit()
+    conn.close()
+    update_prev_programados(anio, mes, area, len(lista_equipos))
+
+
+def get_all_users():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT username, name, departamento, role FROM users ORDER BY username ASC")
+    rows = c.fetchall()
+    conn.close()
+    orden_rol = {"superadmin": 0, "admin_interno": 1, "usuario": 2}
+    res = [
+        {
+            "username": r[0],
+            "name": r[1],
+            "departamento": r[2],
+            "role": _normalizar_role(r[0], r[3]),
+        }
+        for r in rows
+    ]
+    res.sort(key=lambda u: (orden_rol.get(u["role"], 2), u["username"].lower()))
+    return res
+
+
+def delete_user(username, requester_role="superadmin"):
+    if (username or "").strip().lower() == "admin":
+        return False
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT role FROM users WHERE LOWER(username) = LOWER({ph})", (username.strip(),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False
+    target_role = _normalizar_role(username, row[0])
+    if target_role == "superadmin":
+        conn.close()
+        return False
+    # Un Administrador Interno solo puede eliminar usuarios estándar, nunca a otro administrador
+    if requester_role != "superadmin" and target_role == "admin_interno":
+        conn.close()
+        return False
+    c.execute(f"DELETE FROM users WHERE LOWER(username) = LOWER({ph})", (username.strip(),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+# ==============================================================================
+# ADMINISTRACIÓN: RESUMEN Y LIMPIEZA SEGURA DE DATOS OPERATIVOS / PRUEBAS
+# ==============================================================================
+
+def get_resumen_datos_operativos():
+    """Retorna contadores actuales de registros operativos para el panel de limpieza del Administrador."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+
+    def _cnt(sql):
+        try:
+            c.execute(sql)
+            row = c.fetchone()
+            return int(row[0] or 0) if row else 0
+        except Exception:
+            return 0
+
+    res = {
+        "tickets_abiertos": _cnt("SELECT COUNT(*) FROM tickets WHERE estado = 'Abierto'"),
+        "tickets_cerrados": _cnt("SELECT COUNT(*) FROM tickets WHERE estado = 'Cerrado'"),
+        "tickets_total": _cnt("SELECT COUNT(*) FROM tickets"),
+        "historial_fallas": _cnt("SELECT COUNT(*) FROM historial_fallas"),
+        "plan_items_total": _cnt("SELECT COUNT(*) FROM plan_mantenimiento_items"),
+        "plan_items_ejecutados": _cnt("SELECT COUNT(*) FROM plan_mantenimiento_items WHERE estado = 'Ejecutado'"),
+        "login_history": _cnt("SELECT COUNT(*) FROM login_history"),
+        "telemetria_equipos": _cnt("SELECT COUNT(*) FROM telemetria_equipos"),
+    }
+    conn.close()
+    return res
+
+
+def limpiar_datos_operativos(
+    limpiar_tickets_y_fallas=True,
+    reiniciar_ejecutados_plan=False,
+    limpiar_accesos=False,
+    limpiar_telemetria_hist=False
+):
+    """
+    Limpia de forma selectiva registros de prueba sin alterar el catálogo maestro
+    (áreas, salas, equipos, departamentos, logo), el Plan Anual programado,
+    las balizas configuradas, los perfiles de sensores, los usuarios ni las metas MTTR.
+    Compatible con SQLite local y PostgreSQL (Supabase).
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+
+    resumen = {
+        "db_type": db_type,
+        "tickets_eliminados": 0,
+        "fallas_eliminadas": 0,
+        "plan_reiniciados": 0,
+        "accesos_eliminados": 0,
+        "telemetria_eliminada": 0,
+    }
+
+    if limpiar_tickets_y_fallas:
+        c.execute("SELECT COUNT(*) FROM tickets")
+        resumen["tickets_eliminados"] = int(c.fetchone()[0] or 0)
+        c.execute("SELECT COUNT(*) FROM historial_fallas")
+        resumen["fallas_eliminadas"] = int(c.fetchone()[0] or 0)
+
+        c.execute("DELETE FROM tickets")
+        c.execute("DELETE FROM historial_fallas")
+        c.execute("""
+            UPDATE matriz_solicitudes
+            SET creadas = 0,
+                resueltas = 0,
+                prev_realizados = 0,
+                corr_realizados = 0
+        """)
+
+    if reiniciar_ejecutados_plan:
+        c.execute("SELECT COUNT(*) FROM plan_mantenimiento_items WHERE estado = 'Ejecutado'")
+        resumen["plan_reiniciados"] = int(c.fetchone()[0] or 0)
+        c.execute("UPDATE plan_mantenimiento_items SET estado = 'Pendiente' WHERE estado != 'Pendiente'")
+
+    # Resincronizar Prev. Prog. y Prev. Realizados de todos los años con Plan Anual vigente
+    if limpiar_tickets_y_fallas or reiniciar_ejecutados_plan:
+        c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
+        anios_plan = [r[0] for r in c.fetchall()]
+        for anio in anios_plan:
+            _sync_matriz_prev_programados_conn(c, db_type, anio)
+
+    if limpiar_accesos:
+        c.execute("SELECT COUNT(*) FROM login_history")
+        resumen["accesos_eliminados"] = int(c.fetchone()[0] or 0)
+        c.execute("DELETE FROM login_history")
+
+    if limpiar_telemetria_hist:
+        c.execute("SELECT COUNT(*) FROM telemetria_equipos")
+        resumen["telemetria_eliminada"] = int(c.fetchone()[0] or 0)
+        c.execute("DELETE FROM telemetria_equipos")
+
+    conn.commit()
+    conn.close()
+    return resumen
+
+
+# ==============================================================================
+# EDICIÓN EN CASCADA DE REGISTROS MAESTROS (EQUIPO, SALA, ÁREA, DEPARTAMENTO)
+# ==============================================================================
+
+def _asegurar_fila_matriz_conn(c, db_type, anio, mes, area):
+    ph = _ph(db_type)
+    if db_type == "postgres":
+        c.execute(f"""
+            INSERT INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+            VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+            ON CONFLICT (anio, mes, area) DO NOTHING
+        """, (anio, mes, area))
+    else:
+        c.execute(f"""
+            INSERT OR IGNORE INTO matriz_solicitudes (anio, mes, area, creadas, resueltas, prev_programados, prev_realizados, corr_realizados)
+            VALUES ({ph}, {ph}, {ph}, 0, 0, 0, 0, 0)
+        """, (anio, mes, area))
+
+
+def update_equipo_maestro_cascada(
+    old_area, old_nombre, old_codigo, old_sala,
+    new_area, new_nombre, new_codigo, new_sala, new_perfil
+):
+    """
+    Edita un equipo del catálogo maestro y propaga los cambios a tickets, historial de fallas,
+    plan anual de mantenimiento, balizas IoT y telemetría sin perder historial.
+    """
+    new_area = (new_area or "").strip()
+    new_nombre = (new_nombre or "").strip()
+    new_codigo = (new_codigo or "").strip()
+    new_sala = (new_sala or "").strip()
+    new_perfil = (new_perfil or "motor").strip() or "motor"
+    old_sala = (old_sala or "").strip()
+    old_codigo = (old_codigo or "").strip()
+
+    if not new_nombre:
+        return False, "El nombre del equipo no puede estar vacío."
+    if not new_area:
+        return False, "Selecciona un área válida."
+
+    cfg = get_config()
+    eqs_old = cfg.get("equiposPorArea", {}).get(old_area, [])
+    idx_target = None
+    for i, e in enumerate(eqs_old):
+        if (
+            e.get("nombre", "") == old_nombre
+            and (e.get("codigo", "") or "") == old_codigo
+            and (e.get("sala", "") or "") == old_sala
+        ):
+            idx_target = i
+            break
+    if idx_target is None:
+        return False, "No se encontró el equipo original en el catálogo."
+
+    # Validar duplicado en el área destino (excluyendo el propio equipo editado)
+    eqs_dest = cfg.setdefault("equiposPorArea", {}).setdefault(new_area, [])
+    for i, e in enumerate(eqs_dest):
+        if new_area == old_area and i == idx_target:
+            continue
+        if e.get("nombre", "").strip().lower() == new_nombre.lower() and (e.get("sala", "") or "").strip().lower() == new_sala.lower():
+            return False, f"Ya existe otro equipo llamado '{new_nombre}' en esa misma área y sala."
+
+    # Detectar si existía otro equipo con el mismo nombre en old_area (para afinar filtro SQL)
+    mismo_nombre_en_area = sum(
+        1 for e in eqs_old if e.get("nombre", "").strip().lower() == old_nombre.strip().lower()
+    ) > 1
+
+    # Actualizar catálogo maestro (conservando posición si permanece en la misma área)
+    nuevo_obj = {
+        "nombre": new_nombre,
+        "codigo": new_codigo,
+        "sala": new_sala,
+        "perfil": new_perfil,
+    }
+    if new_area == old_area:
+        eqs_old[idx_target] = nuevo_obj
+    else:
+        eqs_old.pop(idx_target)
+        eqs_dest.append(nuevo_obj)
+        if new_sala and new_sala not in cfg.setdefault("salasPorArea", {}).setdefault(new_area, []):
+            cfg["salasPorArea"][new_area].append(new_sala)
+
+    save_config(cfg)
+
+    # Propagar cambios en cascada en todas las tablas operativas
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    where_base = f"area = {ph} AND LOWER(equipo) = LOWER({ph})"
+    params_base = [old_area, old_nombre]
+    if mismo_nombre_en_area and old_sala:
+        where_base += f" AND sala = {ph}"
+        params_base.append(old_sala)
+
+    # Si el equipo cambió de área, ajustar contadores de matriz_solicitudes de tickets movidos
+    if new_area != old_area:
+        c.execute(f"SELECT anio, mes, estado, tipo_tarea FROM tickets WHERE {where_base}", tuple(params_base))
+        moved_tkts = c.fetchall()
+        delta_map = {}
+        for t_anio, t_mes, t_est, t_tipo in moved_tkts:
+            k = (t_anio, t_mes)
+            d = delta_map.setdefault(k, [0, 0, 0])  # creadas, resueltas, corr_realizados
+            d[0] += 1
+            if t_est == "Cerrado":
+                d[1] += 1
+                if t_tipo == "Correctivo":
+                    d[2] += 1
+        for (t_anio, t_mes), (dc, dr, dcorr) in delta_map.items():
+            _asegurar_fila_matriz_conn(c, db_type, t_anio, t_mes, new_area)
+            c.execute(f"""
+                UPDATE matriz_solicitudes
+                SET creadas = CASE WHEN creadas >= {ph} THEN creadas - {ph} ELSE 0 END,
+                    resueltas = CASE WHEN resueltas >= {ph} THEN resueltas - {ph} ELSE 0 END,
+                    corr_realizados = CASE WHEN corr_realizados >= {ph} THEN corr_realizados - {ph} ELSE 0 END
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+            """, (dc, dc, dr, dr, dcorr, dcorr, t_anio, t_mes, old_area))
+            c.execute(f"""
+                UPDATE matriz_solicitudes
+                SET creadas = creadas + {ph},
+                    resueltas = resueltas + {ph},
+                    corr_realizados = corr_realizados + {ph}
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+            """, (dc, dr, dcorr, t_anio, t_mes, new_area))
+
+    def _run_upd(table, include_perfil=False, update_empty_sala=False):
+        set_parts = [f"area = {ph}", f"equipo = {ph}", f"codigo_equipo = {ph}"]
+        vals = [new_area, new_nombre, new_codigo]
+        if new_sala != old_sala and (new_sala != "" or update_empty_sala):
+            set_parts.append(f"sala = {ph}")
+            vals.append(new_sala)
+        if include_perfil:
+            set_parts.append(f"perfil_equipo = {ph}")
+            vals.append(new_perfil)
+        c.execute(f"UPDATE {table} SET {', '.join(set_parts)} WHERE {where_base}", tuple(vals + params_base))
+        return max(0, c.rowcount or 0)
+
+    n_tkts = _run_upd("tickets", include_perfil=False, update_empty_sala=False)
+    n_fallas = _run_upd("historial_fallas", include_perfil=False, update_empty_sala=False)
+    n_plan = _run_upd("plan_mantenimiento_items", include_perfil=False, update_empty_sala=True)
+    n_blz = _run_upd("balizas_config", include_perfil=True, update_empty_sala=True)
+    _run_upd("telemetria_equipos", include_perfil=True, update_empty_sala=True)
+
+    # Resincronizar matriz y listas de plan para todos los años con programación
+    c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
+    anios_sync = [r[0] for r in c.fetchall()]
+    for a_s in anios_sync:
+        _sync_matriz_prev_programados_conn(c, db_type, a_s, area=old_area)
+        if new_area != old_area:
+            _sync_matriz_prev_programados_conn(c, db_type, a_s, area=new_area)
+
+    conn.commit()
+    conn.close()
+
+    detalles = []
+    if n_tkts:
+        detalles.append(f"{n_tkts} ticket(s)")
+    if n_fallas:
+        detalles.append(f"{n_fallas} avería(s)")
+    if n_plan:
+        detalles.append(f"{n_plan} tarea(s) del plan")
+    if n_blz:
+        detalles.append(f"{n_blz} baliza(s)")
+    sufijo = f" (historial sincronizado: {', '.join(detalles)})" if detalles else ""
+    return True, f"Equipo '{new_nombre}' actualizado correctamente{sufijo}."
+
+
+def rename_sala_cascada(area, old_sala, new_sala):
+    """Renombra una sala dentro de un área y actualiza todos los equipos e historiales asociados."""
+    area = (area or "").strip()
+    old_sala = (old_sala or "").strip()
+    new_sala = (new_sala or "").strip()
+
+    if not new_sala:
+        return False, "El nombre de la sala no puede estar vacío."
+    if new_sala == old_sala:
+        return True, "No se realizaron cambios en la sala."
+
+    cfg = get_config()
+    salas = cfg.get("salasPorArea", {}).get(area, [])
+    if old_sala not in salas:
+        return False, "No se encontró la sala original en esta área."
+
+    if any(s.strip().lower() == new_sala.lower() and s != old_sala for s in salas):
+        return False, f"Ya existe una sala llamada '{new_sala}' en el área '{area}'."
+
+    # Reemplazar en su misma posición
+    cfg["salasPorArea"][area] = [new_sala if s == old_sala else s for s in salas]
+
+    # Actualizar la sala en todos los equipos de esa área dentro del catálogo
+    n_eqs_cfg = 0
+    for eq in cfg.get("equiposPorArea", {}).get(area, []):
+        if (eq.get("sala") or "").strip() == old_sala:
+            eq["sala"] = new_sala
+            n_eqs_cfg += 1
+    save_config(cfg)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    tot_bd = 0
+    for tbl in ("tickets", "historial_fallas", "plan_mantenimiento_items", "balizas_config", "telemetria_equipos"):
+        c.execute(
+            f"UPDATE {tbl} SET sala = {ph} WHERE area = {ph} AND sala = {ph}",
+            (new_sala, area, old_sala)
+        )
+        if tbl != "telemetria_equipos":
+            tot_bd += max(0, c.rowcount or 0)
+
+    conn.commit()
+    conn.close()
+
+    det = []
+    if n_eqs_cfg:
+        det.append(f"{n_eqs_cfg} equipo(s) en catálogo")
+    if tot_bd:
+        det.append(f"{tot_bd} registro(s) históricos")
+    suf = f" ({', '.join(det)} actualizados)" if det else ""
+    return True, f"Sala renombrada de '{old_sala}' a '{new_sala}'{suf}."
+
+
+def rename_area_cascada(old_area, new_area):
+    """Renombra un área del catálogo maestro y propaga el cambio a todas las tablas operativas y KPIs."""
+    old_area = (old_area or "").strip()
+    new_area = (new_area or "").strip()
+
+    if not new_area:
+        return False, "El nombre del área no puede estar vacío."
+    if new_area == old_area:
+        return True, "No se realizaron cambios en el área."
+
+    cfg = get_config()
+    eq_map = cfg.get("equiposPorArea", {})
+    salas_map = cfg.get("salasPorArea", {})
+    if old_area not in eq_map:
+        return False, "No se encontró el área original en el catálogo."
+
+    if any(a.strip().lower() == new_area.lower() and a != old_area for a in eq_map.keys()):
+        return False, f"Ya existe un área llamada '{new_area}'."
+
+    # Reconstruir diccionarios conservando el orden exacto de áreas
+    new_eq_map = {}
+    for k, v in eq_map.items():
+        new_eq_map[new_area if k == old_area else k] = v
+    new_salas_map = {}
+    for k, v in salas_map.items():
+        new_salas_map[new_area if k == old_area else k] = v
+    if new_area not in new_salas_map:
+        new_salas_map[new_area] = []
+
+    cfg["equiposPorArea"] = new_eq_map
+    cfg["salasPorArea"] = new_salas_map
+    save_config(cfg)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    # 1. matriz_solicitudes (manejar posibles filas huérfanas con new_area)
+    c.execute(f"""
+        SELECT anio, mes, creadas, resueltas, prev_programados, prev_realizados, corr_realizados
+        FROM matriz_solicitudes WHERE area = {ph}
+    """, (old_area,))
+    old_mat_rows = c.fetchall()
+    for anio, mes, cre, res, pp, pr, cr in old_mat_rows:
+        c.execute(
+            f"SELECT COUNT(*) FROM matriz_solicitudes WHERE anio = {ph} AND mes = {ph} AND area = {ph}",
+            (anio, mes, new_area)
+        )
+        if c.fetchone()[0] > 0:
+            c.execute(f"""
+                UPDATE matriz_solicitudes
+                SET creadas = creadas + {ph},
+                    resueltas = resueltas + {ph},
+                    prev_programados = prev_programados + {ph},
+                    prev_realizados = prev_realizados + {ph},
+                    corr_realizados = corr_realizados + {ph}
+                WHERE anio = {ph} AND mes = {ph} AND area = {ph}
+            """, (cre, res, pp, pr, cr, anio, mes, new_area))
+            c.execute(
+                f"DELETE FROM matriz_solicitudes WHERE anio = {ph} AND mes = {ph} AND area = {ph}",
+                (anio, mes, old_area)
+            )
+        else:
+            c.execute(
+                f"UPDATE matriz_solicitudes SET area = {ph} WHERE anio = {ph} AND mes = {ph} AND area = {ph}",
+                (new_area, anio, mes, old_area)
+            )
+
+    # 2. plan_equipos_seleccionados (PK: anio, mes, area)
+    c.execute(f"SELECT anio, mes, equipos_json FROM plan_equipos_seleccionados WHERE area = {ph}", (old_area,))
+    for anio, mes, eq_j in c.fetchall():
+        c.execute(
+            f"DELETE FROM plan_equipos_seleccionados WHERE anio = {ph} AND mes = {ph} AND area = {ph}",
+            (anio, mes, new_area)
+        )
+        c.execute(
+            f"UPDATE plan_equipos_seleccionados SET area = {ph} WHERE anio = {ph} AND mes = {ph} AND area = {ph}",
+            (new_area, anio, mes, old_area)
+        )
+
+    # 3. parametros (Meta MTTR por área)
+    c.execute(f"SELECT meta_mttr FROM parametros WHERE scope = {ph}", (old_area,))
+    row_meta = c.fetchone()
+    if row_meta is not None:
+        c.execute(f"DELETE FROM parametros WHERE scope = {ph}", (new_area,))
+        c.execute(f"UPDATE parametros SET scope = {ph} WHERE scope = {ph}", (new_area, old_area))
+
+    # 4. Resto de tablas operativas
+    conteos = {}
+    for tbl in ("tickets", "historial_fallas", "plan_mantenimiento_items", "balizas_config", "telemetria_equipos"):
+        c.execute(f"UPDATE {tbl} SET area = {ph} WHERE area = {ph}", (new_area, old_area))
+        conteos[tbl] = max(0, c.rowcount or 0)
+
+    # Resincronizar plan anual
+    c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
+    for (a_sync,) in c.fetchall():
+        _sync_matriz_prev_programados_conn(c, db_type, a_sync, area=new_area)
+
+    conn.commit()
+    conn.close()
+
+    det = []
+    if conteos.get("tickets"):
+        det.append(f"{conteos['tickets']} ticket(s)")
+    if conteos.get("historial_fallas"):
+        det.append(f"{conteos['historial_fallas']} avería(s)")
+    if conteos.get("plan_mantenimiento_items"):
+        det.append(f"{conteos['plan_mantenimiento_items']} tarea(s) del plan")
+    if conteos.get("balizas_config"):
+        det.append(f"{conteos['balizas_config']} baliza(s)")
+    suf = f" (historial sincronizado: {', '.join(det)})" if det else ""
+    return True, f"Área renombrada de '{old_area}' a '{new_area}'{suf}."
+
+
+def rename_departamento_cascada(old_dept, new_dept):
+    """Renombra un departamento del catálogo maestro y actualiza usuarios, historial de accesos y tickets."""
+    old_dept = (old_dept or "").strip()
+    new_dept = (new_dept or "").strip()
+
+    if not new_dept:
+        return False, "El nombre del departamento no puede estar vacío."
+    if new_dept == old_dept:
+        return True, "No se realizaron cambios en el departamento."
+
+    cfg = get_config()
+    deptos = cfg.get("departamentos", [])
+    if old_dept not in deptos:
+        return False, "No se encontró el departamento original."
+
+    if any(d.strip().lower() == new_dept.lower() and d != old_dept for d in deptos):
+        return False, f"Ya existe un departamento llamado '{new_dept}'."
+
+    cfg["departamentos"] = [new_dept if d == old_dept else d for d in deptos]
+    save_config(cfg)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    c.execute(f"UPDATE users SET departamento = {ph} WHERE departamento = {ph}", (new_dept, old_dept))
+    n_users = max(0, c.rowcount or 0)
+    c.execute(f"UPDATE login_history SET departamento = {ph} WHERE departamento = {ph}", (new_dept, old_dept))
+    c.execute(f"UPDATE tickets SET origen = {ph} WHERE origen = {ph}", (new_dept, old_dept))
+    n_tkts = max(0, c.rowcount or 0)
+
+    conn.commit()
+    conn.close()
+
+    det = []
+    if n_users:
+        det.append(f"{n_users} usuario(s)")
+    if n_tkts:
+        det.append(f"{n_tkts} ticket(s)")
+    suf = f" (sincronizado en {', '.join(det)})" if det else ""
+    return True, f"Departamento renombrado de '{old_dept}' a '{new_dept}'{suf}."
+
+
+# ==============================================================================
+# AUTOPROGRAMACIÓN INTELIGENTE DE MANTENIMIENTO (CRUCE PRODUCCIÓN × MANTENIMIENTO)
+# Soporta Formato 1 (Lista de Corridas con Fechas) y Formato 2 (Tabla Matriz Días 1–31)
+# Capacidad por defecto: 5 técnicos simultáneos | L–V 08:00–17:00 + Sáb/Dom 08:00–17:00
+# ==============================================================================
+
+DEFAULT_TECNICOS_SIMULTANEOS = 5
+
+DEFAULT_DURACION_PM = {
+    "W": 1.0,  # Semanal
+    "M": 2.0,  # Mensual
+    "B": 3.0,  # Bimensual
+    "T": 4.0,  # Trimestral
+    "S": 6.0,  # Semestral
+    "A": 8.0,  # Anual
+    "P": 2.0,  # Preventivo genérico
+}
+
+DIAS_SEMANA_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+DIAS_SEMANA_LARGO_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+
+
+def mes_a_numero(mes_str):
+    if mes_str in NOMBRES_MESES:
+        return NOMBRES_MESES.index(mes_str) + 1
+    det = _detectar_mes_header(mes_str)
+    if det in NOMBRES_MESES:
+        return NOMBRES_MESES.index(det) + 1
+    return 1
+
+
+def formatear_fecha_corta_es(fecha_iso):
+    """Convierte '2026-11-11' en 'Mié 11 Nov'."""
+    if not fecha_iso:
+        return ""
+    try:
+        dt = datetime.strptime(str(fecha_iso).strip()[:10], "%Y-%m-%d")
+        return f"{DIAS_SEMANA_ES[dt.weekday()]} {dt.day:02d} {NOMBRES_MESES[dt.month - 1]}"
+    except Exception:
+        return str(fecha_iso)
+
+
+def _hora_str_a_float(h_val, default_val=None):
+    """Convierte '08:00', '8:30 AM', '1:30 PM', '17:00', datetime.time o número Excel a horas decimales (0.0–24.0)."""
+    if h_val is None or h_val == "":
+        return default_val
+    if isinstance(h_val, datetime):
+        return round(h_val.hour + h_val.minute / 60.0, 2)
+    if isinstance(h_val, time):
+        return round(h_val.hour + h_val.minute / 60.0, 2)
+    if isinstance(h_val, (int, float)):
+        v = float(h_val)
+        if 0.0 <= v < 1.0:
+            return round(v * 24.0, 2)
+        if 0.0 <= v <= 24.0:
+            return round(v, 2)
+        return default_val
+
+    s = str(h_val).strip().upper()
+    if not s or s in ("NAN", "NONE", "-"):
+        return default_val
+
+    m_ampm = re.match(r"^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(AM|PM)$", s)
+    if m_ampm:
+        hh = int(m_ampm.group(1))
+        mm = int(m_ampm.group(2) or 0)
+        per = m_ampm.group(3)
+        if per == "PM" and hh != 12:
+            hh += 12
+        elif per == "AM" and hh == 12:
+            hh = 0
+        return round(hh + mm / 60.0, 2)
+
+    m_24 = re.match(r"^(\d{1,2})(?::(\d{2}))?(?::\d{2})?$", s)
+    if m_24:
+        hh = int(m_24.group(1))
+        mm = int(m_24.group(2) or 0)
+        if 0 <= hh <= 24 and 0 <= mm < 60:
+            return round(hh + mm / 60.0, 2)
+    return default_val
+
+
+def _float_a_hora_str(h_float):
+    """Convierte 8.5 -> '08:30', 17.0 -> '17:00'."""
+    h_clamped = max(0.0, min(24.0, float(h_float)))
+    hh = int(h_clamped)
+    mm = int(round((h_clamped - hh) * 60))
+    if mm == 60:
+        hh += 1
+        mm = 0
+    return f"{hh:02d}:{mm:02d}"
+
+
+def _parse_fecha_celda(val, anio_ref=None, mes_ref_num=None):
+    """Interpreta fechas de Excel o texto ('02/11/2026', '2026-11-02', '02-11-26', '11 Nov', etc.) -> date o None."""
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "none", "-"):
+        return None
+    # Quitar parte de hora si viene pegada '2026-11-02 08:00:00'
+    s_date = s.split(" ")[0].strip()
+
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y", "%Y/%m/%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(s_date, fmt).date()
+        except Exception:
+            continue
+
+    # Formato corto tipo '02/11' usando anio_ref
+    m_dm = re.match(r"^(\d{1,2})[/-](\d{1,2})$", s_date)
+    if m_dm and anio_ref:
+        try:
+            return date(int(anio_ref), int(m_dm.group(2)), int(m_dm.group(1)))
+        except Exception:
+            pass
+    return None
+
+
+def _parse_celda_bloqueo_matriz(raw_val):
+    """
+    Interpreta el valor de una celda en el Formato 2 (Tabla Matriz Días 1–31).
+    Retorna lista de tuplas (hora_ini_str, hora_fin_str, etiqueta_actividad) o [] si el día está libre.
+    """
+    if raw_val is None:
+        return []
+    txt_raw = " ".join(str(raw_val).strip().split())
+    norm = _norm_txt_plan(txt_raw)
+    if not norm or norm in ("nan", "none", "-", "--", "0", "libre", "disponible", "no", "sin actividad", "vacío", "vacio"):
+        return []
+
+    # Rango horario explícito ej. '08:00-12:00', '8-14', '09:00 a 15:00'
+    m_rng = re.search(r"(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|a|al|hasta)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", txt_raw, re.I)
+    if m_rng:
+        h1 = _hora_str_a_float(m_rng.group(1))
+        h2 = _hora_str_a_float(m_rng.group(2))
+        if h1 is not None and h2 is not None and h2 > h1:
+            return [(_float_a_hora_str(h1), _float_a_hora_str(h2), txt_raw)]
+
+    # Medio turno mañana (AM)
+    if norm in ("am", "manana", "turno am", "t1 am", "medio dia am"):
+        return [("08:00", "12:00", f"Producción ({txt_raw})")]
+
+    # Medio turno tarde (PM)
+    if norm in ("pm", "tarde", "turno pm", "t2 pm", "medio dia pm"):
+        return [("13:00", "17:00", f"Producción ({txt_raw})")]
+
+    # Cualquier otra marca (X, L-104, Lote, T1, Limpieza, Ocupado, etc.) bloquea jornada completa 08:00–17:00
+    etiqueta = "Producción programada" if norm in ("x", "si", "1", "ocupado") else txt_raw
+    return [("08:00", "17:00", etiqueta)]
+
+
+def _detectar_dia_header_matriz(cell_val, anio_ref, mes_num):
+    """Detecta si un encabezado de columna corresponde a un día del mes (1..31)."""
+    if cell_val is None or cell_val == "":
+        return None
+    if isinstance(cell_val, datetime):
+        if cell_val.month == mes_num and cell_val.year == int(anio_ref):
+            return cell_val.day
+        return cell_val.day if 1 <= cell_val.day <= 31 else None
+    if isinstance(cell_val, date):
+        if cell_val.month == mes_num and cell_val.year == int(anio_ref):
+            return cell_val.day
+        return cell_val.day if 1 <= cell_val.day <= 31 else None
+    if isinstance(cell_val, (int, float)):
+        iv = int(cell_val)
+        if float(cell_val) == float(iv) and 1 <= iv <= 31:
+            return iv
+        return None
+
+    s = str(cell_val).strip()
+    # Ej: '1', '01', '7 (Sáb)', 'Dia 12', '15-Nov', 'Lun 02'
+    m1 = re.match(r"^(?:d[ií]a\s*)?0?([1-9]|[12]\d|3[01])(?:\s*[\(\-/\s].*)?$", s, re.I)
+    if m1:
+        return int(m1.group(1))
+    m2 = re.match(r"^(?:lun|mar|mi[eé]|jue|vie|s[aá]b|dom)[a-z\.]*\s+0?([1-9]|[12]\d|3[01])$", s, re.I)
+    if m2:
+        return int(m2.group(1))
+    return None
+
+
+def parse_programa_produccion_archivo(file_bytes, filename, anio_ref, mes_ref):
+    """
+    Lee el archivo de actividades de Producción (.xlsx/.xlsm/.csv) detectando automáticamente:
+      - Formato 1: Lista de Corridas con Fechas (Fecha Inicio, Fecha Fin, Hora Inicio, Hora Fin, Área, Sala, Código, Equipo, Actividad/Lote)
+      - Formato 2: Tabla Matriz Días 1–31 (Código, Equipo/Sala, Área, columnas 1..31 con X, Lote, AM, PM o rango horario)
+    """
+    ext = os.path.splitext(filename or "")[1].lower()
+    rows_matrix = []
+
+    if ext in (".xlsx", ".xlsm"):
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(file_bytes), data_only=True)
+        ws = wb.active
+        merged_value_map = {}
+        for rng in ws.merged_cells.ranges:
+            top_val = ws.cell(rng.min_row, rng.min_col).value
+            for rr in range(rng.min_row, rng.max_row + 1):
+                for cc in range(rng.min_col, rng.max_col + 1):
+                    if rr != rng.min_row or cc != rng.min_col:
+                        merged_value_map[(rr - 1, cc - 1)] = (rng.min_row - 1, rng.min_col - 1, top_val)
+
+        max_r = ws.max_row or 0
+        max_c = ws.max_column or 0
+        for r_i in range(max_r):
+            row_vals = []
+            for c_i in range(max_c):
+                val = ws.cell(r_i + 1, c_i + 1).value
+                if val is None and (r_i, c_i) in merged_value_map:
+                    src_r, src_c, src_val = merged_value_map[(r_i, c_i)]
+                    if src_c == c_i and src_r != r_i:
+                        val = src_val
+                row_vals.append(val)
+            rows_matrix.append(row_vals)
+    elif ext == ".csv":
+        import csv
+        import io
+        text_decoded = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1", "cp1252"):
+            try:
+                text_decoded = file_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if text_decoded is None:
+            return {"ok": False, "error": "No se pudo decodificar el archivo CSV."}
+        sample = text_decoded[:2048]
+        delim = ";" if sample.count(";") > sample.count(",") else ","
+        reader = csv.reader(io.StringIO(text_decoded), delimiter=delim)
+        rows_matrix = [list(r) for r in reader]
+    else:
+        return {"ok": False, "error": "Formato no soportado. Adjunta un archivo Excel (.xlsx) o CSV (.csv)."}
+
+    if not rows_matrix:
+        return {"ok": False, "error": "El archivo de Producción está vacío."}
+
+    anio_int = int(str(anio_ref).strip())
+    mes_num = mes_a_numero(mes_ref)
+    ultimo_dia_mes = calendar.monthrange(anio_int, mes_num)[1]
+    fecha_mes_ini = date(anio_int, mes_num, 1)
+    fecha_mes_fin = date(anio_int, mes_num, ultimo_dia_mes)
+
+    # --- DETECCIÓN AUTOMÁTICA DE FORMATO ---
+    # 1) Buscar encabezado de Matriz Días 1–31 (>= 5 columnas de días numéricos distintos)
+    matriz_hdr_idx = None
+    best_days_map = {}
+    for r_i, row in enumerate(rows_matrix[:25]):
+        d_map = {}
+        for c_i, val in enumerate(row):
+            d_num = _detectar_dia_header_matriz(val, anio_int, mes_num)
+            if d_num is not None and d_num not in d_map.values():
+                d_map[c_i] = d_num
+        if len(d_map) >= 5 and len(d_map) > len(best_days_map):
+            best_days_map = d_map
+            matriz_hdr_idx = r_i
+
+    # 2) Buscar encabezado de Lista de Corridas con Fechas
+    lista_hdr_idx = None
+    lista_col_map = {}
+    aliases_lista = {
+        "fecha_ini": ("fecha inicio", "fecha_inicio", "f. inicio", "fecha", "inicio", "fecha corrida", "date", "start date"),
+        "fecha_fin": ("fecha fin", "fecha_fin", "f. fin", "fin", "fecha termino", "end date"),
+        "hora_ini": ("hora inicio", "hora_inicio", "h. inicio", "desde", "start time"),
+        "hora_fin": ("hora fin", "hora_fin", "h. fin", "hasta", "end time"),
+        "area": ("area", "sector", "zona", "departamento", "linea"),
+        "sala": ("sala", "ubicacion", "sala / ubicacion", "cuarto", "localizacion"),
+        "codigo": ("codigo", "cod", "cod.", "codigo equipo", "cod. equipo", "tag", "id equipo"),
+        "equipo": ("equipo", "equipo / sala", "descripcion", "maquina", "activo", "equipo / maquina"),
+        "actividad": ("actividad / lote", "actividad", "lote", "lote / actividad", "orden", "producto", "observaciones", "detalle"),
+    }
+    for r_i, row in enumerate(rows_matrix[:25]):
+        cmap = {k: None for k in aliases_lista}
+        for c_i, val in enumerate(row):
+            nv = _norm_txt_plan(val)
+            if not nv:
+                continue
+            for field, keys in aliases_lista.items():
+                if cmap[field] is not None:
+                    continue
+                if nv in keys or any(nv.startswith(k + " ") for k in keys):
+                    cmap[field] = c_i
+        if cmap["fecha_ini"] is not None and (cmap["equipo"] is not None or cmap["codigo"] is not None or cmap["sala"] is not None or cmap["area"] is not None):
+            lista_hdr_idx = r_i
+            lista_col_map = cmap
+            break
+
+    bloqueos = []
+    filas_fuera_mes = 0
+
+    # --- PROCESAR FORMATO 1: LISTA DE CORRIDAS CON FECHAS ---
+    if lista_hdr_idx is not None and (matriz_hdr_idx is None or len(best_days_map) < 7):
+        formato = "Lista de Corridas con Fechas"
+        for r_i in range(lista_hdr_idx + 1, len(rows_matrix)):
+            row = rows_matrix[r_i]
+            if not row or all(v is None or str(v).strip() == "" for v in row):
+                continue
+
+            def _get_l(field):
+                idx = lista_col_map.get(field)
+                if idx is None or idx >= len(row) or row[idx] is None:
+                    return ""
+                return " ".join(str(row[idx]).strip().split())
+
+            def _get_raw(field):
+                idx = lista_col_map.get(field)
+                if idx is None or idx >= len(row):
+                    return None
+                return row[idx]
+
+            f_ini = _parse_fecha_celda(_get_raw("fecha_ini"), anio_int, mes_num)
+            if f_ini is None:
+                continue
+            f_fin = _parse_fecha_celda(_get_raw("fecha_fin"), anio_int, mes_num) or f_ini
+            if f_fin < f_ini:
+                f_fin = f_ini
+
+            # Comprobar solapamiento con el mes objetivo
+            if f_fin < fecha_mes_ini or f_ini > fecha_mes_fin:
+                filas_fuera_mes += 1
+                continue
+
+            h_ini_raw = _get_raw("hora_ini")
+            h_fin_raw = _get_raw("hora_fin")
+            h_ini_txt = _norm_txt_plan(h_ini_raw)
+            if h_ini_txt in ("am", "manana"):
+                h1_f, h2_f = 8.0, 12.0
+            elif h_ini_txt in ("pm", "tarde"):
+                h1_f, h2_f = 13.0, 17.0
+            else:
+                h1_f = _hora_str_a_float(h_ini_raw, 8.0)
+                h2_f = _hora_str_a_float(h_fin_raw, 17.0)
+                if h2_f <= h1_f:
+                    h1_f, h2_f = 8.0, 17.0
+
+            h1_s = _float_a_hora_str(h1_f)
+            h2_s = _float_a_hora_str(h2_f)
+
+            area_v = _get_l("area")
+            sala_v = _get_l("sala")
+            cod_v = _get_l("codigo")
+            eq_v = _get_l("equipo")
+            act_v = _get_l("actividad") or "Producción programada"
+
+            if not (eq_v or cod_v or sala_v or area_v):
+                continue
+
+            cur_d = max(f_ini, fecha_mes_ini)
+            end_d = min(f_fin, fecha_mes_fin)
+            while cur_d <= end_d:
+                bloqueos.append({
+                    "fecha": cur_d.strftime("%Y-%m-%d"),
+                    "hora_inicio": h1_s,
+                    "hora_fin": h2_s,
+                    "area": area_v,
+                    "sala": sala_v,
+                    "codigo_equipo": cod_v,
+                    "equipo": eq_v,
+                    "actividad": act_v,
+                    "origen_formato": formato,
+                })
+                cur_d += timedelta(days=1)
+
+    # --- PROCESAR FORMATO 2: TABLA MATRIZ DÍAS 1–31 ---
+    elif matriz_hdr_idx is not None:
+        formato = "Tabla Matriz Días 1–31"
+        header_row = rows_matrix[matriz_hdr_idx]
+        day_col_set = set(best_days_map.keys())
+        cmap_m = {"codigo": None, "equipo": None, "sala": None, "area": None}
+        aliases_m = {
+            "codigo": ("codigo", "cod", "cod.", "codigo equipo", "tag"),
+            "equipo": ("equipo / sala", "equipo", "descripcion", "activo", "maquina", "equipo / maquina"),
+            "sala": ("sala", "ubicacion", "sala / ubicacion", "cuarto"),
+            "area": ("area", "sector", "zona", "departamento", "linea"),
+        }
+        for c_i, val in enumerate(header_row):
+            if c_i in day_col_set:
+                continue
+            nv = _norm_txt_plan(val)
+            if not nv:
+                continue
+            for field, keys in aliases_m.items():
+                if cmap_m[field] is not None:
+                    continue
+                if nv in keys or any(nv.startswith(k + " ") for k in keys):
+                    cmap_m[field] = c_i
+
+        if cmap_m["equipo"] is None and cmap_m["codigo"] is None and cmap_m["sala"] is None:
+            return {
+                "ok": False,
+                "error": "Se detectaron columnas de días (1–31), pero falta la columna de 'Equipo', 'Código' o 'Sala'."
+            }
+
+        for r_i in range(matriz_hdr_idx + 1, len(rows_matrix)):
+            row = rows_matrix[r_i]
+            if not row or all(v is None or str(v).strip() == "" for v in row):
+                continue
+
+            def _get_m(field):
+                idx = cmap_m.get(field)
+                if idx is None or idx >= len(row) or row[idx] is None:
+                    return ""
+                return " ".join(str(row[idx]).strip().split())
+
+            cod_v = _get_m("codigo")
+            eq_v = _get_m("equipo")
+            sala_v = _get_m("sala")
+            area_v = _get_m("area")
+
+            n_cod = _norm_txt_plan(cod_v)
+            n_eq = _norm_txt_plan(eq_v)
+            if n_cod in ("leyenda", "codigo", "notas") or n_eq in ("leyenda", "equipo", "descripcion"):
+                continue
+            if not (cod_v or eq_v or sala_v or area_v):
+                continue
+
+            for c_i, d_num in best_days_map.items():
+                if d_num > ultimo_dia_mes or c_i >= len(row):
+                    continue
+                bloques_dia = _parse_celda_bloqueo_matriz(row[c_i])
+                if not bloques_dia:
+                    continue
+                f_iso = date(anio_int, mes_num, d_num).strftime("%Y-%m-%d")
+                for h1_s, h2_s, act_lbl in bloques_dia:
+                    bloqueos.append({
+                        "fecha": f_iso,
+                        "hora_inicio": h1_s,
+                        "hora_fin": h2_s,
+                        "area": area_v,
+                        "sala": sala_v,
+                        "codigo_equipo": cod_v,
+                        "equipo": eq_v,
+                        "actividad": act_lbl,
+                        "origen_formato": formato,
+                    })
+    else:
+        return {
+            "ok": False,
+            "error": (
+                "No se reconoció el formato del archivo de Producción. Asegúrate de usar el "
+                "Formato 1 (Lista de Corridas con 'Fecha Inicio' y 'Equipo') o el "
+                "Formato 2 (Tabla Matriz con columnas de días 1 al 31). Pulsa '📖 Ver Ejemplos de Formatos' para consultar las plantillas."
+            )
+        }
+
+    eqs_prod = {
+        (b.get("codigo_equipo", "").lower(), b.get("equipo", "").lower(), b.get("sala", "").lower())
+        for b in bloqueos
+    }
+    dias_act = {b["fecha"] for b in bloqueos}
+
+    return {
+        "ok": True,
+        "formato_detectado": formato,
+        "bloqueos": bloqueos,
+        "equipos_en_prod": len(eqs_prod),
+        "dias_con_actividad": len(dias_act),
+        "filas_fuera_de_mes": filas_fuera_mes,
+    }
+
+
+def get_produccion_bloqueos(anio, mes):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT id, anio, mes, fecha, hora_inicio, hora_fin, area, sala, codigo_equipo, equipo, actividad, origen_formato
+        FROM produccion_bloqueos
+        WHERE anio = {ph} AND mes = {ph}
+        ORDER BY fecha ASC, hora_inicio ASC, id ASC
+    """, (str(anio), mes))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def _bloqueo_aplica_a_equipo(bloq, item, bloquear_por_sala=False):
+    """Determina si una ventana ocupada de Producción bloquea al equipo indicado del Plan."""
+    b_cod = (bloq.get("codigo_equipo") or "").strip().lower()
+    i_cod = (item.get("codigo_equipo") or "").strip().lower()
+    if b_cod and i_cod and b_cod == i_cod:
+        return True
+
+    b_eq = _norm_txt_plan(bloq.get("equipo", ""))
+    i_eq = _norm_txt_plan(item.get("equipo", ""))
+    if b_eq and i_eq and b_eq == i_eq:
+        return True
+
+    b_sala = _norm_txt_plan(bloq.get("sala", ""))
+    i_sala = _norm_txt_plan(item.get("sala", ""))
+    b_area = _norm_txt_plan(bloq.get("area", ""))
+    i_area = _norm_txt_plan(item.get("area", ""))
+
+    # Si en Matriz 1–31 el usuario escribió el nombre de la sala en la columna 'Equipo / Sala'
+    if b_eq and i_sala and b_eq == i_sala:
+        if not b_area or not i_area or b_area == i_area:
+            return True
+
+    # Bloqueo por sala completa (si está activado o si Producción solo indicó sala sin equipo específico)
+    if b_sala and i_sala and b_sala == i_sala:
+        if bloquear_por_sala or (not b_eq and not b_cod):
+            if not b_area or not i_area or b_area == i_area:
+                return True
+
+    # Bloqueo a nivel de área completa (solo si Producción no especificó equipo ni sala)
+    if b_area and i_area and b_area == i_area and not b_eq and not b_cod and not b_sala:
+        return True
+
+    return False
+
+
+def _intervalos_se_solapan(a1, a2, b1, b2):
+    return (a1 < b2) and (b1 < a2)
+
+
+def _estimar_duracion_item(item, duraciones_pm=None):
+    dmap = dict(DEFAULT_DURACION_PM)
+    if duraciones_pm:
+        for k, v in duraciones_pm.items():
+            try:
+                dmap[k.upper()] = max(0.5, float(v))
+            except Exception:
+                pass
+    cods = [p.strip().upper() for p in str(item.get("codigo_frec") or "").split("+") if p.strip()]
+    if not cods:
+        cod_p, _ = parse_frecuencia_pm(item.get("tipo_pm", "M"))
+        cods = [p.strip().upper() for p in str(cod_p or "M").split("+") if p.strip()]
+    vals = [dmap.get(c, 2.0) for c in cods]
+    return round(max(vals) if vals else 2.0, 1)
+
+
+def _candidatos_horarios_dia(duracion_hrs, respetar_almuerzo=True):
+    """
+    Retorna lista de posibles franjas de trabajo dentro de 08:00–17:00 para una duración dada.
+    Cada candidato es (hora_ini_f, hora_fin_f, segmentos_trabajo) donde segmentos_trabajo
+    excluye la hora de almuerzo (12:00–13:00) si respetar_almuerzo=True.
+    """
+    dur = max(0.5, min(9.0 if not respetar_almuerzo else 8.0, float(duracion_hrs)))
+    cands = []
+    if respetar_almuerzo:
+        if dur <= 4.0:
+            # Mañana: 08:00..12:00 (pasos de 1 hora)
+            h = 8.0
+            while h + dur <= 12.0 + 1e-6:
+                cands.append((round(h, 2), round(h + dur, 2), [(round(h, 2), round(h + dur, 2))]))
+                h += 1.0
+            # Tarde: 13:00..17:00 (pasos de 1 hora)
+            h = 13.0
+            while h + dur <= 17.0 + 1e-6:
+                cands.append((round(h, 2), round(h + dur, 2), [(round(h, 2), round(h + dur, 2))]))
+                h += 1.0
+        else:
+            # Tareas largas (> 4h, ej. Semestral 6h o Anual 8h): cruzan almuerzo 12:00–13:00
+            # Ejemplo: 6h -> 08:00–15:00 (4h AM + 2h PM) o 10:00–17:00 (2h AM + 4h PM)
+            # Ejemplo: 8h -> 08:00–17:00 (4h AM + 4h PM)
+            am_min = max(1.0, dur - 4.0)
+            am_max = min(4.0, dur - 1.0)
+            am_hrs = am_max
+            while am_hrs >= am_min - 1e-6:
+                h_start = round(12.0 - am_hrs, 2)
+                pm_hrs = round(dur - am_hrs, 2)
+                h_end = round(13.0 + pm_hrs, 2)
+                if h_start >= 8.0 - 1e-6 and h_end <= 17.0 + 1e-6:
+                    cands.append((h_start, h_end, [(h_start, 12.0), (13.0, h_end)]))
+                am_hrs -= 1.0
+    else:
+        h = 8.0
+        while h + dur <= 17.0 + 1e-6:
+            cands.append((round(h, 2), round(h + dur, 2), [(round(h, 2), round(h + dur, 2))]))
+            h += 1.0
+    return cands
+
+
+def verificar_conflicto_produccion(anio, mes, item, fecha_str, hora_ini_str, hora_fin_str, bloquear_por_sala=False, bloqueos_cache=None):
+    """Retorna lista de conflictos con Producción para una fecha y franja horaria específicas."""
+    bloqueos = bloqueos_cache if bloqueos_cache is not None else get_produccion_bloqueos(anio, mes)
+    h1 = _hora_str_a_float(hora_ini_str, 8.0)
+    h2 = _hora_str_a_float(hora_fin_str, 17.0)
+    conflictos = []
+    for b in bloqueos:
+        if b.get("fecha") != fecha_str:
+            continue
+        if not _bloqueo_aplica_a_equipo(b, item, bloquear_por_sala=bloquear_por_sala):
+            continue
+        bh1 = _hora_str_a_float(b.get("hora_inicio"), 8.0)
+        bh2 = _hora_str_a_float(b.get("hora_fin"), 17.0)
+        if _intervalos_se_solapan(h1, h2, bh1, bh2):
+            conflictos.append(
+                f"{b.get('actividad') or 'Producción'} ({b.get('hora_inicio')}–{b.get('hora_fin')})"
+            )
+    return conflictos
+
+
+def generar_propuesta_agenda_mes(
+    anio,
+    mes,
+    bloqueos_prod=None,
+    num_tecnicos=DEFAULT_TECNICOS_SIMULTANEOS,
+    permitir_fines_semana=True,
+    respetar_almuerzo=True,
+    bloquear_por_sala=False,
+    duraciones_pm=None,
+    solo_sin_fecha=False,
+    priorizar_fds_mayores=False,
+):
+    """
+    Cruza los equipos programados del mes (plan_mantenimiento_items) contra las ventanas ocupadas
+    de Producción (bloqueos_prod) y asigna automáticamente fecha, hora exacta y técnico (1..N)
+    priorizando Lunes–Viernes 08:00–17:00 y usando Sábado/Domingo 08:00–17:00 cuando sea necesario.
+    Balancea la carga en todo el mes sin exceder el número de técnicos simultáneos.
+    """
+    anio_int = int(str(anio).strip())
+    mes_num = mes_a_numero(mes)
+    ultimo_dia = calendar.monthrange(anio_int, mes_num)[1]
+    n_tecs = max(1, int(num_tecnicos or DEFAULT_TECNICOS_SIMULTANEOS))
+
+    items_mes = get_plan_items(str(anio_int), mes)
+    if not items_mes:
+        return {
+            "ok": False,
+            "error": f"No hay equipos programados en el Plan de Mantenimiento para {mes} {anio_int}."
+        }
+
+    bloqueos = list(bloqueos_prod) if bloqueos_prod is not None else get_produccion_bloqueos(str(anio_int), mes)
+
+    # Construir calendario del mes
+    dias_lv = []
+    dias_fds = []
+    for d in range(1, ultimo_dia + 1):
+        dt = date(anio_int, mes_num, d)
+        f_iso = dt.strftime("%Y-%m-%d")
+        if dt.weekday() < 5:
+            dias_lv.append(f_iso)
+        else:
+            dias_fds.append(f_iso)
+
+    # Preindexar bloqueos por fecha para velocidad O(1)
+    bloqueos_por_fecha = {}
+    for b in bloqueos:
+        f_b = b.get("fecha", "")
+        if f_b:
+            bloqueos_por_fecha.setdefault(f_b, []).append(b)
+
+    # Control de ocupación por técnico y balanceo diario
+    tech_busy = {}       # (fecha, tech_idx) -> list[(seg_ini, seg_fin)]
+    day_task_count = {}  # fecha -> int
+    day_hours_sum = {}   # fecha -> float
+    tech_day_hours = {}  # (fecha, tech_idx) -> float
+    eq_busy = {}         # (fecha, eq_sig) -> list[(seg_ini, seg_fin)]
+
+    def _eq_sig(it):
+        return (
+            (it.get("codigo_equipo") or "").strip().lower(),
+            _norm_txt_plan(it.get("equipo", "")),
+            _norm_txt_plan(it.get("area", "")),
+        )
+
+    def _registrar_ocupacion(fecha, tech_idx, segs, dur_h, eq_s):
+        tech_busy.setdefault((fecha, tech_idx), []).extend(segs)
+        eq_busy.setdefault((fecha, eq_s), []).extend(segs)
+        day_task_count[fecha] = day_task_count.get(fecha, 0) + 1
+        day_hours_sum[fecha] = day_hours_sum.get(fecha, 0.0) + dur_h
+        tech_day_hours[(fecha, tech_idx)] = tech_day_hours.get((fecha, tech_idx), 0.0) + dur_h
+
+    asignaciones = {}  # item_id -> dict
+    por_agendar = []
+
+    # 1. Preservar los items ya ejecutados o (si solo_sin_fecha=True) ya agendados
+    for it in items_mes:
+        dur_h = _estimar_duracion_item(it, duraciones_pm)
+        ya_tiene_fecha = bool((it.get("fecha_programada") or "").strip() and (it.get("hora_inicio") or "").strip())
+        mantener = (it.get("estado") == "Ejecutado" and ya_tiene_fecha) or (solo_sin_fecha and ya_tiene_fecha)
+
+        if mantener:
+            f_prev = it["fecha_programada"]
+            h1_f = _hora_str_a_float(it["hora_inicio"], 8.0)
+            h2_f = _hora_str_a_float(it["hora_fin"], min(17.0, h1_f + dur_h))
+            t_slot = it.get("tecnico_slot") or "Técnico 1"
+            m_t = re.search(r"(\d+)", t_slot)
+            t_idx = int(m_t.group(1)) if m_t else 1
+            t_idx = max(1, min(n_tecs, t_idx))
+            _registrar_ocupacion(f_prev, t_idx, [(h1_f, h2_f)], max(0.5, h2_f - h1_f), _eq_sig(it))
+            asignaciones[it["id"]] = {
+                "item": it,
+                "id": it["id"],
+                "fecha_programada": f_prev,
+                "hora_inicio": it["hora_inicio"],
+                "hora_fin": it["hora_fin"],
+                "duracion_hrs": float(it.get("duracion_hrs") or dur_h),
+                "es_fin_de_semana": int(it.get("es_fin_de_semana") or 0),
+                "estado_agenda": it.get("estado_agenda") or ("Fin de semana" if int(it.get("es_fin_de_semana") or 0) else "Agendado"),
+                "tecnico_slot": t_slot,
+                "nota_agenda": it.get("nota_agenda") or "Conservado sin cambios",
+            }
+        else:
+            por_agendar.append((it, dur_h))
+
+    def _segmentos_libres_produccion(it, fecha, segs):
+        for b in bloqueos_por_fecha.get(fecha, []):
+            if not _bloqueo_aplica_a_equipo(b, it, bloquear_por_sala=bloquear_por_sala):
+                continue
+            bh1 = _hora_str_a_float(b.get("hora_inicio"), 8.0)
+            bh2 = _hora_str_a_float(b.get("hora_fin"), 17.0)
+            for s1, s2 in segs:
+                if _intervalos_se_solapan(s1, s2, bh1, bh2):
+                    return False
+        return True
+
+    def _contar_dias_libres_lv(it, dur_h):
+        cands = _candidatos_horarios_dia(dur_h, respetar_almuerzo=respetar_almuerzo)
+        libres = 0
+        for f_iso in dias_lv:
+            if any(_segmentos_libres_produccion(it, f_iso, segs) for _, _, segs in cands):
+                libres += 1
+        return libres
+
+    # 2. Ordenar por restricción (MRV: equipos con menos días libres primero) y luego por mayor duración
+    orden_trabajo = []
+    for it, dur_h in por_agendar:
+        n_libres_lv = _contar_dias_libres_lv(it, dur_h)
+        orden_trabajo.append((n_libres_lv, -dur_h, it["area"], it["equipo"], it, dur_h))
+    orden_trabajo.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+
+    def _buscar_mejor_slot(it, dur_h, dias_candidatos):
+        cands_h = _candidatos_horarios_dia(dur_h, respetar_almuerzo=respetar_almuerzo)
+        eq_s = _eq_sig(it)
+        mejor = None  # (score_tuple, fecha, h1, h2, segs, tech_idx)
+
+        for f_iso in dias_candidatos:
+            eq_intv = eq_busy.get((f_iso, eq_s), [])
+            for h1, h2, segs in cands_h:
+                if not _segmentos_libres_produccion(it, f_iso, segs):
+                    continue
+                # Evitar solapar mismo equipo en dos tareas a la vez
+                if any(_intervalos_se_solapan(s1, s2, e1, e2) for s1, s2 in segs for e1, e2 in eq_intv):
+                    continue
+                # Buscar el técnico disponible con menos carga ese día
+                for t_idx in range(1, n_tecs + 1):
+                    t_intv = tech_busy.get((f_iso, t_idx), [])
+                    if any(_intervalos_se_solapan(s1, s2, b1, b2) for s1, s2 in segs for b1, b2 in t_intv):
+                        continue
+                    score = (
+                        day_task_count.get(f_iso, 0),
+                        round(day_hours_sum.get(f_iso, 0.0), 1),
+                        round(tech_day_hours.get((f_iso, t_idx), 0.0), 1),
+                        f_iso,
+                        h1,
+                        t_idx,
+                    )
+                    if mejor is None or score < mejor[0]:
+                        mejor = (score, f_iso, h1, h2, segs, t_idx)
+                    break  # ya encontramos al menos un técnico libre para esta franja; evaluar otros días para balancear
+        return mejor
+
+    cnt_lv = 0
+    cnt_fds = 0
+    cnt_sin = 0
+
+    for n_libres_lv, _, _, _, it, dur_h in orden_trabajo:
+        cods_it = [p.strip().upper() for p in str(it.get("codigo_frec") or "").split("+") if p.strip()]
+        es_mayor_o_serv = ("A" in cods_it or "S" in cods_it or "servicio" in _norm_txt_plan(it.get("area", "")))
+
+        if priorizar_fds_mayores and permitir_fines_semana and es_mayor_o_serv:
+            orden_grupos = [(dias_fds, True), (dias_lv, False)]
+        elif permitir_fines_semana:
+            orden_grupos = [(dias_lv, False), (dias_fds, True)]
+        else:
+            orden_grupos = [(dias_lv, False)]
+
+        slot_elegido = None
+        es_fds_elegido = False
+        for grupo_dias, es_fds_flag in orden_grupos:
+            res_slot = _buscar_mejor_slot(it, dur_h, grupo_dias)
+            if res_slot is not None:
+                slot_elegido = res_slot
+                es_fds_elegido = es_fds_flag
+                break
+
+        if slot_elegido is not None:
+            _, f_sel, h1_sel, h2_sel, segs_sel, t_idx_sel = slot_elegido
+            _registrar_ocupacion(f_sel, t_idx_sel, segs_sel, dur_h, _eq_sig(it))
+            if es_fds_elegido:
+                cnt_fds += 1
+                est_ag = "Fin de semana"
+                nota = (
+                    "Priorizado en fin de semana (PM mayor / Servicios)"
+                    if (priorizar_fds_mayores and es_mayor_o_serv and n_libres_lv > 0)
+                    else "Sin hueco L–V por Producción o capacidad — asignado en fin de semana"
+                )
+            else:
+                cnt_lv += 1
+                est_ag = "Agendado"
+                nota = "Asignado automáticamente en horario laboral L–V"
+
+            asignaciones[it["id"]] = {
+                "item": it,
+                "id": it["id"],
+                "fecha_programada": f_sel,
+                "hora_inicio": _float_a_hora_str(h1_sel),
+                "hora_fin": _float_a_hora_str(h2_sel),
+                "duracion_hrs": dur_h,
+                "es_fin_de_semana": 1 if es_fds_elegido else 0,
+                "estado_agenda": est_ag,
+                "tecnico_slot": f"Técnico {t_idx_sel}",
+                "nota_agenda": nota,
+            }
+        else:
+            cnt_sin += 1
+            motivo = (
+                "Ocupado todo el mes por Producción o capacidad de técnicos agotada"
+                if permitir_fines_semana
+                else "Sin disponibilidad L–V (activa fines de semana o negocia ventana con Producción)"
+            )
+            asignaciones[it["id"]] = {
+                "item": it,
+                "id": it["id"],
+                "fecha_programada": "",
+                "hora_inicio": "",
+                "hora_fin": "",
+                "duracion_hrs": dur_h,
+                "es_fin_de_semana": 0,
+                "estado_agenda": "Sin disponibilidad",
+                "tecnico_slot": "",
+                "nota_agenda": motivo,
+            }
+
+    lista_final = sorted(
+        list(asignaciones.values()),
+        key=lambda x: (
+            0 if x["fecha_programada"] else 1,
+            x["fecha_programada"] or "9999-99-99",
+            x["hora_inicio"] or "99:99",
+            x["tecnico_slot"] or "ZZ",
+        )
+    )
+    max_dia = max(day_task_count.values()) if day_task_count else 0
+
+    return {
+        "ok": True,
+        "anio": str(anio_int),
+        "mes": mes,
+        "num_tecnicos": n_tecs,
+        "bloqueos_prod": bloqueos,
+        "asignaciones": lista_final,
+        "stats": {
+            "total": len(lista_final),
+            "agendados_lv": cnt_lv,
+            "agendados_fds": cnt_fds,
+            "sin_disponibilidad": cnt_sin,
+            "conservados": len(lista_final) - (cnt_lv + cnt_fds + cnt_sin),
+            "max_pms_en_un_dia": max_dia,
+            "dias_usados": len(day_task_count),
+        }
+    }
+
+
+def guardar_agenda_y_produccion(anio, mes, bloqueos_prod, asignaciones):
+    """Guarda en BD el cronograma de Producción del mes y las fechas/horas asignadas a plan_mantenimiento_items."""
+    anio_str = str(anio).strip()
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    if bloqueos_prod is not None:
+        c.execute(f"DELETE FROM produccion_bloqueos WHERE anio = {ph} AND mes = {ph}", (anio_str, mes))
+        for b in bloqueos_prod:
+            c.execute(f"""
+                INSERT INTO produccion_bloqueos (
+                    anio, mes, fecha, hora_inicio, hora_fin, area, sala,
+                    codigo_equipo, equipo, actividad, origen_formato
+                ) VALUES ({', '.join([ph]*11)})
+            """, (
+                anio_str, mes, b["fecha"], b["hora_inicio"], b["hora_fin"],
+                b.get("area", ""), b.get("sala", ""), b.get("codigo_equipo", ""),
+                b.get("equipo", ""), b.get("actividad", ""), b.get("origen_formato", "")
+            ))
+
+    actualizados = 0
+    for a in asignaciones:
+        c.execute(f"""
+            UPDATE plan_mantenimiento_items
+            SET fecha_programada = {ph},
+                hora_inicio = {ph},
+                hora_fin = {ph},
+                duracion_hrs = {ph},
+                es_fin_de_semana = {ph},
+                estado_agenda = {ph},
+                tecnico_slot = {ph},
+                nota_agenda = {ph}
+            WHERE id = {ph}
+        """, (
+            a.get("fecha_programada", ""),
+            a.get("hora_inicio", ""),
+            a.get("hora_fin", ""),
+            float(a.get("duracion_hrs") or 2.0),
+            int(a.get("es_fin_de_semana") or 0),
+            a.get("estado_agenda", "Sin agendar"),
+            a.get("tecnico_slot", ""),
+            a.get("nota_agenda", ""),
+            int(a["id"]),
+        ))
+        actualizados += 1
+
+    conn.commit()
+    conn.close()
+    return actualizados
+
+
+def update_plan_item_agenda_manual(item_id, fecha_str, hora_ini_str, hora_fin_str, tecnico_slot="", nota="", limpiar=False):
+    """Actualiza manualmente la fecha, horario y técnico de una actividad del Plan de Mantenimiento."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    if limpiar or not (fecha_str or "").strip():
+        c.execute(f"""
+            UPDATE plan_mantenimiento_items
+            SET fecha_programada = '', hora_inicio = '', hora_fin = '',
+                es_fin_de_semana = 0, estado_agenda = 'Sin agendar',
+                tecnico_slot = '', nota_agenda = ''
+            WHERE id = {ph}
+        """, (int(item_id),))
+        conn.commit()
+        conn.close()
+        return True, "Fecha eliminada del registro."
+
+    h1 = _hora_str_a_float(hora_ini_str, 8.0)
+    h2 = _hora_str_a_float(hora_fin_str, 10.0)
+    if h2 <= h1:
+        conn.close()
+        return False, "La hora de finalización debe ser mayor que la hora de inicio."
+
+    try:
+        dt = datetime.strptime(str(fecha_str).strip()[:10], "%Y-%m-%d")
+        es_fds = 1 if dt.weekday() >= 5 else 0
+    except Exception:
+        conn.close()
+        return False, "Fecha inválida."
+
+    dur = round(h2 - h1, 1)
+    est_ag = "Fin de semana" if es_fds else "Manual"
+    nota_final = (nota or "").strip() or ("Ajustado manualmente (Fin de semana)" if es_fds else "Ajustado manualmente")
+
+    c.execute(f"""
+        UPDATE plan_mantenimiento_items
+        SET fecha_programada = {ph},
+            hora_inicio = {ph},
+            hora_fin = {ph},
+            duracion_hrs = {ph},
+            es_fin_de_semana = {ph},
+            estado_agenda = {ph},
+            tecnico_slot = {ph},
+            nota_agenda = {ph}
+        WHERE id = {ph}
+    """, (
+        dt.strftime("%Y-%m-%d"),
+        _float_a_hora_str(h1),
+        _float_a_hora_str(h2),
+        dur,
+        es_fds,
+        est_ag,
+        (tecnico_slot or "").strip(),
+        nota_final,
+        int(item_id),
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Agenda actualizada: {formatear_fecha_corta_es(dt.strftime('%Y-%m-%d'))} • {_float_a_hora_str(h1)}–{_float_a_hora_str(h2)}."
+
+
+def limpiar_agenda_mes(anio, mes, limpiar_produccion=True):
+    """Borra las fechas/horarios asignados del mes (y opcionalmente los bloqueos de Producción) sin borrar el Plan Anual."""
+    anio_str = str(anio).strip()
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        UPDATE plan_mantenimiento_items
+        SET fecha_programada = '', hora_inicio = '', hora_fin = '',
+            es_fin_de_semana = 0, estado_agenda = 'Sin agendar',
+            tecnico_slot = '', nota_agenda = ''
+        WHERE anio = {ph} AND mes = {ph}
+    """, (anio_str, mes))
+    if limpiar_produccion:
+        c.execute(f"DELETE FROM produccion_bloqueos WHERE anio = {ph} AND mes = {ph}", (anio_str, mes))
+    conn.commit()
+    conn.close()
+
+
+def get_slots_disponibles_plan_item(
+    item_id,
+    num_tecnicos=DEFAULT_TECNICOS_SIMULTANEOS,
+    permitir_fines_semana=True,
+    respetar_almuerzo=True,
+    bloquear_por_sala=False,
+    excluir_fecha_actual=True,
+    max_slots=80,
+):
+    """
+    Calcula todas las ventanas de fecha y horario (08:00–17:00) realmente disponibles dentro del mes
+    para reubicar un equipo específico del Plan de Mantenimiento (por ejemplo, si Producción requiere
+    el equipo en la fecha original por una solicitud urgente de cliente).
+
+    Respeta simultáneamente:
+      1. Bloqueos de Producción (produccion_bloqueos) del mes (por equipo, código y opcionalmente sala).
+      2. Disponibilidad real de los N técnicos simultáneos (por defecto 5) considerando los demás PMs ya agendados.
+      3. No solapar otro mantenimiento del mismo equipo el mismo día.
+      4. Prioriza Lunes–Viernes (balanceando por menor carga diaria) y luego ofrece Sábado/Domingo.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return {"ok": False, "error": "No se encontró el equipo en el Plan de Mantenimiento.", "slots": []}
+    cols = [desc[0] for desc in c.description]
+    item = dict(zip(cols, row))
+    conn.close()
+
+    anio_str = str(item["anio"]).strip()
+    mes_str = item["mes"]
+    anio_int = int(anio_str)
+    mes_num = mes_a_numero(mes_str)
+    ultimo_dia = calendar.monthrange(anio_int, mes_num)[1]
+    n_tecs = max(1, int(num_tecnicos or DEFAULT_TECNICOS_SIMULTANEOS))
+
+    dur_h = float(item.get("duracion_hrs") or 0.0)
+    if dur_h <= 0:
+        dur_h = _estimar_duracion_item(item)
+    dur_h = max(0.5, min(8.0 if respetar_almuerzo else 9.0, round(dur_h, 1)))
+
+    fecha_actual = (item.get("fecha_programada") or "").strip()[:10]
+    h_ini_actual = (item.get("hora_inicio") or "").strip()[:5]
+    h_fin_actual = (item.get("hora_fin") or "").strip()[:5]
+
+    # Cargar bloqueos de Producción del mes
+    bloqueos = get_produccion_bloqueos(anio_str, mes_str)
+    bloqueos_por_fecha = {}
+    for b in bloqueos:
+        fb = b.get("fecha", "")
+        if fb:
+            bloqueos_por_fecha.setdefault(fb, []).append(b)
+
+    # Cargar TODOS los demás PMs ya agendados del mes para medir ocupación real de los 5 técnicos
+    items_mes = get_plan_items(anio_str, mes_str)
+    tech_busy = {}       # (fecha, tech_idx) -> list[(s1, s2)]
+    tech_day_hours = {}  # (fecha, tech_idx) -> float
+    day_task_count = {}  # fecha -> int
+    day_hours_sum = {}   # fecha -> float
+    eq_busy = {}         # fecha -> list[(s1, s2)] del mismo equipo (si tuviera otra tarea)
+
+    i_cod = (item.get("codigo_equipo") or "").strip().lower()
+    i_eq = _norm_txt_plan(item.get("equipo", ""))
+    i_area = _norm_txt_plan(item.get("area", ""))
+
+    for other in items_mes:
+        if int(other["id"]) == int(item_id):
+            continue
+        f_o = (other.get("fecha_programada") or "").strip()[:10]
+        if not f_o:
+            continue
+        h1_o = _hora_str_a_float(other.get("hora_inicio"), 8.0)
+        h2_o = _hora_str_a_float(other.get("hora_fin"), min(17.0, h1_o + float(other.get("duracion_hrs") or 2.0)))
+        if h2_o <= h1_o:
+            h2_o = min(17.0, h1_o + 2.0)
+
+        t_slot = (other.get("tecnico_slot") or "Técnico 1").strip()
+        m_t = re.search(r"(\d+)", t_slot)
+        t_idx = int(m_t.group(1)) if m_t else 1
+        t_idx = max(1, min(n_tecs, t_idx))
+
+        dur_o = float(other.get("duracion_hrs") or max(0.5, h2_o - h1_o))
+        tech_busy.setdefault((f_o, t_idx), []).append((h1_o, h2_o))
+        tech_day_hours[(f_o, t_idx)] = tech_day_hours.get((f_o, t_idx), 0.0) + dur_o
+        day_task_count[f_o] = day_task_count.get(f_o, 0) + 1
+        day_hours_sum[f_o] = day_hours_sum.get(f_o, 0.0) + dur_o
+
+        o_cod = (other.get("codigo_equipo") or "").strip().lower()
+        o_eq = _norm_txt_plan(other.get("equipo", ""))
+        o_area = _norm_txt_plan(other.get("area", ""))
+        mismo_eq = (i_cod and o_cod and i_cod == o_cod) or (i_eq and o_eq and i_eq == o_eq and i_area == o_area)
+        if mismo_eq:
+            eq_busy.setdefault(f_o, []).append((h1_o, h2_o))
+
+    def _libre_prod(fecha, segs):
+        for b in bloqueos_por_fecha.get(fecha, []):
+            if not _bloqueo_aplica_a_equipo(b, item, bloquear_por_sala=bloquear_por_sala):
+                continue
+            bh1 = _hora_str_a_float(b.get("hora_inicio"), 8.0)
+            bh2 = _hora_str_a_float(b.get("hora_fin"), 17.0)
+            for s1, s2 in segs:
+                if _intervalos_se_solapan(s1, s2, bh1, bh2):
+                    return False
+        return True
+
+    cands_h = _candidatos_horarios_dia(dur_h, respetar_almuerzo=respetar_almuerzo)
+    slots_lv = []
+    slots_fds = []
+
+    for d in range(1, ultimo_dia + 1):
+        dt = date(anio_int, mes_num, d)
+        f_iso = dt.strftime("%Y-%m-%d")
+        es_fds = dt.weekday() >= 5
+        if es_fds and not permitir_fines_semana:
+            continue
+        if excluir_fecha_actual and fecha_actual and f_iso == fecha_actual:
+            continue
+
+        eq_intv = eq_busy.get(f_iso, [])
+        pms_dia = day_task_count.get(f_iso, 0)
+        hrs_dia = round(day_hours_sum.get(f_iso, 0.0), 1)
+
+        for h1, h2, segs in cands_h:
+            h1_s = _float_a_hora_str(h1)
+            h2_s = _float_a_hora_str(h2)
+            # Evitar ofrecer exactamente el mismo hueco actual
+            if fecha_actual and f_iso == fecha_actual and h1_s == h_ini_actual and h2_s == h_fin_actual:
+                continue
+            if not _libre_prod(f_iso, segs):
+                continue
+            if any(_intervalos_se_solapan(s1, s2, e1, e2) for s1, s2 in segs for e1, e2 in eq_intv):
+                continue
+
+            tecs_libres = []
+            for t_idx in range(1, n_tecs + 1):
+                t_intv = tech_busy.get((f_iso, t_idx), [])
+                if not any(_intervalos_se_solapan(s1, s2, b1, b2) for s1, s2 in segs for b1, b2 in t_intv):
+                    tecs_libres.append((tech_day_hours.get((f_iso, t_idx), 0.0), t_idx))
+
+            if not tecs_libres:
+                continue
+
+            tecs_libres.sort()
+            best_t_idx = tecs_libres[0][1]
+            tecs_nombres = [f"Técnico {ti}" for _, ti in tecs_libres]
+            f_corta = formatear_fecha_corta_es(f_iso)
+            icon_j = "🟠" if es_fds else "🔵"
+            tag_j = "Fin de semana" if es_fds else "L–V"
+            pm_lbl = "1 PM ese día" if pms_dia == 1 else f"{pms_dia} PMs ese día"
+            tec_lib_lbl = "1 téc. libre" if len(tecs_libres) == 1 else f"{len(tecs_libres)} técs. libres"
+
+            slot_obj = {
+                "fecha": f_iso,
+                "fecha_corta": f_corta,
+                "hora_inicio": h1_s,
+                "hora_fin": h2_s,
+                "duracion_hrs": dur_h,
+                "es_fin_de_semana": 1 if es_fds else 0,
+                "tecnico_sugerido": f"Técnico {best_t_idx}",
+                "tecnicos_libres": tecs_nombres,
+                "pms_ese_dia": pms_dia,
+                "horas_ese_dia": hrs_dia,
+                "label": f"{icon_j} {f_corta} • {h1_s}–{h2_s} • {tag_j} • {pm_lbl} ({tec_lib_lbl}) → Técnico {best_t_idx}",
+            }
+            if es_fds:
+                slots_fds.append(slot_obj)
+            else:
+                slots_lv.append(slot_obj)
+
+    # Ordenar: primero días con menor carga (para mantener el mes balanceado) y cronológicamente
+    slots_lv.sort(key=lambda s: (s["pms_ese_dia"], s["horas_ese_dia"], s["fecha"], s["hora_inicio"]))
+    slots_fds.sort(key=lambda s: (s["pms_ese_dia"], s["horas_ese_dia"], s["fecha"], s["hora_inicio"]))
+
+    todos_slots = (slots_lv + slots_fds)[:max_slots]
+    return {
+        "ok": True,
+        "item": item,
+        "duracion_hrs": dur_h,
+        "slots": todos_slots,
+        "total_lv": len(slots_lv),
+        "total_fds": len(slots_fds),
+    }
+
+
+def mover_plan_item_a_slot_disponible(
+    item_id,
+    nueva_fecha,
+    nueva_hora_ini,
+    nueva_hora_fin,
+    nuevo_tecnico_slot,
+    motivo="",
+    bloquear_fecha_anterior_prod=True,
+    bloqueo_dia_completo=True,
+):
+    """
+    Mueve una actividad del Plan de Mantenimiento a otra fecha/horario disponible dentro del mismo mes.
+    Si Producción ahora requiere el equipo en la fecha original (ej. solicitud urgente de cliente),
+    puede registrar automáticamente esa fecha anterior como bloqueada en produccion_bloqueos
+    para evitar futuras reasignaciones conflictivas, dejando trazabilidad completa en nota_agenda.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "No se encontró el equipo en el Plan de Mantenimiento."
+    cols = [desc[0] for desc in c.description]
+    item = dict(zip(cols, row))
+
+    h1 = _hora_str_a_float(nueva_hora_ini, 8.0)
+    h2 = _hora_str_a_float(nueva_hora_fin, 10.0)
+    if h2 <= h1:
+        conn.close()
+        return False, "La hora de finalización debe ser mayor que la hora de inicio."
+
+    try:
+        dt_new = datetime.strptime(str(nueva_fecha).strip()[:10], "%Y-%m-%d")
+    except Exception:
+        conn.close()
+        return False, "La nueva fecha seleccionada no es válida."
+
+    es_fds = 1 if dt_new.weekday() >= 5 else 0
+    f_new_iso = dt_new.strftime("%Y-%m-%d")
+    h1_s = _float_a_hora_str(h1)
+    h2_s = _float_a_hora_str(h2)
+    dur_new = float(item.get("duracion_hrs") or round(h2 - h1, 1))
+    est_ag = "Fin de semana" if es_fds else "Reubicado"
+
+    f_old = (item.get("fecha_programada") or "").strip()[:10]
+    h1_old = (item.get("hora_inicio") or "").strip()[:5]
+    h2_old = (item.get("hora_fin") or "").strip()[:5]
+    motivo_limpio = (motivo or "").strip() or "Solicitud urgente de cliente (Producción)"
+
+    bloqueo_creado = False
+    if bloquear_fecha_anterior_prod and f_old and f_old != f_new_iso:
+        bh_ini = "08:00" if (bloqueo_dia_completo or not h1_old) else h1_old
+        bh_fin = "17:00" if (bloqueo_dia_completo or not h2_old) else h2_old
+        c.execute(f"""
+            INSERT INTO produccion_bloqueos (
+                anio, mes, fecha, hora_inicio, hora_fin, area, sala,
+                codigo_equipo, equipo, actividad, origen_formato
+            ) VALUES ({', '.join([ph]*11)})
+        """, (
+            str(item["anio"]),
+            item["mes"],
+            f_old,
+            bh_ini,
+            bh_fin,
+            item.get("area", ""),
+            item.get("sala", ""),
+            item.get("codigo_equipo", ""),
+            item.get("equipo", ""),
+            f"Urgencia Producción: {motivo_limpio}",
+            "Cambio Urgente Producción",
+        ))
+        bloqueo_creado = True
+
+    if f_old:
+        nota_txt = f"Reubicado desde {formatear_fecha_corta_es(f_old)} ({h1_old}–{h2_old}) • {motivo_limpio}"
+    else:
+        nota_txt = f"Asignado en fecha disponible • {motivo_limpio}"
+
+    c.execute(f"""
+        UPDATE plan_mantenimiento_items
+        SET fecha_programada = {ph},
+            hora_inicio = {ph},
+            hora_fin = {ph},
+            duracion_hrs = {ph},
+            es_fin_de_semana = {ph},
+            estado_agenda = {ph},
+            tecnico_slot = {ph},
+            nota_agenda = {ph}
+        WHERE id = {ph}
+    """, (
+        f_new_iso,
+        h1_s,
+        h2_s,
+        dur_new,
+        es_fds,
+        est_ag,
+        (nuevo_tecnico_slot or "").strip(),
+        nota_txt,
+        int(item_id),
+    ))
+
+    conn.commit()
+    conn.close()
+
+    f_new_corta = formatear_fecha_corta_es(f_new_iso)
+    extra_blq = f" y se bloqueó {formatear_fecha_corta_es(f_old)} para Producción" if bloqueo_creado else ""
+    return True, f"'{item['equipo']}' movido a {f_new_corta} ({h1_s}–{h2_s} • {nuevo_tecnico_slot}){extra_blq}."
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: TÉCNICOS REALES + ESPECIALIDAD + AUSENCIAS
+# ==============================================================================
+
+def get_tecnicos_planta(solo_activos=False):
+    conn, _ = get_connection()
+    c = conn.cursor()
+    if solo_activos:
+        c.execute("SELECT id, nombre, especialidad, turno, activo, ausencias_json FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
+    else:
+        c.execute("SELECT id, nombre, especialidad, turno, activo, ausencias_json FROM tecnicos_planta ORDER BY activo DESC, id ASC")
+    rows = []
+    for r in c.fetchall():
+        try:
+            aus = json.loads(r[5] or "[]")
+        except Exception:
+            aus = []
+        rows.append({
+            "id": r[0],
+            "nombre": r[1],
+            "especialidad": r[2] or "Multidisciplinario",
+            "turno": r[3] or "Diurno 08:00-17:00",
+            "activo": int(r[4] if r[4] is not None else 1),
+            "ausencias": aus if isinstance(aus, list) else [],
+        })
+    conn.close()
+    return rows
+
+
+def save_tecnico_planta(nombre, especialidad="Multidisciplinario", turno="Diurno 08:00-17:00", activo=1, ausencias=None, tecnico_id=None):
+    nom = (nombre or "").strip()
+    if not nom:
+        return False, "Ingresa el nombre del técnico."
+    esp = especialidad if especialidad in ESPECIALIDADES_TECNICOS else "Multidisciplinario"
+    aus_json = json.dumps(ausencias or [], ensure_ascii=False)
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    if tecnico_id is not None:
+        c.execute(f"""
+            UPDATE tecnicos_planta
+            SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph}
+            WHERE id = {ph}
+        """, (nom, esp, turno, int(activo), aus_json, int(tecnico_id)))
+        msg = f"Técnico '{nom}' actualizado correctamente."
+    else:
+        c.execute(f"""
+            INSERT INTO tecnicos_planta (nombre, especialidad, turno, activo, ausencias_json)
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph})
+        """, (nom, esp, turno, int(activo), aus_json))
+        msg = f"Técnico '{nom}' ({esp}) agregado al equipo."
+    conn.commit()
+    conn.close()
+    return True, msg
+
+
+def add_ausencia_tecnico(tecnico_id, fecha_desde, fecha_hasta, motivo="Vacaciones / Permiso"):
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_obj = next((t for t in tecs if int(t["id"]) == int(tecnico_id)), None)
+    if not t_obj:
+        return False, "No se encontró el técnico."
+    f1 = str(fecha_desde)[:10]
+    f2 = str(fecha_hasta)[:10]
+    if f2 < f1:
+        f1, f2 = f2, f1
+    aus = list(t_obj.get("ausencias") or [])
+    aus.append({"desde": f1, "hasta": f2, "motivo": (motivo or "Ausencia").strip()})
+    return save_tecnico_planta(
+        t_obj["nombre"], t_obj["especialidad"], t_obj["turno"], t_obj["activo"], aus, tecnico_id=t_obj["id"]
+    )
+
+
+def delete_ausencia_tecnico(tecnico_id, idx_ausencia):
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_obj = next((t for t in tecs if int(t["id"]) == int(tecnico_id)), None)
+    if not t_obj:
+        return False, "No se encontró el técnico."
+    aus = list(t_obj.get("ausencias") or [])
+    if 0 <= int(idx_ausencia) < len(aus):
+        aus.pop(int(idx_ausencia))
+    return save_tecnico_planta(
+        t_obj["nombre"], t_obj["especialidad"], t_obj["turno"], t_obj["activo"], aus, tecnico_id=t_obj["id"]
+    )
+
+
+def delete_tecnico_planta(tecnico_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM tecnicos_planta WHERE id = {ph}", (int(tecnico_id),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def _tecnico_esta_ausente(tec_obj, fecha_iso):
+    for a in (tec_obj.get("ausencias") or []):
+        if isinstance(a, str):
+            if a[:10] == fecha_iso:
+                return True
+        elif isinstance(a, dict):
+            d1 = str(a.get("desde") or "")[:10]
+            d2 = str(a.get("hasta") or d1)[:10]
+            if d1 and d1 <= fecha_iso <= d2:
+                return True
+    return False
+
+
+def inferir_especialidad_equipo(item):
+    """Infiere la especialidad técnica ideal a partir de disciplina, área, equipo y sala."""
+    blob = _norm_txt_plan(
+        f"{item.get('disciplina', '')} {item.get('equipo', '')} {item.get('area', '')} {item.get('sala', '')}"
+    )
+    if any(w in blob for w in ("electric", "tablero", "transformador", "generador", "ups", "subestacion", "breaker", "variador", "motor")):
+        return "Eléctrica"
+    if any(w in blob for w in ("instrument", "balanza", "hplc", "espectro", "calibrac", "sensor", "phmetro", "microscop", "disolutor", "cabina", "flujo laminar")):
+        return "Instrumentación"
+    if any(w in blob for w in ("hvac", "chiller", "caldera", "aire acond", "uma", "refriger", "vapor", "servicios industriales", "autoclave", "horno", "camara")):
+        return "HVAC / Servicios"
+    if any(w in blob for w in ("bomba", "compresor", "tableteadora", "blister", "estuchadora", "llenadora", "mezclador", "granulador", "marmita", "montacargas", "banda", "etiquetadora", "recubridora", "mecan")):
+        return "Mecánica"
+    return "Multidisciplinario"
+
+
+def generar_propuesta_agenda_mes_inteligente(
+    anio,
+    mes,
+    bloqueos_prod=None,
+    num_tecnicos=DEFAULT_TECNICOS_SIMULTANEOS,
+    permitir_fines_semana=True,
+    respetar_almuerzo=True,
+    bloquear_por_sala=False,
+    duraciones_pm=None,
+    solo_sin_fecha=False,
+    priorizar_fds_mayores=False,
+    usar_tecnicos_reales=True,
+):
+    """
+    Motor mejorado de autoprogramación que asigna técnicos reales según su especialidad
+    y salta automáticamente días de vacaciones/ausencias, respetando el cruce con Producción.
+    """
+    tecs_reales = get_tecnicos_planta(solo_activos=True) if usar_tecnicos_reales else []
+    if not tecs_reales:
+        return generar_propuesta_agenda_mes(
+            anio=anio,
+            mes=mes,
+            bloqueos_prod=bloqueos_prod,
+            num_tecnicos=num_tecnicos,
+            permitir_fines_semana=permitir_fines_semana,
+            respetar_almuerzo=respetar_almuerzo,
+            bloquear_por_sala=bloquear_por_sala,
+            duraciones_pm=duraciones_pm,
+            solo_sin_fecha=solo_sin_fecha,
+            priorizar_fds_mayores=priorizar_fds_mayores,
+        )
+
+    anio_int = int(str(anio).strip())
+    mes_num = mes_a_numero(mes)
+    ultimo_dia = calendar.monthrange(anio_int, mes_num)[1]
+    n_tecs = len(tecs_reales)
+
+    items_mes = get_plan_items(str(anio_int), mes)
+    if not items_mes:
+        return {"ok": False, "error": f"No hay equipos programados en el Plan de Mantenimiento para {mes} {anio_int}."}
+
+    bloqueos = list(bloqueos_prod) if bloqueos_prod is not None else get_produccion_bloqueos(str(anio_int), mes)
+    dias_lv, dias_fds = [], []
+    for d in range(1, ultimo_dia + 1):
+        dt = date(anio_int, mes_num, d)
+        (dias_lv if dt.weekday() < 5 else dias_fds).append(dt.strftime("%Y-%m-%d"))
+
+    bloqueos_por_fecha = {}
+    for b in bloqueos:
+        if b.get("fecha"):
+            bloqueos_por_fecha.setdefault(b["fecha"], []).append(b)
+
+    tech_busy = {}       # (fecha, tech_idx_0) -> list[(s1, s2)]
+    tech_day_hours = {}
+    day_task_count = {}
+    day_hours_sum = {}
+    eq_busy = {}
+
+    def _eq_sig(it):
+        return (
+            (it.get("codigo_equipo") or "").strip().lower(),
+            _norm_txt_plan(it.get("equipo", "")),
+            _norm_txt_plan(it.get("area", "")),
+        )
+
+    def _reg_occ(fecha, t_i, segs, dur_h, eq_s):
+        tech_busy.setdefault((fecha, t_i), []).extend(segs)
+        eq_busy.setdefault((fecha, eq_s), []).extend(segs)
+        day_task_count[fecha] = day_task_count.get(fecha, 0) + 1
+        day_hours_sum[fecha] = day_hours_sum.get(fecha, 0.0) + dur_h
+        tech_day_hours[(fecha, t_i)] = tech_day_hours.get((fecha, t_i), 0.0) + dur_h
+
+    asignaciones = {}
+    por_agendar = []
+    for it in items_mes:
+        dur_h = _estimar_duracion_item(it, duraciones_pm)
+        ya_tiene_fecha = bool((it.get("fecha_programada") or "").strip() and (it.get("hora_inicio") or "").strip())
+        mantener = (it.get("estado") == "Ejecutado" and ya_tiene_fecha) or (solo_sin_fecha and ya_tiene_fecha)
+        if mantener:
+            f_prev = it["fecha_programada"]
+            h1_f = _hora_str_a_float(it["hora_inicio"], 8.0)
+            h2_f = _hora_str_a_float(it["hora_fin"], min(17.0, h1_f + dur_h))
+            t_slot = (it.get("tecnico_slot") or tecs_reales[0]["nombre"]).strip()
+            t_i = next((idx for idx, t in enumerate(tecs_reales) if t["nombre"].lower() in t_slot.lower()), 0)
+            _reg_occ(f_prev, t_i, [(h1_f, h2_f)], max(0.5, h2_f - h1_f), _eq_sig(it))
+            asignaciones[it["id"]] = {
+                "item": it, "id": it["id"], "fecha_programada": f_prev,
+                "hora_inicio": it["hora_inicio"], "hora_fin": it["hora_fin"],
+                "duracion_hrs": float(it.get("duracion_hrs") or dur_h),
+                "es_fin_de_semana": int(it.get("es_fin_de_semana") or 0),
+                "estado_agenda": it.get("estado_agenda") or "Agendado",
+                "tecnico_slot": t_slot,
+                "nota_agenda": it.get("nota_agenda") or "Conservado sin cambios",
+            }
+        else:
+            por_agendar.append((it, dur_h))
+
+    def _libre_prod(it, fecha, segs):
+        for b in bloqueos_por_fecha.get(fecha, []):
+            if not _bloqueo_aplica_a_equipo(b, it, bloquear_por_sala=bloquear_por_sala):
+                continue
+            bh1 = _hora_str_a_float(b.get("hora_inicio"), 8.0)
+            bh2 = _hora_str_a_float(b.get("hora_fin"), 17.0)
+            for s1, s2 in segs:
+                if _intervalos_se_solapan(s1, s2, bh1, bh2):
+                    return False
+        return True
+
+    def _dias_libres_lv(it, dur_h):
+        cands = _candidatos_horarios_dia(dur_h, respetar_almuerzo=respetar_almuerzo)
+        return sum(1 for f in dias_lv if any(_libre_prod(it, f, segs) for _, _, segs in cands))
+
+    orden_trabajo = sorted(
+        [(_dias_libres_lv(it, dur_h), -dur_h, it["area"], it["equipo"], it, dur_h) for it, dur_h in por_agendar],
+        key=lambda x: (x[0], x[1], x[2], x[3])
+    )
+
+    def _buscar_mejor_slot_real(it, dur_h, dias_cands):
+        cands_h = _candidatos_horarios_dia(dur_h, respetar_almuerzo=respetar_almuerzo)
+        eq_s = _eq_sig(it)
+        esp_req = inferir_especialidad_equipo(it)
+        mejor = None
+        for f_iso in dias_cands:
+            eq_intv = eq_busy.get((f_iso, eq_s), [])
+            for h1, h2, segs in cands_h:
+                if not _libre_prod(it, f_iso, segs):
+                    continue
+                if any(_intervalos_se_solapan(s1, s2, e1, e2) for s1, s2 in segs for e1, e2 in eq_intv):
+                    continue
+                for t_i, t_obj in enumerate(tecs_reales):
+                    if _tecnico_esta_ausente(t_obj, f_iso):
+                        continue
+                    t_intv = tech_busy.get((f_iso, t_i), [])
+                    if any(_intervalos_se_solapan(s1, s2, b1, b2) for s1, s2 in segs for b1, b2 in t_intv):
+                        continue
+                    # 0 = especialidad exacta, 1 = multidisciplinario, 2 = apoyo de otra especialidad
+                    esp_t = t_obj["especialidad"]
+                    if esp_t == esp_req:
+                        pen_esp = 0
+                    elif esp_t == "Multidisciplinario" or esp_req == "Multidisciplinario":
+                        pen_esp = 1
+                    else:
+                        pen_esp = 2
+                    score = (
+                        pen_esp,
+                        day_task_count.get(f_iso, 0),
+                        round(day_hours_sum.get(f_iso, 0.0), 1),
+                        round(tech_day_hours.get((f_iso, t_i), 0.0), 1),
+                        f_iso,
+                        h1,
+                        t_i,
+                    )
+                    if mejor is None or score < mejor[0]:
+                        mejor = (score, f_iso, h1, h2, segs, t_i, esp_req, pen_esp)
+        return mejor
+
+    cnt_lv = cnt_fds = cnt_sin = 0
+    for n_lv, _, _, _, it, dur_h in orden_trabajo:
+        cods_it = [p.strip().upper() for p in str(it.get("codigo_frec") or "").split("+") if p.strip()]
+        es_mayor_o_serv = ("A" in cods_it or "S" in cods_it or "servicio" in _norm_txt_plan(it.get("area", "")))
+        if priorizar_fds_mayores and permitir_fines_semana and es_mayor_o_serv:
+            grupos = [(dias_fds, True), (dias_lv, False)]
+        elif permitir_fines_semana:
+            grupos = [(dias_lv, False), (dias_fds, True)]
+        else:
+            grupos = [(dias_lv, False)]
+
+        sel = None
+        es_fds_sel = False
+        for gd, flag_fds in grupos:
+            r_sl = _buscar_mejor_slot_real(it, dur_h, gd)
+            if r_sl is not None:
+                sel = r_sl
+                es_fds_sel = flag_fds
+                break
+
+        if sel is not None:
+            _, f_sel, h1_sel, h2_sel, segs_sel, t_i_sel, esp_req, pen_esp = sel
+            t_obj_sel = tecs_reales[t_i_sel]
+            _reg_occ(f_sel, t_i_sel, segs_sel, dur_h, _eq_sig(it))
+            if es_fds_sel:
+                cnt_fds += 1
+                est_ag = "Fin de semana"
+            else:
+                cnt_lv += 1
+                est_ag = "Agendado"
+            tag_esp = f"Especialidad {t_obj_sel['especialidad']}" if pen_esp == 0 else f"Apoyo {t_obj_sel['especialidad']} (req. {esp_req})"
+            nota = f"Asignado por especialidad ({tag_esp})" + (" • Fin de semana" if es_fds_sel else " • L–V")
+            asignaciones[it["id"]] = {
+                "item": it, "id": it["id"],
+                "fecha_programada": f_sel,
+                "hora_inicio": _float_a_hora_str(h1_sel),
+                "hora_fin": _float_a_hora_str(h2_sel),
+                "duracion_hrs": dur_h,
+                "es_fin_de_semana": 1 if es_fds_sel else 0,
+                "estado_agenda": est_ag,
+                "tecnico_slot": t_obj_sel["nombre"],
+                "nota_agenda": nota,
+            }
+        else:
+            cnt_sin += 1
+            asignaciones[it["id"]] = {
+                "item": it, "id": it["id"],
+                "fecha_programada": "", "hora_inicio": "", "hora_fin": "",
+                "duracion_hrs": dur_h, "es_fin_de_semana": 0,
+                "estado_agenda": "Sin disponibilidad", "tecnico_slot": "",
+                "nota_agenda": "Sin disponibilidad por Producción, ausencias o capacidad técnica agotada",
+            }
+
+    lista_final = sorted(
+        list(asignaciones.values()),
+        key=lambda x: (0 if x["fecha_programada"] else 1, x["fecha_programada"] or "9999-99-99", x["hora_inicio"] or "99:99")
+    )
+    return {
+        "ok": True,
+        "anio": str(anio_int),
+        "mes": mes,
+        "num_tecnicos": n_tecs,
+        "bloqueos_prod": bloqueos,
+        "asignaciones": lista_final,
+        "stats": {
+            "total": len(lista_final),
+            "agendados_lv": cnt_lv,
+            "agendados_fds": cnt_fds,
+            "sin_disponibilidad": cnt_sin,
+            "conservados": len(lista_final) - (cnt_lv + cnt_fds + cnt_sin),
+            "max_pms_en_un_dia": max(day_task_count.values()) if day_task_count else 0,
+            "dias_usados": len(day_task_count),
+        }
+    }
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: HANDOVER DIGITAL + SOLICITUDES DE CAMBIO DE PRODUCCIÓN
+# ==============================================================================
+
+def _diff_horas_iso(ts1, ts2):
+    if not ts1 or not ts2:
+        return 0.0
+    try:
+        d1 = datetime.strptime(ts1[:19], "%Y-%m-%d %H:%M:%S")
+        d2 = datetime.strptime(ts2[:19], "%Y-%m-%d %H:%M:%S")
+        return max(0.0, round((d2 - d1).total_seconds() / 3600.0, 2))
+    except Exception:
+        return 0.0
+
+
+def actualizar_handover_plan_item(item_id, nuevo_estado_handover, usuario_nombre=""):
+    """
+    Actualiza el estado de Handover Digital Producción <-> Mantenimiento:
+      Programado -> Entregado por Producción -> LOTO / En intervención -> Liberado a Producción -> Verificado
+    Calcula automáticamente horas de espera por Producción y tiempo real de ejecución.
+    """
+    if nuevo_estado_handover not in ESTADOS_HANDOVER:
+        return False, "Estado de handover inválido."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "No se encontró el equipo en el Plan."
+    cols = [desc[0] for desc in c.description]
+    it = dict(zip(cols, row))
+
+    now_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ts_ent = it.get("ts_entregado") or ""
+    ts_loto = it.get("ts_inicio_loto") or ""
+    ts_lib = it.get("ts_liberado") or ""
+    ts_ver = it.get("ts_verificado") or ""
+    esp_hrs = float(it.get("espera_prod_hrs") or 0.0)
+    ej_hrs = float(it.get("ejecucion_real_hrs") or 0.0)
+
+    if nuevo_estado_handover == "Entregado por Producción":
+        ts_ent = now_ts
+        # Medir retraso respecto a la hora programada si ya había fecha/hora
+        f_p = (it.get("fecha_programada") or "").strip()[:10]
+        h_p = (it.get("hora_inicio") or "").strip()[:5]
+        if f_p and h_p:
+            try:
+                dt_prog = datetime.strptime(f"{f_p} {h_p}:00", "%Y-%m-%d %H:%M:%S")
+                diff_p = (datetime.now() - dt_prog).total_seconds() / 3600.0
+                if 0.0 < diff_p <= 72.0:
+                    esp_hrs = round(diff_p, 2)
+            except Exception:
+                pass
+    elif nuevo_estado_handover == "LOTO / En intervención":
+        ts_loto = now_ts
+        if ts_ent and esp_hrs == 0.0:
+            esp_hrs = _diff_horas_iso(ts_ent, ts_loto)
+    elif nuevo_estado_handover == "Liberado a Producción":
+        ts_lib = now_ts
+        if ts_loto:
+            ej_hrs = _diff_horas_iso(ts_loto, ts_lib)
+        elif ts_ent:
+            ej_hrs = _diff_horas_iso(ts_ent, ts_lib)
+    elif nuevo_estado_handover == "Verificado":
+        ts_ver = now_ts
+        if not ts_lib:
+            ts_lib = now_ts
+
+    nota_prev = (it.get("nota_agenda") or "").strip()
+    tag_u = f" [{nuevo_estado_handover} por {usuario_nombre} @ {now_ts[11:16]}]" if usuario_nombre else ""
+    nota_upd = (nota_prev + tag_u)[-240:] if tag_u else nota_prev
+
+    c.execute(f"""
+        UPDATE plan_mantenimiento_items
+        SET estado_handover = {ph},
+            ts_entregado = {ph},
+            ts_inicio_loto = {ph},
+            ts_liberado = {ph},
+            ts_verificado = {ph},
+            espera_prod_hrs = {ph},
+            ejecucion_real_hrs = {ph},
+            nota_agenda = {ph}
+        WHERE id = {ph}
+    """, (
+        nuevo_estado_handover, ts_ent, ts_loto, ts_lib, ts_ver,
+        esp_hrs, ej_hrs, nota_upd, int(item_id)
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"'{it['equipo']}' actualizado a: {nuevo_estado_handover}."
+
+
+def crear_solicitud_cambio_pm(plan_item_id, solicitante, departamento, motivo):
+    mot = (motivo or "").strip()
+    if not mot:
+        return False, "Indica el motivo o pedido urgente del cliente para solicitar el cambio."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(plan_item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "No se encontró el equipo en el Plan."
+    cols = [desc[0] for desc in c.description]
+    it = dict(zip(cols, row))
+
+    c.execute(
+        f"SELECT COUNT(*) FROM solicitudes_cambio_pm WHERE plan_item_id = {ph} AND estado = 'Pendiente'",
+        (int(plan_item_id),)
+    )
+    if c.fetchone()[0] > 0:
+        conn.close()
+        return False, "Ya existe una solicitud de cambio pendiente para este equipo."
+
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+    h_act = f"{it.get('hora_inicio','')}–{it.get('hora_fin','')}" if it.get("hora_inicio") else ""
+    c.execute(f"""
+        INSERT INTO solicitudes_cambio_pm (
+            plan_item_id, anio, mes, equipo, codigo_equipo, area,
+            fecha_actual, hora_actual, solicitante, departamento, motivo,
+            estado, fecha_creacion
+        ) VALUES ({', '.join([ph]*13)})
+    """, (
+        int(plan_item_id), str(it["anio"]), it["mes"], it["equipo"], it.get("codigo_equipo", ""),
+        it["area"], it.get("fecha_programada", ""), h_act,
+        solicitante, departamento, mot, "Pendiente", now_s
+    ))
+    conn.commit()
+    conn.close()
+    registrar_alerta_automatica(
+        tipo="Cambio Producción",
+        severidad="Alta",
+        titulo=f"Producción solicita mover {it['equipo']}",
+        detalle=f"{solicitante} ({departamento}): {mot}",
+        referencia=f"PM-{plan_item_id}"
+    )
+    return True, f"Solicitud enviada a Mantenimiento para reubicar '{it['equipo']}'."
+
+
+def get_solicitudes_cambio_pm(anio=None, mes=None, estado=None):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds, params = [], []
+    if anio:
+        conds.append(f"anio = {ph}"); params.append(str(anio))
+    if mes:
+        conds.append(f"mes = {ph}"); params.append(mes)
+    if estado:
+        conds.append(f"estado = {ph}"); params.append(estado)
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(f"SELECT * FROM solicitudes_cambio_pm {where} ORDER BY id DESC", tuple(params))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def resolver_solicitud_cambio_pm(solicitud_id, accion, resuelto_por, slot_nuevo=None, bloquear_fecha_anterior=True):
+    """Aprueba (moviendo el equipo al slot disponible y bloqueando fecha anterior) o rechaza una solicitud de Producción."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM solicitudes_cambio_pm WHERE id = {ph}", (int(solicitud_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Solicitud no encontrada."
+    cols = [desc[0] for desc in c.description]
+    sol = dict(zip(cols, row))
+    conn.close()
+
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+    if accion == "Aprobar":
+        if not slot_nuevo:
+            return False, "Selecciona una nueva fecha disponible para aprobar el cambio."
+        ok_m, msg_m = mover_plan_item_a_slot_disponible(
+            item_id=sol["plan_item_id"],
+            nueva_fecha=slot_nuevo["fecha"],
+            nueva_hora_ini=slot_nuevo["hora_inicio"],
+            nueva_hora_fin=slot_nuevo["hora_fin"],
+            nuevo_tecnico_slot=slot_nuevo.get("tecnico_sugerido") or "Técnico 1",
+            motivo=f"Solicitud Producción ({sol['solicitante']}): {sol['motivo']}",
+            bloquear_fecha_anterior_prod=bloquear_fecha_anterior,
+            bloqueo_dia_completo=True,
+        )
+        if not ok_m:
+            return False, msg_m
+        nueva_tag = f"{formatear_fecha_corta_es(slot_nuevo['fecha'])} {slot_nuevo['hora_inicio']}–{slot_nuevo['hora_fin']}"
+        est_final = "Aprobada"
+        msg_final = f"Solicitud aprobada: {msg_m}"
+    else:
+        nueva_tag = "Mantiene fecha original"
+        est_final = "Rechazada"
+        msg_final = f"Solicitud rechazada; '{sol['equipo']}' mantiene su fecha original."
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        UPDATE solicitudes_cambio_pm
+        SET estado = {ph}, fecha_resolucion = {ph}, resuelto_por = {ph}, nueva_fecha_asignada = {ph}
+        WHERE id = {ph}
+    """, (est_final, now_s, resuelto_por, nueva_tag, int(solicitud_id)))
+    conn.commit()
+    conn.close()
+    return True, msg_final
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: GENERACIÓN AUTOMÁTICA DE OTs + CHECKLISTS DIGITALES PM
+# ==============================================================================
+
+def get_checklist_plantillas():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT id, clave_perfil, frecuencia, titulo, items_json FROM checklist_plantillas ORDER BY clave_perfil ASC, id ASC")
+    rows = []
+    for r in c.fetchall():
+        try:
+            its = json.loads(r[4] or "[]")
+        except Exception:
+            its = []
+        rows.append({"id": r[0], "clave_perfil": r[1], "frecuencia": r[2], "titulo": r[3], "items": its})
+    conn.close()
+    return rows
+
+
+def save_checklist_plantilla(clave_perfil, titulo, items_lista, frecuencia="ALL", plantilla_id=None):
+    its_clean = [str(x).strip() for x in (items_lista or []) if str(x).strip()]
+    if not (titulo or "").strip() or not its_clean:
+        return False, "Ingresa un título y al menos una tarea para el checklist."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    if plantilla_id is not None:
+        c.execute(f"""
+            UPDATE checklist_plantillas
+            SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph}
+            WHERE id = {ph}
+        """, (clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False), int(plantilla_id)))
+    else:
+        c.execute(f"""
+            INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json)
+            VALUES ({ph}, {ph}, {ph}, {ph})
+        """, (clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False)))
+    conn.commit()
+    conn.close()
+    return True, f"Plantilla '{titulo.strip()}' guardada correctamente."
+
+
+def obtener_checklist_para_item(plan_item):
+    """Selecciona la mejor plantilla de checklist para un equipo según su perfil o nombre."""
+    plantillas = get_checklist_plantillas()
+    cfg = get_config()
+    perfil_eq = ""
+    i_eq = (plan_item.get("equipo") or "").strip().lower()
+    i_cod = (plan_item.get("codigo_equipo") or "").strip().lower()
+    for eq in cfg.get("equiposPorArea", {}).get(plan_item.get("area", ""), []):
+        if (i_cod and (eq.get("codigo") or "").strip().lower() == i_cod) or (eq.get("nombre") or "").strip().lower() == i_eq:
+            perfil_eq = (eq.get("perfil") or "").strip().lower()
+            break
+
+    if not perfil_eq:
+        blob = _norm_txt_plan(f"{plan_item.get('equipo', '')} {plan_item.get('area', '')}")
+        if "caldera" in blob:
+            perfil_eq = "caldera"
+        elif "compresor" in blob:
+            perfil_eq = "compresor"
+        elif "generador" in blob or "planta elect" in blob:
+            perfil_eq = "generador"
+        elif "chiller" in blob or "hvac" in blob or "aire" in blob:
+            perfil_eq = "chiller"
+        elif "vfd" in blob or "variador" in blob or "inversor" in blob:
+            perfil_eq = "motor_vfd"
+        elif "bomba" in blob:
+            perfil_eq = "bomba"
+        elif any(w in blob for w in ("tableteadora", "autoclave", "balanza", "cabina", "hplc", "blister", "estuchadora", "esteril", "sala limpia")):
+            perfil_eq = "farmaceutica"
+        else:
+            perfil_eq = "motor"
+
+    cods_it = [p.strip().upper() for p in str(plan_item.get("codigo_frec") or "").split("+") if p.strip()]
+    # 1. Exact profile + matching frequency
+    for tpl in plantillas:
+        if tpl["clave_perfil"] == perfil_eq and tpl["frecuencia"].upper() in cods_it:
+            return tpl
+    # 2. Exact profile + ALL
+    for tpl in plantillas:
+        if tpl["clave_perfil"] == perfil_eq:
+            return tpl
+    # 3. Fallback motor / first
+    for tpl in plantillas:
+        if tpl["clave_perfil"] == "motor":
+            return tpl
+    return plantillas[0] if plantillas else {"titulo": "Checklist Preventivo General", "items": ["Inspección general", "Limpieza y lubricación", "Prueba de funcionamiento"]}
+
+
+def generar_ots_preventivas_desde_agenda(anio, mes, solo_proximos_7_dias=False, creado_por="Sistema Automático"):
+    """
+    Convierte automáticamente las tareas preventivas agendadas y pendientes del mes en
+    Órdenes de Trabajo (tickets Preventivos abiertos) sin duplicar tickets existentes.
+    """
+    items = get_plan_items(str(anio), mes)
+    abiertos = get_tickets("Abierto")
+    cerrados = get_tickets("Cerrado")
+    todos_tkts = abiertos + cerrados
+
+    hoy = date.today()
+    limite_7 = hoy + timedelta(days=7)
+
+    creados = []
+    omitidos = 0
+    for it in items:
+        if it.get("estado") == "Ejecutado":
+            continue
+        f_prog = (it.get("fecha_programada") or "").strip()[:10]
+        if solo_proximos_7_dias:
+            if not f_prog:
+                continue
+            try:
+                dt_f = datetime.strptime(f_prog, "%Y-%m-%d").date()
+                if dt_f < hoy or dt_f > limite_7:
+                    continue
+            except Exception:
+                continue
+
+        # Evitar duplicados en el mismo año/mes/equipo
+        ya_existe = any(
+            str(t.get("anio")) == str(anio)
+            and t.get("mes") == mes
+            and t.get("tipo_tarea") == "Preventivo"
+            and (
+                (it.get("codigo_equipo") and (t.get("codigo_equipo") or "").lower() == it["codigo_equipo"].lower())
+                or (t.get("equipo") or "").lower() == (it["equipo"] or "").lower()
+            )
+            for t in todos_tkts
+        )
+        if ya_existe:
+            omitidos += 1
+            continue
+
+        code = get_next_ticket_code()
+        now_t = datetime.now()
+        f_txt = f"{formatear_fecha_corta_es(f_prog)} ({it.get('hora_inicio','')}–{it.get('hora_fin','')})" if f_prog else f"{mes} {anio}"
+        tec_txt = f" • Asignado: {it['tecnico_slot']}" if it.get("tecnico_slot") else ""
+        desc = f"[OT PREVENTIVA AUTO — {it.get('tipo_pm','Mensual')}] Programado: {f_txt}{tec_txt} (Plan #{it['id']})"
+        ok, _ = create_ticket({
+            "codigo": code,
+            "anio": str(anio),
+            "mes": mes,
+            "fechaVisual": now_t.strftime("%d/%m/%Y"),
+            "horaVisual": now_t.strftime("%I:%M %p").lstrip("0"),
+            "area": it["area"],
+            "sala": it.get("sala") or "Planta",
+            "equipo": it["equipo"],
+            "codigoEquipo": it.get("codigo_equipo", ""),
+            "solicitante": f"{creado_por} (Plan PM)",
+            "codigoEmpleado": "AUTO-PM",
+            "origen": "Mantenimiento",
+            "tipoTarea": "Preventivo",
+            "descripcion": desc,
+        })
+        if ok:
+            creados.append({"codigo": code, "equipo": it["equipo"], "fecha": f_txt})
+            todos_tkts.append({
+                "anio": str(anio), "mes": mes, "tipo_tarea": "Preventivo",
+                "codigo_equipo": it.get("codigo_equipo", ""), "equipo": it["equipo"],
+            })
+
+    return {"creados": creados, "omitidos": omitidos}
+
+
+def completar_checklist_pm(
+    plan_item_id,
+    tecnico,
+    firma_digital,
+    titulo_checklist,
+    respuestas_lista,
+    observaciones="",
+    repuestos_usados=None,
+    hora_inicio_str="08:00 AM",
+    hora_fin_str="10:00 AM",
+    tiempo_total_str="2h 0m",
+    tiempo_dec=2.0,
+):
+    """
+    Registra un Checklist Digital PM completado y firmado:
+      1. Guarda la ejecución en checklist_ejecuciones (para auditoría y PDF).
+      2. Descuenta del inventario los repuestos usados (si aplica).
+      3. Cierra automáticamente el ticket preventivo abierto vinculado (si existe) o actualiza el plan a Ejecutado.
+      4. Actualiza el handover a 'Liberado a Producción' y sincroniza PMP al instante.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM plan_mantenimiento_items WHERE id = {ph}", (int(plan_item_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "No se encontró el equipo en el Plan.", None
+    cols = [desc[0] for desc in c.description]
+    it = dict(zip(cols, row))
+    conn.close()
+
+    repuestos_usados = repuestos_usados or []
+    tiene_obs = any(r.get("estado") == "Observación" for r in (respuestas_lista or []))
+    resultado = "Con observaciones" if tiene_obs else "Conforme"
+    fecha_ej = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    # Buscar si ya existe un ticket preventivo abierto para cerrarlo automáticamente
+    tkt_codigo = ""
+    abiertos = get_tickets("Abierto")
+    tkt_match = next((
+        t for t in abiertos
+        if str(t.get("anio")) == str(it["anio"])
+        and t.get("mes") == it["mes"]
+        and t.get("tipo_tarea") == "Preventivo"
+        and (
+            (it.get("codigo_equipo") and (t.get("codigo_equipo") or "").lower() == it["codigo_equipo"].lower())
+            or (t.get("equipo") or "").lower() == (it["equipo"] or "").lower()
+        )
+    ), None)
+
+    if tkt_match:
+        tkt_codigo = tkt_match["codigo"]
+        close_ticket({
+            "codigo": tkt_codigo,
+            "anio": tkt_match["anio"],
+            "mes": tkt_match["mes"],
+            "area": tkt_match["area"],
+            "sala": tkt_match["sala"],
+            "equipo": tkt_match["equipo"],
+            "codigoEquipo": tkt_match["codigo_equipo"],
+            "tipo": "Preventivo",
+            "tipoFalla": "N/A",
+            "tecnico": tecnico.strip(),
+            "accionTomada": f"Checklist digital '{titulo_checklist}' ({resultado}). {observaciones}".strip(),
+            "horaInicio": hora_inicio_str,
+            "horaFin": hora_fin_str,
+            "tiempoTotal": tiempo_total_str,
+        }, float(tiempo_dec or 0.0))
+    else:
+        update_plan_item_estado(plan_item_id, "Ejecutado")
+
+    # Descontar repuestos usados
+    alertas_stock = []
+    for rep in repuestos_usados:
+        if float(rep.get("cantidad") or 0) > 0:
+            ok_r, msg_r, bajo = registrar_consumo_repuesto(
+                repuesto_id=rep["id"],
+                cantidad=float(rep["cantidad"]),
+                referencia_ot=tkt_codigo or f"PM-{plan_item_id}",
+                equipo=it["equipo"],
+                usuario=tecnico.strip(),
+                nota=f"Consumo en PM {it.get('tipo_pm', '')}"
+            )
+            if ok_r and bajo:
+                alertas_stock.append(msg_r)
+
+    # Actualizar handover a Liberado a Producción si todavía no estaba Verificado
+    if it.get("estado_handover") not in ("Liberado a Producción", "Verificado"):
+        actualizar_handover_plan_item(plan_item_id, "Liberado a Producción", usuario_nombre=tecnico.strip())
+
+    # Insertar registro auditable en checklist_ejecuciones
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO checklist_ejecuciones (
+            plan_item_id, ticket_codigo, anio, mes, area, sala, codigo_equipo, equipo,
+            tipo_pm, titulo_checklist, tecnico, firma_digital, fecha_ejecucion,
+            resultado, observaciones, respuestas_json, repuestos_json
+        ) VALUES ({', '.join([ph]*17)})
+    """, (
+        int(plan_item_id), tkt_codigo, str(it["anio"]), it["mes"], it["area"], it.get("sala", ""),
+        it.get("codigo_equipo", ""), it["equipo"], it.get("tipo_pm", ""), titulo_checklist,
+        tecnico.strip(), (firma_digital or tecnico).strip(), fecha_ej,
+        resultado, (observaciones or "").strip(),
+        json.dumps(respuestas_lista or [], ensure_ascii=False),
+        json.dumps(repuestos_usados, ensure_ascii=False),
+    ))
+    conn.commit()
+    if db_type == "postgres":
+        c.execute("SELECT MAX(id) FROM checklist_ejecuciones")
+        exec_id = c.fetchone()[0]
+    else:
+        exec_id = c.lastrowid
+    conn.close()
+
+    extra_tkt = f" y se cerró automáticamente el ticket {tkt_codigo}" if tkt_codigo else ""
+    extra_stk = f" ⚠️ Stock bajo detectado: {'; '.join(alertas_stock)}" if alertas_stock else ""
+    return True, f"Checklist de '{it['equipo']}' completado ({resultado}){extra_tkt}.{extra_stk}", exec_id
+
+
+def get_checklist_ejecuciones(plan_item_id=None, equipo=None, codigo_equipo=None, limite=50):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds, params = [], []
+    if plan_item_id is not None:
+        conds.append(f"plan_item_id = {ph}"); params.append(int(plan_item_id))
+    if codigo_equipo:
+        conds.append(f"LOWER(codigo_equipo) = LOWER({ph})"); params.append(codigo_equipo.strip())
+    elif equipo:
+        conds.append(f"LOWER(equipo) = LOWER({ph})"); params.append(equipo.strip())
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(f"SELECT * FROM checklist_ejecuciones {where} ORDER BY id DESC LIMIT {ph}", tuple(params + [int(limite)]))
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        try:
+            d["respuestas"] = json.loads(d.get("respuestas_json") or "[]")
+        except Exception:
+            d["respuestas"] = []
+        try:
+            d["repuestos"] = json.loads(d.get("repuestos_json") or "[]")
+        except Exception:
+            d["repuestos"] = []
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: INVENTARIO DE REPUESTOS CRÍTICOS, KITS PM Y REQUISICIÓN
+# ==============================================================================
+
+def get_repuestos_inventario():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM repuestos_inventario ORDER BY codigo ASC, nombre ASC")
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        d["stock_actual"] = float(d.get("stock_actual") or 0.0)
+        d["stock_minimo"] = float(d.get("stock_minimo") or 0.0)
+        d["costo_unitario"] = float(d.get("costo_unitario") or 0.0)
+        if d["stock_actual"] <= 0:
+            d["estado_stock"] = "🔴 Sin Stock"
+        elif d["stock_actual"] <= d["stock_minimo"]:
+            d["estado_stock"] = "🟡 Stock Bajo"
+        else:
+            d["estado_stock"] = "🟢 Óptimo"
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def save_repuesto_inventario(data, repuesto_id=None):
+    cod = (data.get("codigo") or "").strip().upper()
+    nom = (data.get("nombre") or "").strip()
+    if not cod or not nom:
+        return False, "Ingresa código y nombre del repuesto."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    vals = (
+        cod, nom, (data.get("categoria") or "General").strip(),
+        (data.get("unidad") or "Und").strip(),
+        max(0.0, float(data.get("stock_actual") or 0.0)),
+        max(0.0, float(data.get("stock_minimo") or 1.0)),
+        max(0.0, float(data.get("costo_unitario") or 0.0)),
+        (data.get("ubicacion") or "Almacén Mant.").strip(),
+        (data.get("equipos_asociados") or "").strip(),
+        (data.get("frecuencias_pm") or "M,T,S,A").strip().upper(),
+    )
+    if repuesto_id is not None:
+        c.execute(f"""
+            UPDATE repuestos_inventario
+            SET codigo={ph}, nombre={ph}, categoria={ph}, unidad={ph}, stock_actual={ph},
+                stock_minimo={ph}, costo_unitario={ph}, ubicacion={ph}, equipos_asociados={ph}, frecuencias_pm={ph}
+            WHERE id={ph}
+        """, vals + (int(repuesto_id),))
+        msg = f"Repuesto '{nom}' actualizado."
+    else:
+        c.execute(f"""
+            INSERT INTO repuestos_inventario (
+                codigo, nombre, categoria, unidad, stock_actual, stock_minimo,
+                costo_unitario, ubicacion, equipos_asociados, frecuencias_pm
+            ) VALUES ({', '.join([ph]*10)})
+        """, vals)
+        msg = f"Repuesto '{nom}' ({cod}) agregado al inventario."
+    conn.commit()
+    conn.close()
+    return True, msg
+
+
+def delete_repuesto_inventario(repuesto_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM repuestos_inventario WHERE id = {ph}", (int(repuesto_id),))
+    conn.commit()
+    conn.close()
+
+
+def registrar_consumo_repuesto(repuesto_id, cantidad, referencia_ot="", equipo="", usuario="", nota=""):
+    qty = float(cantidad or 0.0)
+    if qty <= 0:
+        return False, "La cantidad debe ser mayor que cero.", False
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT codigo, nombre, stock_actual, stock_minimo, unidad FROM repuestos_inventario WHERE id = {ph}", (int(repuesto_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Repuesto no encontrado.", False
+    cod, nom, stk_act, stk_min, und = row
+    nuevo_stk = max(0.0, round(float(stk_act) - qty, 2))
+    c.execute(f"UPDATE repuestos_inventario SET stock_actual = {ph} WHERE id = {ph}", (nuevo_stk, int(repuesto_id)))
+    c.execute(f"""
+        INSERT INTO repuestos_movimientos (
+            repuesto_id, codigo_repuesto, nombre_repuesto, tipo, cantidad,
+            referencia_ot, equipo, usuario, fecha, nota
+        ) VALUES ({', '.join([ph]*10)})
+    """, (
+        int(repuesto_id), cod, nom, "Consumo", qty, referencia_ot, equipo,
+        usuario, datetime.now().strftime("%Y-%m-%d %H:%M"), nota
+    ))
+    conn.commit()
+    conn.close()
+    bajo_min = nuevo_stk <= float(stk_min)
+    if bajo_min:
+        registrar_alerta_automatica(
+            tipo="Stock Bajo",
+            severidad="Alta" if nuevo_stk <= 0 else "Media",
+            titulo=f"Requisición requerida: {nom} ({cod})",
+            detalle=f"Stock actual {nuevo_stk:g} {und} ≤ mínimo ({stk_min:g} {und}) tras consumo en {referencia_ot or equipo}.",
+            referencia=cod
+        )
+    return True, f"{nom}: -{qty:g} {und} (queda {nuevo_stk:g})", bajo_min
+
+
+def registrar_entrada_repuesto(repuesto_id, cantidad, usuario="", nota="Reposición de compra"):
+    qty = float(cantidad or 0.0)
+    if qty <= 0:
+        return False, "La cantidad de ingreso debe ser mayor que cero."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT codigo, nombre, stock_actual, unidad FROM repuestos_inventario WHERE id = {ph}", (int(repuesto_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Repuesto no encontrado."
+    cod, nom, stk_act, und = row
+    nuevo_stk = round(float(stk_act) + qty, 2)
+    c.execute(f"UPDATE repuestos_inventario SET stock_actual = {ph} WHERE id = {ph}", (nuevo_stk, int(repuesto_id)))
+    c.execute(f"""
+        INSERT INTO repuestos_movimientos (
+            repuesto_id, codigo_repuesto, nombre_repuesto, tipo, cantidad,
+            referencia_ot, equipo, usuario, fecha, nota
+        ) VALUES ({', '.join([ph]*10)})
+    """, (
+        int(repuesto_id), cod, nom, "Entrada", qty, "COMPRA", "",
+        usuario, datetime.now().strftime("%Y-%m-%d %H:%M"), nota
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Ingreso registrado: +{qty:g} {und} de {nom} (Stock actual: {nuevo_stk:g})."
+
+
+def get_repuestos_movimientos(limite=60):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM repuestos_movimientos ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def verificar_kits_pm_proximos(anio, mes):
+    """Cruza los PMs pendientes del mes contra el inventario y alerta si falta algún kit/repuesto asociado."""
+    items_pend = [it for it in get_plan_items(str(anio), mes) if it.get("estado") != "Ejecutado"]
+    repuestos = get_repuestos_inventario()
+    faltantes = []
+    for it in items_pend:
+        i_cod = (it.get("codigo_equipo") or "").strip().lower()
+        i_eq = _norm_txt_plan(it.get("equipo", ""))
+        cods_f = {p.strip().upper() for p in str(it.get("codigo_frec") or "M").split("+") if p.strip()}
+        for rep in repuestos:
+            asocs = [x.strip().lower() for x in (rep.get("equipos_asociados") or "").split(",") if x.strip()]
+            frecs = {x.strip().upper() for x in (rep.get("frecuencias_pm") or "").split(",") if x.strip()}
+            aplica_eq = any((i_cod and a == i_cod) or (a and a in i_eq) for a in asocs)
+            aplica_frec = (not frecs) or bool(cods_f.intersection(frecs))
+            if aplica_eq and aplica_frec and rep["stock_actual"] <= rep["stock_minimo"]:
+                faltantes.append({
+                    "equipo": it["equipo"],
+                    "codigo_equipo": it.get("codigo_equipo", ""),
+                    "fecha_programada": formatear_fecha_corta_es(it.get("fecha_programada", "")) or f"{mes} {anio}",
+                    "tipo_pm": it.get("tipo_pm", ""),
+                    "repuesto": f"{rep['nombre']} ({rep['codigo']})",
+                    "stock_actual": rep["stock_actual"],
+                    "stock_minimo": rep["stock_minimo"],
+                    "unidad": rep["unidad"],
+                    "estado": rep["estado_stock"],
+                })
+    return faltantes
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: DETECTOR DE MALOS ACTORES (REINCIDENCIA) + 5 PORQUÉS (RCA)
+# ==============================================================================
+
+def detectar_malos_actores(anio, mes="Todos", umbral_fallas=3):
+    """Detecta equipos reincidentes ('Malos Actores') con >= umbral_fallas o fallas repetitivas."""
+    fallas = [
+        f for f in get_historial_fallas()
+        if str(f.get("anio")) == str(anio) and (mes == "Todos" or f.get("mes") == mes)
+    ]
+    agrup = {}
+    for f in fallas:
+        key = (f.get("area", ""), f.get("equipo", "Sin especificar"), f.get("codigo_equipo", ""))
+        rec = agrup.setdefault(key, {
+            "area": f.get("area", ""),
+            "equipo": f.get("equipo", "Sin especificar"),
+            "codigo_equipo": f.get("codigo_equipo", ""),
+            "averias": 0,
+            "tiempo_hrs": 0.0,
+            "modos": {},
+        })
+        rec["averias"] += int(f.get("averias") or 1)
+        rec["tiempo_hrs"] = round(rec["tiempo_hrs"] + float(f.get("tiempo") or 0.0), 2)
+        modo = f.get("detalle") or "General"
+        rec["modos"][modo] = rec["modos"].get(modo, 0) + int(f.get("averias") or 1)
+
+    malos = []
+    for rec in agrup.values():
+        modo_top = max(rec["modos"].items(), key=lambda x: x[1]) if rec["modos"] else ("General", 0)
+        if rec["averias"] >= int(umbral_fallas) or rec["tiempo_hrs"] >= 8.0:
+            if modo_top[0] == "Eléctrica":
+                sug = "Añadir termografía, Megger y ajuste de bornes en PM Mensual."
+            elif modo_top[0] == "Mecánica":
+                sug = "Acortar intervalo de lubricación, alineación y monitoreo de vibración."
+            elif modo_top[0] == "Neumática":
+                sug = "Inspeccionar unidad FRL, electroválvulas y fugas en PM Semanal/Mensual."
+            else:
+                sug = "Realizar análisis 5 Porqués (RCA) y reforzar checklist preventivo del activo."
+            malos.append({
+                "area": rec["area"],
+                "equipo": rec["equipo"],
+                "codigo_equipo": rec["codigo_equipo"],
+                "averias": rec["averias"],
+                "tiempo_hrs": rec["tiempo_hrs"],
+                "modo_predominante": f"{modo_top[0]} ({modo_top[1]}x)",
+                "recomendacion_pm": sug,
+            })
+    malos.sort(key=lambda x: (-x["averias"], -x["tiempo_hrs"]))
+    return malos
+
+
+def save_analisis_rca(data):
+    if not (data.get("equipo") or "").strip() or not (data.get("problema") or "").strip() or not (data.get("causa_raiz") or "").strip():
+        return False, "Completa al menos el Equipo, Problema y Causa Raíz."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO analisis_rca (
+            fecha, area, equipo, codigo_equipo, problema,
+            porque_1, porque_2, porque_3, porque_4, porque_5,
+            causa_raiz, accion_correctiva, ajuste_pm_sugerido, responsable, estado
+        ) VALUES ({', '.join([ph]*15)})
+    """, (
+        datetime.now().strftime("%Y-%m-%d"),
+        data.get("area", ""), data["equipo"].strip(), data.get("codigo_equipo", ""),
+        data["problema"].strip(),
+        data.get("porque_1", "").strip(), data.get("porque_2", "").strip(),
+        data.get("porque_3", "").strip(), data.get("porque_4", "").strip(),
+        data.get("porque_5", "").strip(),
+        data["causa_raiz"].strip(), (data.get("accion_correctiva") or "").strip(),
+        (data.get("ajuste_pm_sugerido") or "").strip(), (data.get("responsable") or "").strip(),
+        data.get("estado", "Abierto"),
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Análisis 5 Porqués (RCA) guardado para '{data['equipo']}'."
+
+
+def get_analisis_rca(limite=50):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM analisis_rca ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def update_rca_estado(rca_id, nuevo_estado):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"UPDATE analisis_rca SET estado = {ph} WHERE id = {ph}", (nuevo_estado, int(rca_id)))
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: ALERTAS AUTOMÁTICAS, DESPACHO 48H, ESCALAMIENTO Y AUTO-OT IOT
+# ==============================================================================
+
+def registrar_alerta_automatica(tipo, severidad, titulo, detalle="", referencia="", canal_enviado="Portal"):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    # Evitar duplicar la misma alerta activa en el mismo día
+    hoy_pref = datetime.now().strftime("%Y-%m-%d")
+    c.execute(f"""
+        SELECT COUNT(*) FROM alertas_automaticas
+        WHERE estado = 'Activa' AND tipo = {ph} AND referencia = {ph} AND timestamp LIKE {ph}
+    """, (tipo, referencia, f"{hoy_pref}%"))
+    if c.fetchone()[0] > 0:
+        conn.close()
+        return False
+    c.execute(f"""
+        INSERT INTO alertas_automaticas (timestamp, tipo, severidad, titulo, detalle, referencia, estado, canal_enviado)
+        VALUES ({', '.join([ph]*8)})
+    """, (
+        datetime.now().strftime("%Y-%m-%d %H:%M"), tipo, severidad, titulo, detalle, referencia, "Activa", canal_enviado
+    ))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def get_alertas_automaticas(solo_activas=False, limite=60):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    where = "WHERE estado = 'Activa'" if solo_activas else ""
+    c.execute(f"SELECT * FROM alertas_automaticas {where} ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def marcar_alerta_atendida(alerta_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"UPDATE alertas_automaticas SET estado = 'Atendida' WHERE id = {ph}", (int(alerta_id),))
+    conn.commit()
+    conn.close()
+
+
+def generar_resumen_despacho_48h(anio, mes, dias_adelante=2):
+    """Genera el resumen de equipos con PM programado en las próximas 48h (o N días) para notificar a Producción."""
+    items = get_plan_items(str(anio), mes)
+    hoy = date.today()
+    hasta = hoy + timedelta(days=int(dias_adelante))
+    proximos = []
+    for it in items:
+        if it.get("estado") == "Ejecutado":
+            continue
+        f_p = (it.get("fecha_programada") or "").strip()[:10]
+        if not f_p:
+            continue
+        try:
+            dt_f = datetime.strptime(f_p, "%Y-%m-%d").date()
+            if hoy <= dt_f <= hasta:
+                proximos.append(it)
+        except Exception:
+            continue
+    proximos.sort(key=lambda x: (x.get("fecha_programada", ""), x.get("hora_inicio", "")))
+    if not proximos:
+        txt = f"No hay mantenimientos preventivos agendados entre {hoy.strftime('%d/%m/%Y')} y {hasta.strftime('%d/%m/%Y')}."
+    else:
+        lineas = [
+            f"📅 AVISO DE MANTENIMIENTO PREVENTIVO ({hoy.strftime('%d/%m/%Y')} al {hasta.strftime('%d/%m/%Y')})",
+            f"Se solicita liberar los siguientes {len(proximos)} equipo(s) según agenda acordada:",
+            "",
+        ]
+        for it in proximos:
+            fc = formatear_fecha_corta_es(it["fecha_programada"])
+            hr = f"{it.get('hora_inicio','08:00')}–{it.get('hora_fin','10:00')}"
+            cod = f"[{it['codigo_equipo']}] " if it.get("codigo_equipo") else ""
+            tec = f" | {it['tecnico_slot']}" if it.get("tecnico_slot") else ""
+            lineas.append(f"• {fc} ({hr}) — {it['area']}: {cod}{it['equipo']} ({it.get('tipo_pm','PM')}){tec}")
+        lineas.append("")
+        lineas.append("Si Producción requiere mover algún equipo por pedido urgente de cliente, favor solicitar el cambio en el Portal.")
+        txt = "\n".join(lineas)
+    return {"items": proximos, "texto": txt}
+
+
+def detectar_escalamientos_mttr(horas_limite=None):
+    """Detecta tickets abiertos que superan el límite MTTR configurado (o horas_limite)."""
+    lim = float(horas_limite if horas_limite is not None else get_meta_mttr("GLOBAL"))
+    abiertos = get_tickets("Abierto")
+    ahora = datetime.now()
+    escalados = []
+    for t in abiertos:
+        f_v = (t.get("fecha_visual") or "").strip()
+        h_v = (t.get("hora_visual") or "").strip()
+        horas_abierto = None
+        if f_v and h_v:
+            for fmt in ("%d/%m/%Y %I:%M %p", "%d/%m/%Y %H:%M"):
+                try:
+                    dt_c = datetime.strptime(f"{f_v} {h_v}", fmt)
+                    horas_abierto = round(max(0.0, (ahora - dt_c).total_seconds() / 3600.0), 1)
+                    break
+                except Exception:
+                    continue
+        if horas_abierto is not None and horas_abierto >= lim:
+            escalados.append({
+                "codigo": t["codigo"],
+                "area": t["area"],
+                "equipo": t.get("equipo") or t.get("sala") or "",
+                "tipo": t.get("tipo_tarea") or "Sin clasificar",
+                "horas_abierto": horas_abierto,
+                "limite_hrs": lim,
+                "solicitante": t.get("solicitante", ""),
+            })
+    escalados.sort(key=lambda x: -x["horas_abierto"])
+    return escalados
+
+
+def verificar_y_crear_ot_automatica_iot(item_tel, cfg_notif=None):
+    """
+    Crea automáticamente una OT (sin duplicar si ya hay una abierta para ese equipo) cuando:
+      - La baliza está en estado 'ALARMA' (si auto_ot_iot_alarma está activo), o
+      - El horómetro supera el % configurado del intervalo PM (por defecto 90%).
+    """
+    cfg_n = cfg_notif or (get_config().get("notificaciones_cfg") or {})
+    auto_al = bool(cfg_n.get("auto_ot_iot_alarma", False))
+    auto_pm = bool(cfg_n.get("auto_ot_iot_horometro", False))
+    umbral_pm = float(cfg_n.get("auto_ot_iot_horometro_pct", 90.0))
+
+    if not auto_al and not auto_pm:
+        return None
+
+    cod_eq = item_tel.get("codigo_equipo", "")
+    eq_nom = item_tel.get("equipo", "")
+    abiertos = get_tickets("Abierto")
+    ya_abierto = any(
+        (cod_eq and (t.get("codigo_equipo") or "").lower() == cod_eq.lower())
+        or (eq_nom and (t.get("equipo") or "").lower() == eq_nom.lower())
+        for t in abiertos
+    )
+    if ya_abierto:
+        return None
+
+    disparo_tipo = None
+    motivo = ""
+    if auto_al and item_tel.get("estado") == "ALARMA":
+        disparo_tipo = "Correctivo"
+        motivo = f"[AUTO-OT BALIZA {item_tel['baliza_id']}] ALARMA CRÍTICA: " + " | ".join(item_tel.get("alertas") or ["Anomalía detectada"])
+    elif auto_pm:
+        horo = float(item_tel.get("horometro_hrs") or 0.0)
+        pm_int = float(item_tel.get("pm_intervalo_hrs") or 2000.0)
+        pct = (horo / pm_int * 100.0) if pm_int > 0 else 0.0
+        if pct >= umbral_pm:
+            disparo_tipo = "Preventivo"
+            motivo = f"[AUTO-OT HORÓMETRO {item_tel['baliza_id']}] Equipo al {pct:.1f}% del intervalo PM ({horo:.1f} / {pm_int:.0f} hrs)."
+
+    if not disparo_tipo:
+        return None
+
+    now_t = datetime.now()
+    code = get_next_ticket_code()
+    ok, _ = create_ticket({
+        "codigo": code,
+        "anio": str(now_t.year),
+        "mes": NOMBRES_MESES[now_t.month - 1],
+        "fechaVisual": now_t.strftime("%d/%m/%Y"),
+        "horaVisual": now_t.strftime("%I:%M %p").lstrip("0"),
+        "area": item_tel.get("area", "Servicios Industriales"),
+        "sala": item_tel.get("sala") or "Planta",
+        "equipo": eq_nom,
+        "codigoEquipo": cod_eq,
+        "solicitante": f"Baliza IoT ({item_tel['baliza_id']})",
+        "codigoEmpleado": "AUTO-IOT",
+        "origen": "Mantenimiento",
+        "tipoTarea": disparo_tipo,
+        "descripcion": motivo,
+    })
+    if ok:
+        registrar_alerta_automatica(
+            tipo="Auto-OT IoT",
+            severidad="Alta" if disparo_tipo == "Correctivo" else "Media",
+            titulo=f"OT {code} generada automáticamente para {eq_nom}",
+            detalle=motivo,
+            referencia=code
+        )
+        return code
+    return None
+
+
+def enviar_correo_smtp(smtp_cfg, destinatarios_str, asunto, cuerpo):
+    """Envía un correo usando smtplib de la librería estándar de Python."""
+    import smtplib
+    from email.mime.text import MIMEText
+
+    host = (smtp_cfg.get("smtp_host") or "").strip()
+    port = int(smtp_cfg.get("smtp_port") or 587)
+    user = (smtp_cfg.get("smtp_user") or "").strip()
+    pwd = (smtp_cfg.get("smtp_pass") or "").strip()
+    dests = [d.strip() for d in str(destinatarios_str or "").replace(";", ",").split(",") if d.strip()]
+    if not host or not user or not pwd or not dests:
+        return False, "Completa servidor SMTP, usuario, contraseña y al menos un correo destinatario."
+    try:
+        msg = MIMEText(cuerpo, "plain", "utf-8")
+        msg["Subject"] = asunto
+        msg["From"] = user
+        msg["To"] = ", ".join(dests)
+        with smtplib.SMTP(host, port, timeout=12) as server:
+            server.starttls()
+            server.login(user, pwd)
+            server.sendmail(user, dests, msg.as_string())
+        return True, f"Correo enviado exitosamente a {len(dests)} destinatario(s)."
+    except Exception as e:
+        return False, f"Error al enviar correo SMTP: {e}"
+
+
+def enviar_mensaje_telegram(bot_token, chat_id, texto):
+    """Envía un mensaje a Telegram usando urllib estándar (sin dependencias externas)."""
+    import urllib.request
+    import urllib.parse
+
+    tok = (bot_token or "").strip()
+    cid = (chat_id or "").strip()
+    if not tok or not cid:
+        return False, "Configura el Bot Token y el Chat ID de Telegram."
+    try:
+        url = f"https://api.telegram.org/bot{tok}/sendMessage"
+        payload = urllib.parse.urlencode({"chat_id": cid, "text": texto}).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 200:
+                return True, "Notificación enviada por Telegram correctamente."
+            return False, f"Telegram respondió código HTTP {resp.status}."
+    except Exception as e:
+        return False, f"Error al enviar por Telegram: {e}"
+
+
+# ==============================================================================
+# AUTONOMÍA COMPLETA: HOJA DE VIDA DIGITAL Y DOCUMENTOS DEL EQUIPO (QR)
+# ==============================================================================
+
+def add_documento_equipo(area, equipo, codigo_equipo, titulo, tipo_doc="Manual", url_referencia="", notas=""):
+    if not (titulo or "").strip():
+        return False, "Ingresa el título del documento o plano."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO equipos_documentos (area, codigo_equipo, equipo, titulo, tipo_doc, url_referencia, notas, fecha_carga)
+        VALUES ({', '.join([ph]*8)})
+    """, (
+        area, codigo_equipo, equipo, titulo.strip(), tipo_doc,
+        (url_referencia or "").strip(), (notas or "").strip(),
+        datetime.now().strftime("%Y-%m-%d")
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Documento '{titulo.strip()}' adjuntado a la Hoja de Vida."
+
+
+def get_documentos_equipo(equipo, codigo_equipo=""):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    if codigo_equipo:
+        c.execute(
+            f"SELECT * FROM equipos_documentos WHERE LOWER(codigo_equipo) = LOWER({ph}) OR LOWER(equipo) = LOWER({ph}) ORDER BY id DESC",
+            (codigo_equipo.strip(), equipo.strip())
+        )
+    else:
+        c.execute(
+            f"SELECT * FROM equipos_documentos WHERE LOWER(equipo) = LOWER({ph}) ORDER BY id DESC",
+            (equipo.strip(),)
+        )
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def delete_documento_equipo(doc_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM equipos_documentos WHERE id = {ph}", (int(doc_id),))
+    conn.commit()
+    conn.close()
+
+
+def get_hoja_vida_equipo(area, equipo, codigo_equipo=""):
+    """Consolida toda la historia clínica de un activo: fallas, tickets, PMs futuros, checklists, repuestos, RCA y documentos."""
+    cod_l = (codigo_equipo or "").strip().lower()
+    eq_l = (equipo or "").strip().lower()
+
+    def _match(rec):
+        rc = (rec.get("codigo_equipo") or "").strip().lower()
+        re_n = (rec.get("equipo") or "").strip().lower()
+        return (cod_l and rc == cod_l) or (eq_l and re_n == eq_l)
+
+    fallas = [f for f in get_historial_fallas() if _match(f)]
+    tickets = [t for t in (get_tickets("Abierto") + get_tickets("Cerrado")) if _match(t)]
+    checklists = get_checklist_ejecuciones(equipo=equipo, codigo_equipo=codigo_equipo, limite=30)
+    docs = get_documentos_equipo(equipo, codigo_equipo)
+    rcas = [r for r in get_analisis_rca(limite=100) if _match(r)]
+
+    # Buscar próximas fechas programadas en el año actual y siguiente
+    cur_y = str(datetime.now().year)
+    plan_items = [it for it in (get_plan_items(cur_y) + get_plan_items(str(int(cur_y) + 1))) if _match(it)]
+
+    # Repuestos vinculados
+    reps = []
+    for r in get_repuestos_inventario():
+        asocs = [x.strip().lower() for x in (r.get("equipos_asociados") or "").split(",") if x.strip()]
+        if any((cod_l and a == cod_l) or (a and a in eq_l) for a in asocs):
+            reps.append(r)
+
+    return {
+        "area": area,
+        "equipo": equipo,
+        "codigo_equipo": codigo_equipo,
+        "fallas": fallas,
+        "tickets": tickets,
+        "plan_items": plan_items,
+        "checklists": checklists,
+        "repuestos": reps,
+        "rcas": rcas,
+        "documentos": docs,
+        "total_averias": sum(int(f.get("averias") or 1) for f in fallas),
+        "horas_parada": round(sum(float(f.get("tiempo") or 0.0) for f in fallas), 2),
+    }
