@@ -582,8 +582,67 @@ _DEFAULT_REPUESTOS_STARTER = [
     ("REP-ELE-001", "Contactor Trifásico 40A Bobina 110V", "Eléctrica", "Und", 2.0, 2.0, 54.0, "Gabinete Eléctrico", "CAL-01,CHL-01,GEN-CAT-600", "S,A"),
 ]
 
+import time as _time
+
+
+@st.cache_resource(show_spinner=False)
+def _get_pg_pool_state(cloud_url):
+    from psycopg2 import pool as pg_pool_mod
+    pg_pool = pg_pool_mod.ThreadedConnectionPool(
+        minconn=1,
+        maxconn=15,
+        dsn=cloud_url,
+        connect_timeout=10,
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
+    )
+    return {"pool": pg_pool, "last_used": {}}
+
+
+class PooledConnection:
+    """Envuelve una conexión del pool para devolverla limpia cuando el código llama a conn.close()."""
+
+    def __init__(self, pg_pool, conn, last_used_map):
+        self._pool = pg_pool
+        self._conn = conn
+        self._last_used = last_used_map
+        self._returned = False
+
+    def close(self):
+        if self._returned:
+            return
+        self._returned = True
+        try:
+            from psycopg2.extensions import STATUS_READY
+            if self._conn.closed:
+                self._last_used.pop(id(self._conn), None)
+                self._pool.putconn(self._conn, close=True)
+            else:
+                if self._conn.status != STATUS_READY:
+                    self._conn.rollback()
+                self._last_used[id(self._conn)] = _time.monotonic()
+                self._pool.putconn(self._conn)
+        except Exception:
+            try:
+                self._last_used.pop(id(self._conn), None)
+                self._pool.putconn(self._conn, close=True)
+            except Exception:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
 def get_connection():
-    """Retorna conexión SQLite local o PostgreSQL en la nube si existe en secrets."""
+    """Retorna conexión SQLite local o conexión reutilizada del pool PostgreSQL (Supabase)."""
     cloud_url = None
     try:
         cloud_url = st.secrets.get("CLOUD_DB_URL", None)
@@ -591,8 +650,37 @@ def get_connection():
         cloud_url = None
 
     if cloud_url:
-        import psycopg2
-        return psycopg2.connect(cloud_url), "postgres"
+        from psycopg2.extensions import STATUS_READY
+        state = _get_pg_pool_state(cloud_url)
+        pg_pool = state["pool"]
+        last_used = state["last_used"]
+        now_m = _time.monotonic()
+
+        for _ in range(2):
+            conn = pg_pool.getconn()
+            if conn.closed:
+                last_used.pop(id(conn), None)
+                pg_pool.putconn(conn, close=True)
+                continue
+            if (now_m - last_used.get(id(conn), now_m)) > 45.0:
+                try:
+                    with conn.cursor() as cur_chk:
+                        cur_chk.execute("SELECT 1")
+                    if conn.status != STATUS_READY:
+                        conn.rollback()
+                except Exception:
+                    last_used.pop(id(conn), None)
+                    pg_pool.putconn(conn, close=True)
+                    continue
+            last_used[id(conn)] = now_m
+            return PooledConnection(pg_pool, conn, last_used), "postgres"
+
+        _get_pg_pool_state.clear()
+        state = _get_pg_pool_state(cloud_url)
+        conn = state["pool"].getconn()
+        state["last_used"][id(conn)] = now_m
+        return PooledConnection(state["pool"], conn, state["last_used"]), "postgres"
+
     return sqlite3.connect(DB_FILE, check_same_thread=False), "sqlite"
 
 
@@ -1248,6 +1336,21 @@ def init_db():
     anios_plan_exist = [r[0] for r in c.fetchall()]
     for a_sync in anios_plan_exist:
         _sync_matriz_prev_programados_conn(c, db_type, a_sync)
+
+    # Índices de alto rendimiento para consultas frecuentes
+    indices_sql = [
+        "CREATE INDEX IF NOT EXISTS idx_tel_baliza_id ON telemetria_equipos (baliza_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tel_codigo_id ON telemetria_equipos (codigo_equipo, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tickets_estado ON tickets (estado)",
+        "CREATE INDEX IF NOT EXISTS idx_plan_anio_mes_area ON plan_mantenimiento_items (anio, mes, area)",
+        "CREATE INDEX IF NOT EXISTS idx_prod_bloq_anio_mes ON produccion_bloqueos (anio, mes, fecha)",
+        "CREATE INDEX IF NOT EXISTS idx_chk_exec_plan_item ON checklist_ejecuciones (plan_item_id, id DESC)",
+    ]
+    for idx_q in indices_sql:
+        try:
+            c.execute(idx_q)
+        except Exception:
+            pass
 
     conn.commit()
     conn.close()
@@ -7149,3 +7252,82 @@ def get_hoja_vida_equipo(area, equipo, codigo_equipo=""):
         "total_averias": sum(int(f.get("averias") or 1) for f in fallas),
         "horas_parada": round(sum(float(f.get("tiempo") or 0.0) for f in fallas), 2),
     }
+# ==============================================================================
+# CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
+# ==============================================================================
+import functools as _functools
+
+
+def clear_db_cache():
+    """Limpia la caché de datos tras cualquier escritura en BD."""
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
+
+
+_READ_CACHE_TTL = {
+    "get_config": 60,
+    "get_all_perfiles": 60,
+    "get_balizas_config": 60,
+    "get_baliza_by_id": 60,
+    "get_meta_mttr": 60,
+    "get_tecnicos_planta": 60,
+    "get_checklist_plantillas": 60,
+    "get_documentos_equipo": 60,
+    "get_all_users": 60,
+    "get_matriz_solicitudes": 30,
+    "get_historial_fallas": 30,
+    "get_plan_items": 30,
+    "get_produccion_bloqueos": 30,
+    "get_checklist_ejecuciones": 30,
+    "get_repuestos_inventario": 30,
+    "get_repuestos_movimientos": 30,
+    "get_analisis_rca": 30,
+    "get_login_history": 30,
+    "detectar_malos_actores": 30,
+    "verificar_kits_pm_proximos": 30,
+    "get_tickets": 20,
+    "get_next_ticket_code": 20,
+    "get_solicitudes_cambio_pm": 20,
+    "get_alertas_automaticas": 20,
+    "get_resumen_datos_operativos": 20,
+}
+
+_WRITE_FUNCS_INVALIDATE = (
+    "save_config", "register_user", "create_admin_interno", "update_user_role",
+    "reset_user_password", "delete_user", "log_login",
+    "create_ticket", "close_ticket", "update_prev_programados", "add_area_to_matriz", "set_meta_mttr",
+    "save_perfil_config", "delete_perfil_config", "restaurar_perfiles_base",
+    "save_baliza_config", "delete_baliza_config", "cargar_balizas_demo", "vaciar_balizas_demo", "limpiar_telemetria",
+    "ensure_anio_en_matriz", "importar_plan_anual_items", "add_plan_item", "delete_plan_item",
+    "update_plan_item_estado", "reprogramar_plan_item_mes_siguiente", "vaciar_plan_anio", "save_equipos_plan",
+    "limpiar_datos_operativos", "update_equipo_maestro_cascada", "rename_sala_cascada",
+    "rename_area_cascada", "rename_departamento_cascada",
+    "guardar_agenda_y_produccion", "update_plan_item_agenda_manual", "limpiar_agenda_mes",
+    "mover_plan_item_a_slot_disponible",
+    "save_tecnico_planta", "add_ausencia_tecnico", "delete_ausencia_tecnico", "delete_tecnico_planta",
+    "actualizar_handover_plan_item", "crear_solicitud_cambio_pm", "resolver_solicitud_cambio_pm",
+    "save_checklist_plantilla", "generar_ots_preventivas_desde_agenda", "completar_checklist_pm",
+    "save_repuesto_inventario", "delete_repuesto_inventario", "registrar_consumo_repuesto", "registrar_entrada_repuesto",
+    "save_analisis_rca", "update_rca_estado", "registrar_alerta_automatica", "marcar_alerta_atendida",
+    "add_documento_equipo", "delete_documento_equipo",
+)
+
+
+def _wrap_write_invalidate(fn):
+    @_functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        res = fn(*args, **kwargs)
+        clear_db_cache()
+        return res
+    return _wrapped
+
+
+for _fn_name, _ttl in _READ_CACHE_TTL.items():
+    if _fn_name in globals() and callable(globals()[_fn_name]):
+        globals()[_fn_name] = st.cache_data(ttl=_ttl, show_spinner=False)(globals()[_fn_name])
+
+for _fn_name in _WRITE_FUNCS_INVALIDATE:
+    if _fn_name in globals() and callable(globals()[_fn_name]):
+        globals()[_fn_name] = _wrap_write_invalidate(globals()[_fn_name])

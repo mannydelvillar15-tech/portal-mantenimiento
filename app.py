@@ -33,8 +33,14 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# Inicializar base de datos al arrancar (incluye migración automática Rev. 2.1)
-db.init_db()
+# Inicializar base de datos UNA sola vez al arrancar el servidor (no en cada clic)
+@st.cache_resource(show_spinner=False)
+def _inicializar_bd_una_vez():
+    db.init_db()
+    return True
+
+
+_inicializar_bd_una_vez()
 
 # ==========================================
 # TEMA GLOBAL: CLARO INDUSTRIAL PULIDO (ENERGY & CONTROL)
@@ -2255,30 +2261,8 @@ def modal_historial_accesos():
                 st.rerun()
 
     st.divider()
-    conn, db_type = db.get_connection()
-    logs = pd.DataFrame()
-    try:
-        if db_type == "postgres":
-            tablas_df = pd.read_sql_query(
-                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", conn
-            )
-            tablas = tablas_df["table_name"].tolist()
-        else:
-            tablas_df = pd.read_sql_query(
-                "SELECT name FROM sqlite_master WHERE type='table'", conn
-            )
-            tablas = tablas_df["name"].tolist()
-
-        tabla_logs = next(
-            (t for t in tablas if any(k in t.lower() for k in ["acceso", "access", "login", "log"])),
-            None
-        )
-        if tabla_logs:
-            logs = pd.read_sql_query(f"SELECT * FROM {tabla_logs} ORDER BY id DESC LIMIT 100", conn)
-    except Exception as e:
-        st.error(f"Error al consultar historial: {e}")
-    finally:
-        conn.close()
+    logs_raw = db.get_login_history()[:100]
+    logs = pd.DataFrame(logs_raw) if logs_raw else pd.DataFrame()
 
     with st.expander(f"📜 Historial de Accesos (Auditoría — últimos {len(logs)})", expanded=True):
         if logs.empty:
@@ -5878,48 +5862,54 @@ def render_dashboard():
         ver_r_pdf = w_perm.get("res_pdf_ejecutivo", True)
 
         if ver_r_pdf:
-            fallas_res_mes = [f for f in fallas_all if str(f.get("anio")) == str(anio_res) and f.get("mes") == mes_res]
-            eq_m_pdf = {}
-            f_tipo_pdf = {}
-            for f in fallas_res_mes:
-                eq_k = f.get("equipo") or "Sin especificar"
-                eq_m_pdf.setdefault(eq_k, {"Área": f.get("area", ""), "Equipo": eq_k, "Averías": 0, "T. Detenido": 0.0})
-                eq_m_pdf[eq_k]["Averías"] += int(f.get("averias") or 1)
-                eq_m_pdf[eq_k]["T. Detenido"] += float(f.get("tiempo") or 0.0)
-                det_k = f.get("detalle") or "Otra"
-                if det_k != "N/A":
-                    f_tipo_pdf[det_k] = f_tipo_pdf.get(det_k, 0) + int(f.get("averias") or 1)
-            top_pdf = sorted(eq_m_pdf.values(), key=lambda x: -x["T. Detenido"])[:6]
-            for it_p in top_pdf:
-                t_d = it_p["T. Detenido"]
-                it_p["Impacto"] = "Alto" if t_d > 6 else ("Medio" if t_d > 3 else "Bajo")
-            areas_pmp_pdf = []
-            for ar_item in matriz.get(anio_res, {}).get(mes_res, []):
-                pr_p, rl_p, cr_p = ar_item.get("prevProgramados", 0), ar_item.get("prevRealizados", 0), ar_item.get("corrRealizados", 0)
-                areas_pmp_pdf.append({
-                    "area": ar_item["area"], "prog": pr_p, "real": rl_p, "corr": cr_p,
-                    "pct_txt": f"{round((rl_p / pr_p) * 100)}%" if pr_p > 0 else "N/A"
-                })
-            malos_pdf = db.detectar_malos_actores(anio_res, mes_res, umbral_fallas=2)
-            reps_bajos_pdf = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
-
-            pdf_bytes_ej = charts.build_pdf_reporte_ejecutivo(
-                anio=anio_res, mes=mes_res, kpis=kpis,
-                top_criticos=top_pdf, fallas_por_tipo=f_tipo_pdf,
-                resumen_areas_pmp=areas_pmp_pdf, malos_actores=malos_pdf,
-                repuestos_bajos=reps_bajos_pdf
-            )
             rp_b1, rp_b2 = st.columns([2.3, 1.3], vertical_alignment="center")
             rp_b1.caption(f"📄 **Informe Ejecutivo de Comité ({mes_res} {anio_res}):** KPIs, cumplimiento PMP por área, equipos críticos, malos actores y repuestos.")
-            rp_b2.download_button(
-                f"📄 Descargar Reporte Ejecutivo ({mes_res} {anio_res}).pdf",
-                data=pdf_bytes_ej,
-                file_name=f"Reporte_Ejecutivo_Mantenimiento_{mes_res}_{anio_res}.pdf",
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True,
-                key="dl_pdf_ejecutivo_res"
-            )
+            pdf_key_actual = f"{anio_res}_{mes_res}"
+            if rp_b2.button(f"⚙️ Preparar Reporte PDF ({mes_res} {anio_res})", type="primary", use_container_width=True, key="btn_prep_pdf_ej"):
+                fallas_res_mes = [f for f in fallas_all if str(f.get("anio")) == str(anio_res) and f.get("mes") == mes_res]
+                eq_m_pdf = {}
+                f_tipo_pdf = {}
+                for f in fallas_res_mes:
+                    eq_k = f.get("equipo") or "Sin especificar"
+                    eq_m_pdf.setdefault(eq_k, {"Área": f.get("area", ""), "Equipo": eq_k, "Averías": 0, "T. Detenido": 0.0})
+                    eq_m_pdf[eq_k]["Averías"] += int(f.get("averias") or 1)
+                    eq_m_pdf[eq_k]["T. Detenido"] += float(f.get("tiempo") or 0.0)
+                    det_k = f.get("detalle") or "Otra"
+                    if det_k != "N/A":
+                        f_tipo_pdf[det_k] = f_tipo_pdf.get(det_k, 0) + int(f.get("averias") or 1)
+                top_pdf = sorted(eq_m_pdf.values(), key=lambda x: -x["T. Detenido"])[:6]
+                for it_p in top_pdf:
+                    t_d = it_p["T. Detenido"]
+                    it_p["Impacto"] = "Alto" if t_d > 6 else ("Medio" if t_d > 3 else "Bajo")
+                areas_pmp_pdf = []
+                for ar_item in matriz.get(anio_res, {}).get(mes_res, []):
+                    pr_p, rl_p, cr_p = ar_item.get("prevProgramados", 0), ar_item.get("prevRealizados", 0), ar_item.get("corrRealizados", 0)
+                    areas_pmp_pdf.append({
+                        "area": ar_item["area"], "prog": pr_p, "real": rl_p, "corr": cr_p,
+                        "pct_txt": f"{round((rl_p / pr_p) * 100)}%" if pr_p > 0 else "N/A"
+                    })
+                malos_pdf = db.detectar_malos_actores(anio_res, mes_res, umbral_fallas=2)
+                reps_bajos_pdf = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
+                st.session_state["pdf_ej_cache"] = (
+                    pdf_key_actual,
+                    charts.build_pdf_reporte_ejecutivo(
+                        anio=anio_res, mes=mes_res, kpis=kpis,
+                        top_criticos=top_pdf, fallas_por_tipo=f_tipo_pdf,
+                        resumen_areas_pmp=areas_pmp_pdf, malos_actores=malos_pdf,
+                        repuestos_bajos=reps_bajos_pdf
+                    ),
+                )
+            cached_pdf = st.session_state.get("pdf_ej_cache")
+            if cached_pdf and cached_pdf[0] == pdf_key_actual:
+                st.download_button(
+                    f"📥 Descargar Reporte Ejecutivo ({mes_res} {anio_res}).pdf",
+                    data=cached_pdf[1],
+                    file_name=f"Reporte_Ejecutivo_Mantenimiento_{mes_res}_{anio_res}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key="dl_pdf_ejecutivo_res"
+                )
 
         if not any([ver_r_conf, ver_r_gest, ver_r_don, ver_r_des, ver_r_pdf]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
@@ -6117,7 +6107,7 @@ def render_dashboard():
                     or st.session_state.get("modal_activos_abierto", False)
                     or st.session_state.get("modal_accesos_abierto", False)
                 )
-                intervalo_scada = None if (st.session_state.scada_pausado or modal_abierto_ahora) else (2 if es_baliza_demo else 3)
+                intervalo_scada = None if (st.session_state.scada_pausado or modal_abierto_ahora) else 5
 
                 @st.fragment(run_every=intervalo_scada)
                 def render_scada_live_body():
@@ -6477,38 +6467,48 @@ def render_dashboard():
                                     for e_o in e_l
                                 ]
                                 qb1, qb2 = st.columns(2)
-                                qb1.download_button(
-                                    f"🖨️ PDF Etiquetas QR — {qr_area} ({len(lista_area_pdf)})",
-                                    data=charts.build_pdf_etiquetas_qr(lista_area_pdf, base_url_qr, modo=qr_modo_imp),
-                                    file_name=f"Etiquetas_QR_{qr_area}_{qr_modo_imp}.pdf",
-                                    mime="application/pdf",
-                                    type="primary",
-                                    use_container_width=True,
-                                    key="dl_pdf_qr_area"
-                                )
-                                qb2.download_button(
-                                    f"🖨️ PDF Etiquetas QR — Toda la Planta ({len(lista_planta_pdf)})",
-                                    data=charts.build_pdf_etiquetas_qr(lista_planta_pdf, base_url_qr, modo=qr_modo_imp),
-                                    file_name=f"Etiquetas_QR_Planta_Completa_{qr_modo_imp}.pdf",
-                                    mime="application/pdf",
-                                    use_container_width=True,
-                                    key="dl_pdf_qr_planta"
-                                )
+                                if qb1.button(f"🖨️ Preparar PDF QR — {qr_area} ({len(lista_area_pdf)})", type="primary", use_container_width=True, key="btn_prep_qr_area"):
+                                    st.session_state["qr_pdf_ready"] = (
+                                        f"Etiquetas_QR_{qr_area}_{qr_modo_imp}.pdf",
+                                        charts.build_pdf_etiquetas_qr(lista_area_pdf, base_url_qr, modo=qr_modo_imp),
+                                    )
+                                if qb2.button(f"🖨️ Preparar PDF QR — Planta ({len(lista_planta_pdf)})", use_container_width=True, key="btn_prep_qr_planta"):
+                                    st.session_state["qr_pdf_ready"] = (
+                                        f"Etiquetas_QR_Planta_Completa_{qr_modo_imp}.pdf",
+                                        charts.build_pdf_etiquetas_qr(lista_planta_pdf, base_url_qr, modo=qr_modo_imp),
+                                    )
+                                if st.session_state.get("qr_pdf_ready"):
+                                    fname_qr, bytes_qr = st.session_state["qr_pdf_ready"]
+                                    st.download_button(
+                                        f"📥 Descargar {fname_qr}",
+                                        data=bytes_qr,
+                                        file_name=fname_qr,
+                                        mime="application/pdf",
+                                        use_container_width=True,
+                                        key="dl_pdf_qr_ready"
+                                    )
 
                             st.divider()
                             # HOJA DE VIDA DIGITAL COMPLETA DEL EQUIPO
                             hv = db.get_hoja_vida_equipo(qr_area, qr_eq_nom, eq_qr_cod)
                             hvh1, hvh2 = st.columns([2.3, 1.1], vertical_alignment="center")
                             hvh1.markdown(f"### 📖 Hoja de Vida Digital — {qr_eq_nom}")
-                            hvh2.download_button(
-                                "📄 Exportar Hoja de Vida (.pdf)",
-                                data=charts.build_pdf_hoja_vida_equipo(hv, qr_url_ticket=url_tkt),
-                                file_name=f"Hoja_Vida_{eq_qr_cod or qr_eq_nom}.pdf",
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                                key="dl_pdf_hoja_vida"
-                            )
+                            hv_key_cur = f"{qr_area}|{qr_eq_nom}|{eq_qr_cod}"
+                            if hvh2.button("⚙️ Preparar Hoja de Vida (.pdf)", type="primary", use_container_width=True, key="btn_prep_hv_pdf"):
+                                st.session_state["hv_pdf_ready"] = (
+                                    hv_key_cur,
+                                    charts.build_pdf_hoja_vida_equipo(hv, qr_url_ticket=url_tkt),
+                                )
+                            hv_cached = st.session_state.get("hv_pdf_ready")
+                            if hv_cached and hv_cached[0] == hv_key_cur:
+                                st.download_button(
+                                    f"📥 Descargar Hoja de Vida — {qr_eq_nom}.pdf",
+                                    data=hv_cached[1],
+                                    file_name=f"Hoja_Vida_{eq_qr_cod or qr_eq_nom}.pdf",
+                                    mime="application/pdf",
+                                    use_container_width=True,
+                                    key="dl_pdf_hoja_vida"
+                                )
 
                             hm1, hm2, hm3, hm4 = st.columns(4)
                             hm1.metric("Averías Históricas", hv["total_averias"])
