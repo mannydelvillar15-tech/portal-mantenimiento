@@ -3148,6 +3148,23 @@ def _inject_scada_css():
             padding: 3px 9px; border-radius: 7px;
             font-size: 11px; font-weight: 600;
         }
+        .sc-pill-offline {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #1e293b;
+            border: 1px solid #475569;
+            color: #f8fafc;
+            padding: 4px 12px; border-radius: 999px;
+            font-size: 11px; font-weight: 800; letter-spacing: 0.4px;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
+        }
+        .sc-pill-new {
+            display: inline-flex; align-items: center; gap: 6px;
+            background: #ecfeff;
+            border: 1px solid #22d3ee;
+            color: #0e7490;
+            padding: 3px 10px; border-radius: 999px;
+            font-size: 11px; font-weight: 700;
+        }
         .sc-bar-track {
             width: 100%; height: 8px; background: #e2e8f0;
             border-radius: 999px; overflow: hidden; margin: 9px 0 7px 0;
@@ -3196,9 +3213,12 @@ def _scada_status_color_ai(val, cfg_ai):
     return "#059669", "ÓPTIMO"
 
 
-def _render_scada_header_html(estado, pausado):
+def _render_scada_header_html(estado, pausado, online=True, texto_edad=""):
     if pausado:
         pill = '<span class="sc-pill-warn scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#d97706;display:inline-block;"></span> PAUSADO</span>'
+    elif not online:
+        edad_tag = f" • {html.escape(texto_edad)}" if texto_edad else ""
+        pill = f'<span class="sc-pill-offline scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#ef4444;display:inline-block;"></span> SIN CONEXIÓN (OFFLINE){edad_tag}</span>'
     elif estado == "ALARMA":
         pill = '<span class="sc-pill-err scada-mono"><span style="width:8px;height:8px;border-radius:50%;background:#dc2626;box-shadow:0 0 6px rgba(220,38,38,0.6);display:inline-block;"></span> ALARMA CRÍTICA</span>'
     elif estado == "ADVERTENCIA":
@@ -3227,7 +3247,7 @@ def _render_scada_header_html(estado, pausado):
     """)
 
 
-def _render_scada_top_kpis_html(item, pausado):
+def _render_scada_top_kpis_html(item, pausado, conn_info=None):
     _, etiqueta_red, _ = db.evaluar_nivel_tension(item["voltaje_prom"])
     freq = round(float(item.get("frecuencia_hz", 60.0)))
     horo = float(item.get("horometro_hrs", 0.0))
@@ -3261,7 +3281,22 @@ def _render_scada_top_kpis_html(item, pausado):
     else:
         cond_pill = '<span class="sc-pill-ok scada-mono">SIN CONDENSACIÓN</span>'
 
-    sync_txt = f"Pausado ({item['timestamp']})" if pausado else "Hace 2s"
+    trama_id_lbl = f" #{item['id']}" if item.get("id") else ""
+    if conn_info:
+        edad_str = conn_info.get("texto_edad", "")
+        hora_tr = conn_info.get("hora_trama") or item.get("timestamp", "")
+        if pausado:
+            sync_txt = f"Pausado • trama{trama_id_lbl} ({hora_tr})"
+            sync_color = "#b45309"
+        elif not conn_info.get("en_linea", True):
+            sync_txt = f"SIN CONEXIÓN • {edad_str} (trama{trama_id_lbl})"
+            sync_color = "#dc2626"
+        else:
+            sync_txt = f"{edad_str} (trama{trama_id_lbl} • {hora_tr})"
+            sync_color = "#0284c7"
+    else:
+        sync_txt = f"Pausado ({item['timestamp']})" if pausado else f"Trama{trama_id_lbl} ({item.get('timestamp', '')})"
+        sync_color = "#b45309" if pausado else "#0284c7"
 
     return _html_compact(f"""
     <div class="sc-grid-2" style="margin-bottom:14px;">
@@ -3308,7 +3343,7 @@ def _render_scada_top_kpis_html(item, pausado):
                 {arr_pill}
             </div>
             <div style="font-size:11.5px; color:#64748b;">
-                Sincronización NTP/RTC: <span class="scada-mono" style="color:#0284c7; font-weight:700;">{sync_txt}</span>
+                Última trama recibida: <span class="scada-mono" style="color:{sync_color}; font-weight:700;">{html.escape(sync_txt)}</span>
             </div>
         </div>
 
@@ -6215,6 +6250,7 @@ def render_dashboard():
                         st.rerun()
                 else:
                     if c_fault.button("🔄  Leer Baliza Real", type="primary", use_container_width=True, key="btn_scada_fault", help="Consulta inmediatamente la última trama enviada por el ESP32-S3 a la base de datos"):
+                        st.session_state.setdefault("scada_hist_cache", {}).pop(sel_baliza_id, None)
                         st.rerun()
 
                 if c_cfg is not None:
@@ -6224,9 +6260,32 @@ def render_dashboard():
                         st.rerun()
 
                 if es_baliza_demo:
-                    st.caption("🧪 **Modo Demostración Comercial:** generando lecturas sintéticas cada 2 s para esta baliza demo.")
+                    umbral_offline_sel = 90
+                    st.caption("🧪 **Modo Demostración Comercial:** generando lecturas sintéticas cada 5 s para esta baliza demo.")
                 else:
-                    st.caption(f"🟢 **Modo Hardware Real (ESP32-S3):** leyendo tramas en vivo desde base de datos para `{sel_baliza_id}` (sin simulación automática).")
+                    cap_c1, cap_c2 = st.columns([2.6, 1.15], vertical_alignment="center")
+                    opts_timeout = [30, 60, 90, 180, 300, 1800]
+                    lbls_timeout = {
+                        30: "30 s (pruebas rápidas)",
+                        60: "60 s",
+                        90: "90 s (ESP32-S3 cableada)",
+                        180: "3 min",
+                        300: "5 min",
+                        1800: "30 min (EC-Air batería)",
+                    }
+                    umbral_offline_sel = cap_c2.selectbox(
+                        "Umbral OFFLINE",
+                        opts_timeout,
+                        index=2,
+                        format_func=lambda s: f"⏱️ Offline > {lbls_timeout[s]}",
+                        label_visibility="collapsed",
+                        key="scada_offline_timeout",
+                        help="Tiempo máximo sin recibir nueva trama antes de marcar la baliza como SIN CONEXIÓN (OFFLINE)",
+                    )
+                    cap_c1.caption(
+                        f"🟢 **Modo Hardware Real (ESP32-S3):** monitoreando `{sel_baliza_id}` cada 5 s. "
+                        f"Actualiza automáticamente cuando la baliza envía una lectura nueva y marca **SIN CONEXIÓN** tras > {lbls_timeout[umbral_offline_sel]} sin datos."
+                    )
 
                 st.markdown('<div style="height:4px;"></div>', unsafe_allow_html=True)
 
@@ -6244,6 +6303,11 @@ def render_dashboard():
                     mods = b_actual["modulos"]
                     es_demo_act = (int(b_actual.get("es_demo", 0)) == 1)
 
+                    hist_cache = st.session_state.setdefault("scada_hist_cache", {})
+                    last_change_map = st.session_state.setdefault("scada_last_change", {})
+                    auto_ot_checked = st.session_state.setdefault("scada_auto_ot_trama", {})
+                    es_trama_recien_llegada = False
+
                     # Solo las balizas DEMO (es_demo=1) generan datos sintéticos automáticamente.
                     # Las balizas REALES (es_demo=0) muestran exclusivamente tramas reales del ESP32-S3 / Supabase.
                     if es_demo_act:
@@ -6253,11 +6317,27 @@ def render_dashboard():
                                 forzar_falla=st.session_state.scada_falla_activa,
                                 baliza_id_objetivo=sel_baliza_id
                             )
+                        hist = db.get_historico_telemetria_por_baliza(sel_baliza_id, limite=18)
+                    else:
+                        # Consulta ligera (1 fila) para verificar si entró una trama nueva en Supabase
+                        meta_now = db.get_ultima_trama_meta_baliza(sel_baliza_id)
+                        if not meta_now:
+                            hist_cache.pop(sel_baliza_id, None)
+                            hist = []
+                        else:
+                            cached_entry = hist_cache.get(sel_baliza_id)
+                            prev_cached_id = cached_entry["last_id"] if cached_entry else None
+                            if cached_entry is None or prev_cached_id != meta_now["id"]:
+                                hist = db.get_historico_telemetria_por_baliza(sel_baliza_id, limite=18)
+                                hist_cache[sel_baliza_id] = {"last_id": meta_now["id"], "hist": hist}
+                                if prev_cached_id is not None and prev_cached_id != meta_now["id"]:
+                                    es_trama_recien_llegada = True
+                            else:
+                                hist = cached_entry["hist"]
 
-                    hist = db.get_historico_telemetria_por_baliza(sel_baliza_id, limite=18)
                     if not hist:
                         header_slot.markdown(
-                            _render_scada_header_html("ADVERTENCIA", True),
+                            _render_scada_header_html("OPERANDO", False, online=False, texto_edad="Sin tramas"),
                             unsafe_allow_html=True
                         )
                         st.markdown(_html_compact(f"""
@@ -6269,7 +6349,7 @@ def render_dashboard():
                             <div style="font-size:0.9rem; color:#475569; max-width:650px; margin:0 auto; line-height:1.55;">
                                 Esta baliza está configurada en <b>Modo Hardware Real</b>. Verifica que el ESP32-S3 tenga conexión Wi-Fi,
                                 que <code>BALIZA_ID</code> sea exactamente <code>{html.escape(sel_baliza_id)}</code> y que la URL/Anon Key de Supabase
-                                estén cargadas en el firmware. También puedes validar la conexión desde tu PC con <code>test_ingesta_baliza.py</code>.
+                                estén cargadas en el firmware. También puedes validar la conexión desde tu PC con <code>test_ingesta_baliza_vfd.py</code>.
                             </div>
                         </div>
                         """), unsafe_allow_html=True)
@@ -6277,10 +6357,11 @@ def render_dashboard():
                             tc1, tc2, tc3 = st.columns([1.0, 1.4, 1.0])
                             if tc2.button("🧪 Inyectar 1 Trama de Comisionamiento", use_container_width=True, key=f"btn_seed_1_{sel_baliza_id}"):
                                 db.simular_lectura_balizas(forzar_falla=False, baliza_id_objetivo=sel_baliza_id)
+                                hist_cache.pop(sel_baliza_id, None)
                                 st.rerun(scope="app")
                         return
 
-                    item = hist[-1]
+                    item = dict(hist[-1])
                     item["baliza_id"] = b_actual["baliza_id"]
                     item["codigo_equipo"] = b_actual["codigo_equipo"]
                     item["equipo"] = b_actual["equipo"]
@@ -6295,23 +6376,107 @@ def render_dashboard():
                     item["estado"] = estado_eval
                     item["alertas"] = alertas_eval
 
-                    # Auto-OT IoT (si está habilitada en Centro de Autonomía -> Alertas)
-                    ot_auto_cod = db.verificar_y_crear_ot_automatica_iot(item, cfg.get("notificaciones_cfg"))
-                    if ot_auto_cod:
-                        st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + 1
-                        st.warning(f"🤖 **Auto-OT IoT generada:** se creó automáticamente el ticket **{ot_auto_cod}** para **{item['equipo']}**.")
-
                     perfil_cfg = db.get_perfil_config(item["perfil_equipo"])
 
-                    # 1. Header con estado en vivo
+                    # Evaluar conectividad real (EN LÍNEA vs SIN CONEXIÓN / OFFLINE)
+                    if es_demo_act:
+                        conn_info = db.evaluar_conectividad_baliza(item, umbral_offline_seg=90)
+                        conn_info["en_linea"] = True
+                    else:
+                        conn_info = db.evaluar_conectividad_baliza(item, umbral_offline_seg=umbral_offline_sel)
+
+                    esta_en_linea = bool(conn_info.get("en_linea", True))
+
+                    # Detectar cambios respecto a la lectura inmediatamente anterior (hist[-2])
+                    prev_item_cmp = hist[-2] if len(hist) >= 2 else None
+                    curr_trama_id = item.get("id")
+                    prev_trama_id = prev_item_cmp.get("id") if prev_item_cmp else None
+                    if prev_item_cmp is not None:
+                        cached_diff = last_change_map.get(sel_baliza_id)
+                        if not cached_diff or cached_diff.get("trama_id") != curr_trama_id:
+                            diff_res = db.comparar_lecturas_telemetria(
+                                prev_item_cmp, item, modulos=mods, perfil_cfg=perfil_cfg
+                            )
+                            last_change_map[sel_baliza_id] = {
+                                "trama_id": curr_trama_id,
+                                "prev_id": prev_trama_id,
+                                "hora": item.get("timestamp", ""),
+                                "cambio_detectado": diff_res["cambio_detectado"],
+                                "resumen_chips": diff_res["resumen_chips"],
+                                "total_cambios": len(diff_res["cambios"]),
+                            }
+                    diff_actual = last_change_map.get(sel_baliza_id)
+
+                    # Auto-OT IoT: solo evaluar si está EN LÍNEA y una sola vez por trama nueva
+                    if (es_demo_act or esta_en_linea) and auto_ot_checked.get(sel_baliza_id) != curr_trama_id:
+                        auto_ot_checked[sel_baliza_id] = curr_trama_id
+                        ot_auto_cod = db.verificar_y_crear_ot_automatica_iot(item, cfg.get("notificaciones_cfg"))
+                        if ot_auto_cod:
+                            st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + 1
+                            st.warning(f"🤖 **Auto-OT IoT generada:** se creó automáticamente el ticket **{ot_auto_cod}** para **{item['equipo']}**.")
+
+                    # 1. Header con estado real (EN LÍNEA / ALARMA / PAUSADO / SIN CONEXIÓN)
                     header_slot.markdown(
-                        _render_scada_header_html(item["estado"], st.session_state.scada_pausado),
+                        _render_scada_header_html(
+                            item["estado"],
+                            st.session_state.scada_pausado,
+                            online=esta_en_linea,
+                            texto_edad=conn_info.get("texto_edad", ""),
+                        ),
                         unsafe_allow_html=True
                     )
 
+                    # 1b. Aviso prominente de pérdida de conexión (OFFLINE) o banner de nueva lectura con cambios
+                    if not es_demo_act and not esta_en_linea:
+                        detalle_off = (
+                            "Esta lectura es anterior al registro de hora UTC; envía una trama nueva desde el ESP32-S3 para validar la conexión en vivo."
+                            if conn_info.get("es_legacy") else
+                            f"No se han recibido nuevas lecturas desde <b>{html.escape(conn_info['texto_edad'])}</b> (límite configurado: {conn_info['umbral_seg']} s). Verifica alimentación eléctrica del tablero o cobertura Wi-Fi del ESP32-S3."
+                        )
+                        st.markdown(_html_compact(f"""
+                        <div style="background:#fef2f2; border:1px solid #fca5a5; border-left:4px solid #dc2626; border-radius:12px; padding:12px 16px; margin-bottom:14px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                                <div style="font-size:0.95rem; font-weight:800; color:#991b1b;">
+                                    ⚫ BALIZA SIN CONEXIÓN (OFFLINE) — {html.escape(sel_baliza_id)}
+                                </div>
+                                <span class="sc-pill-offline scada-mono">{html.escape(conn_info['texto_edad'])}</span>
+                            </div>
+                            <div style="font-size:12.2px; color:#7f1d1d; margin-top:4px; line-height:1.45;">
+                                {detalle_off} Los valores mostrados abajo corresponden a la <b>última lectura recibida</b> (Trama #{curr_trama_id or '-'} • {html.escape(conn_info['hora_trama'])}).
+                            </div>
+                        </div>
+                        """), unsafe_allow_html=True)
+                    elif not es_demo_act and diff_actual:
+                        if diff_actual.get("cambio_detectado"):
+                            chips_html = " ".join(
+                                f'<span class="sc-pill-new scada-mono">{html.escape(ch)}</span>'
+                                for ch in diff_actual.get("resumen_chips", [])
+                            )
+                            etq_novedad = "🆕 NUEVA LECTURA DIFERENTE RECIBIDA" if es_trama_recien_llegada else "🔄 ÚLTIMA LECTURA CON CAMBIOS RESPECTO A LA ANTERIOR"
+                            st.markdown(_html_compact(f"""
+                            <div style="background:#f0f9ff; border:1px solid #7dd3fc; border-left:4px solid #0284c7; border-radius:12px; padding:10px 14px; margin-bottom:14px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                                    <span style="font-size:12px; font-weight:800; color:#0369a1; letter-spacing:0.3px;">
+                                        {etq_novedad} — Trama #{diff_actual.get('trama_id')} ({html.escape(diff_actual.get('hora', ''))}) vs. #{diff_actual.get('prev_id')}
+                                    </span>
+                                    <span class="sc-pill-ok scada-mono">{html.escape(conn_info['texto_edad'])}</span>
+                                </div>
+                                <div style="display:flex; flex-wrap:wrap; gap:6px;">{chips_html}</div>
+                            </div>
+                            """), unsafe_allow_html=True)
+                        else:
+                            st.markdown(_html_compact(f"""
+                            <div style="background:#f8fafc; border:1px solid #cbd5e1; border-left:4px solid #10b981; border-radius:10px; padding:8px 14px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                                <span style="font-size:12px; color:#334155;">
+                                    ✓ <b>Trama #{diff_actual.get('trama_id')}</b> ({html.escape(diff_actual.get('hora', ''))}) recibida — lecturas estables sin variación respecto a la trama anterior (#{diff_actual.get('prev_id')}).
+                                </span>
+                                <span class="sc-pill-ok scada-mono">{html.escape(conn_info['texto_edad'])}</span>
+                            </div>
+                            """), unsafe_allow_html=True)
+
                     # 2. Cuadrícula superior 2x2 (siempre visible: hardware base de la PCB Rev. 2.1)
                     st.markdown(
-                        _render_scada_top_kpis_html(item, st.session_state.scada_pausado),
+                        _render_scada_top_kpis_html(item, st.session_state.scada_pausado, conn_info=conn_info),
                         unsafe_allow_html=True
                     )
 
@@ -6347,11 +6512,19 @@ def render_dashboard():
 
                     if mods.get("electrico", True):
                         with st.container(border=True):
-                            st.markdown(_html_compact("""
+                            sub_corr_live = (
+                                "Historial deslizante L1, L2, L3 — modo demo (cada 5 s)"
+                                if es_demo_act else (
+                                    f"Historial deslizante L1, L2, L3 — última trama: {conn_info['texto_edad']}"
+                                    if esta_en_linea else
+                                    f"Historial deslizante L1, L2, L3 — SIN CONEXIÓN ({conn_info['texto_edad']})"
+                                )
+                            )
+                            st.markdown(_html_compact(f"""
                             <div class="scada-chart-card" style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:2px;">
                                 <div>
                                     <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">Corrientes Trifásicas en Vivo (A)</div>
-                                    <div style="font-size:11.8px; color:#64748b;">Historial deslizante L1, L2, L3 — actualización cada 2 s</div>
+                                    <div style="font-size:11.8px; color:#64748b;">{html.escape(sub_corr_live)}</div>
                                 </div>
                                 <span class="sc-pill-slate scada-mono">ATM90E32AS</span>
                             </div>
@@ -6424,7 +6597,13 @@ def render_dashboard():
                         mod_desc_list.append("bus RS-485")
                     resumen_mods = ", ".join(mod_desc_list) if mod_desc_list else "sensores internos del tablero (SHT40)"
 
-                    if es_alarma:
+                    if not es_demo_act and not esta_en_linea:
+                        icon_bg, icon_bd, icon_col = "#f1f5f9", "#94a3b8", "#334155"
+                        svg_diag = '<line x1="1" y1="1" x2="23" y2="23"></line><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"></path><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"></path><path d="M10.71 5.05A16 16 0 0 1 22.58 9"></path><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"></path><line x1="12" y1="20" x2="12.01" y2="20"></line>'
+                        diag_titulo = f"Pérdida de Comunicación (OFFLINE) — {item['equipo']}"
+                        ult_al = (" | Últimas alertas registradas: " + " • ".join(alertas)) if alertas else ""
+                        diag_desc = f"Sin datos nuevos desde {conn_info['texto_edad']} (última trama #{curr_trama_id or '-'} a las {conn_info['hora_trama']}). Revisa alimentación del tablero o enlace Wi-Fi del ESP32-S3.{ult_al}"
+                    elif es_alarma:
                         icon_bg, icon_bd, icon_col = "#fef2f2", "#fecaca", "#dc2626"
                         svg_diag = '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>'
                         diag_titulo = f"Falla Crítica Detectada — {item['equipo']}"

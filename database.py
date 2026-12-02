@@ -3,7 +3,7 @@ import json
 import math
 import os
 import calendar
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, time, timedelta, timezone
 import streamlit as st
 import random
 import re
@@ -731,6 +731,16 @@ def _migrar_columnas_telemetria(c, db_type):
                 f"ALTER TABLE telemetria_equipos ADD COLUMN {col_name} {col_type} DEFAULT {default_val}"
             )
 
+    # Columna UTC de recepción real en servidor (permite detectar OFFLINE exacto incluso con POST directo del ESP32-S3)
+    if "recibido_en" not in existentes:
+        if db_type == "postgres":
+            # Se añade sin valor retroactivo para que tramas históricas previas queden marcadas como antiguas,
+            # y luego se activa DEFAULT NOW() para que toda trama nueva del ESP32-S3 o REST API guarde hora UTC real.
+            c.execute("ALTER TABLE telemetria_equipos ADD COLUMN recibido_en TIMESTAMPTZ")
+            c.execute("ALTER TABLE telemetria_equipos ALTER COLUMN recibido_en SET DEFAULT NOW()")
+        else:
+            c.execute("ALTER TABLE telemetria_equipos ADD COLUMN recibido_en TEXT DEFAULT ''")
+
 
 def _migrar_columnas_plan(c, db_type):
     """Agrega de forma segura las columnas de programación por fecha/hora a plan_mantenimiento_items."""
@@ -982,7 +992,8 @@ def init_db():
             punto_rocio REAL DEFAULT 16.5,
             modbus_json TEXT DEFAULT '{{}}',
             alertas_json TEXT DEFAULT '[]',
-            estado TEXT DEFAULT 'OPERANDO'
+            estado TEXT DEFAULT 'OPERANDO',
+            recibido_en {"TIMESTAMPTZ DEFAULT NOW()" if db_type == "postgres" else "TEXT DEFAULT ''"}
         )
     """)
 
@@ -2504,7 +2515,7 @@ def insert_telemetria(data):
         "pt100_1", "pt100_2",
         "di1", "di2", "di3", "di4",
         "temp_tablero", "humedad_tablero", "punto_rocio",
-        "modbus_json", "alertas_json", "estado"
+        "modbus_json", "alertas_json", "estado", "recibido_en"
     ]
     vals = (
         data["baliza_id"], data["codigo_equipo"], data["equipo"],
@@ -2522,7 +2533,8 @@ def insert_telemetria(data):
         data.get("pt100_1", data["temperatura"]), data.get("pt100_2", 0.0),
         int(data.get("di1", 0)), int(data.get("di2", 0)), int(data.get("di3", 0)), int(data.get("di4", 0)),
         data.get("temp_tablero", 28.0), data.get("humedad_tablero", 50.0), data.get("punto_rocio", 16.5),
-        modbus_json, alertas_json, data["estado"]
+        modbus_json, alertas_json, data["estado"],
+        data.get("recibido_en") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
     c.execute(
         f"INSERT INTO telemetria_equipos ({', '.join(cols)}) VALUES ({', '.join([ph]*len(cols))})",
@@ -2638,6 +2650,15 @@ def _hidratar_telemetria_row(row_dict):
     row_dict["pm_intervalo_hrs"] = float(row_dict.get("pm_intervalo_hrs") or 2000.0)
     row_dict["kwh_acum"] = float(row_dict.get("kwh_acum") or 14598.0)
     row_dict["ct_ratio"] = row_dict.get("ct_ratio") or "100A / 333mV"
+    rec_raw = row_dict.get("recibido_en")
+    if isinstance(rec_raw, datetime):
+        if rec_raw.tzinfo is None:
+            rec_raw = rec_raw.replace(tzinfo=timezone.utc)
+        row_dict["recibido_en"] = rec_raw.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    elif rec_raw is None:
+        row_dict["recibido_en"] = ""
+    else:
+        row_dict["recibido_en"] = str(rec_raw).strip()
     return row_dict
 
 
@@ -2686,12 +2707,245 @@ def get_historico_telemetria(codigo_equipo, limite=20):
     return list(reversed(rows))
 
 
+def get_ultima_trama_meta_baliza(baliza_id):
+    """
+    Consulta ultrarrápida (1 fila, 4 columnas) para detectar si llegó una nueva trama
+    desde el ESP32-S3 / Supabase y calcular su antigüedad real sin descargar todo el historial.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT id, timestamp, recibido_en, estado
+        FROM telemetria_equipos
+        WHERE LOWER(baliza_id) = LOWER({ph})
+        ORDER BY id DESC
+        LIMIT 1
+    """, (baliza_id.strip(),))
+    row = c.fetchone()
+    conn.close()
+    if not row:
+        return None
+    rec_raw = row[2]
+    if isinstance(rec_raw, datetime):
+        if rec_raw.tzinfo is None:
+            rec_raw = rec_raw.replace(tzinfo=timezone.utc)
+        rec_str = rec_raw.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    elif rec_raw is None:
+        rec_str = ""
+    else:
+        rec_str = str(rec_raw).strip()
+    return {
+        "id": int(row[0]),
+        "timestamp": str(row[1] or ""),
+        "recibido_en": rec_str,
+        "estado": str(row[3] or "OPERANDO"),
+    }
+
+
+def _parse_utc_datetime(val):
+    """Parsea un timestamp ISO / datetime (con o sin zona horaria) a datetime UTC aware."""
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=timezone.utc) if val.tzinfo is None else val.astimezone(timezone.utc)
+    s = str(val).strip()
+    if not s:
+        return None
+    # Aceptar 'Z' final y formato con espacio de PostgreSQL/SQLite
+    s_norm = s.replace(" ", "T")
+    if s_norm.endswith("Z"):
+        s_norm = s_norm[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s_norm)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    except Exception:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S"):
+        try:
+            return datetime.strptime(s[:19], fmt).replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+    return None
+
+
+def formatear_tiempo_transcurrido_es(segundos):
+    """Convierte segundos transcurridos en texto compacto en español (Hace 12s, Hace 3 min 10s, Hace 2 h 15 min)."""
+    if segundos is None:
+        return "Sin marca de fecha"
+    s = max(0, int(segundos))
+    if s < 60:
+        return f"Hace {s}s"
+    if s < 3600:
+        mins, rem = divmod(s, 60)
+        return f"Hace {mins} min {rem}s" if rem else f"Hace {mins} min"
+    if s < 86400:
+        hrs, rem = divmod(s, 3600)
+        mins = rem // 60
+        return f"Hace {hrs} h {mins} min" if mins else f"Hace {hrs} h"
+    dias, rem = divmod(s, 86400)
+    hrs = rem // 3600
+    return f"Hace {dias} d {hrs} h" if hrs else f"Hace {dias} d"
+
+
+def evaluar_conectividad_baliza(item, umbral_offline_seg=90, ahora_utc=None):
+    """
+    Calcula el tiempo real transcurrido desde la última trama recibida en BD y determina
+    si la baliza está EN LÍNEA o SIN CONEXIÓN (OFFLINE).
+    Si la trama es anterior a la migración (sin recibido_en ni fecha completa), la marca como histórica OFFLINE.
+    """
+    now_utc = ahora_utc or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    umbral = max(10, int(umbral_offline_seg or 90))
+
+    rec_str = (item or {}).get("recibido_en") or ""
+    ts_str = str((item or {}).get("timestamp") or "").strip()
+
+    dt_rec = _parse_utc_datetime(rec_str)
+    es_legacy = False
+    if dt_rec is None and ts_str and ("-" in ts_str or "/" in ts_str):
+        dt_rec = _parse_utc_datetime(ts_str)
+
+    if dt_rec is None:
+        es_legacy = True
+        return {
+            "en_linea": False,
+            "edad_seg": None,
+            "texto_edad": f"Trama histórica ({ts_str or 'sin hora'})",
+            "umbral_seg": umbral,
+            "hora_trama": ts_str,
+            "trama_id": (item or {}).get("id"),
+            "es_legacy": es_legacy,
+        }
+
+    edad_seg = max(0, int((now_utc - dt_rec).total_seconds()))
+    en_linea = (edad_seg <= umbral)
+    return {
+        "en_linea": en_linea,
+        "edad_seg": edad_seg,
+        "texto_edad": formatear_tiempo_transcurrido_es(edad_seg),
+        "umbral_seg": umbral,
+        "hora_trama": ts_str or dt_rec.strftime("%H:%M:%S"),
+        "trama_id": (item or {}).get("id"),
+        "es_legacy": es_legacy,
+    }
+
+
+def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=None):
+    """
+    Compara dos tramas consecutivas de una baliza y detecta únicamente las variables
+    que cambiaron realmente respecto a la lectura anterior (evitando ruido mínimo).
+    Retorna {'cambio_detectado': bool, 'cambios': list[dict], 'resumen_chips': list[str]}.
+    """
+    if not prev_item or not curr_item:
+        return {"cambio_detectado": False, "cambios": [], "resumen_chips": []}
+
+    mods = modulos or {}
+    cambios = []
+
+    def _cmp_num(clave, etiqueta, unidad, tol=0.1, dec=1):
+        try:
+            v1 = float(prev_item.get(clave, 0.0) or 0.0)
+            v2 = float(curr_item.get(clave, 0.0) or 0.0)
+        except Exception:
+            return
+        diff = v2 - v1
+        if abs(diff) >= tol:
+            signo = "+" if diff > 0 else ""
+            fmt = f"{{:.{dec}f}}"
+            u_sp = f" {unidad}" if unidad else ""
+            cambios.append({
+                "variable": etiqueta,
+                "anterior": fmt.format(v1),
+                "actual": fmt.format(v2),
+                "delta": f"{signo}{fmt.format(diff)}{u_sp}",
+                "texto": f"{etiqueta}: {fmt.format(v1)} → {fmt.format(v2)}{u_sp} ({signo}{fmt.format(diff)})",
+            })
+
+    # Estado global y ambiente tablero SHT40
+    st1 = str(prev_item.get("estado") or "")
+    st2 = str(curr_item.get("estado") or "")
+    if st1 and st2 and st1 != st2:
+        cambios.append({
+            "variable": "Estado",
+            "anterior": st1,
+            "actual": st2,
+            "delta": "",
+            "texto": f"Estado: {st1} → {st2}",
+        })
+
+    _cmp_num("horometro_hrs", "Horómetro", "h", tol=0.1, dec=1)
+    _cmp_num("arranques_hr", "Arranques/h", "", tol=1.0, dec=0)
+    _cmp_num("temp_tablero", "Temp. Tablero", "°C", tol=0.2, dec=1)
+    _cmp_num("humedad_tablero", "Hum. Tablero", "%", tol=0.5, dec=1)
+
+    if mods.get("electrico", True):
+        _cmp_num("voltaje_prom", "Voltaje prom.", "V", tol=0.2, dec=1)
+        _cmp_num("corriente_prom", "Corriente prom.", "A", tol=0.1, dec=1)
+        _cmp_num("potencia_kw", "Potencia", "kW", tol=0.1, dec=1)
+        _cmp_num("desequilibrio_v_pct", "Desb. Voltaje", "%", tol=0.1, dec=2)
+        _cmp_num("desbalance_i_pct", "Desb. Corriente", "%", tol=0.1, dec=2)
+
+    if mods.get("vibracion", True):
+        _cmp_num("vibracion_rms", "Vibración RMS", "mm/s", tol=0.05, dec=2)
+
+    if mods.get("rtd", True):
+        pt_cfg = (perfil_cfg or {}).get("pt100") or {}
+        lbl_p1 = (pt_cfg.get("pt100_1") or {}).get("label", "PT100-1")
+        lbl_p2 = (pt_cfg.get("pt100_2") or {}).get("label", "PT100-2")
+        _cmp_num("pt100_1", lbl_p1, "°C", tol=0.2, dec=1)
+        _cmp_num("pt100_2", lbl_p2, "°C", tol=0.2, dec=1)
+
+    if mods.get("analogico", False):
+        ai_cfg = (perfil_cfg or {}).get("ai") or {}
+        for ak in ("ai1", "ai2", "ai3", "ai4"):
+            lbl_a = (ai_cfg.get(ak) or {}).get("label", ak.upper())
+            _cmp_num(f"{ak}_ma", f"{lbl_a} (lazo)", "mA", tol=0.05, dec=2)
+
+    if mods.get("digital", True):
+        di_cfg = (perfil_cfg or {}).get("di") or {}
+        for dk in ("di1", "di2", "di3", "di4"):
+            d1 = int(prev_item.get(dk, 0) or 0)
+            d2 = int(curr_item.get(dk, 0) or 0)
+            if d1 != d2:
+                lbl_d = (di_cfg.get(dk) or {}).get("label", dk.upper())
+                cambios.append({
+                    "variable": lbl_d,
+                    "anterior": str(d1),
+                    "actual": str(d2),
+                    "delta": "",
+                    "texto": f"{lbl_d}: {d1} → {d2}",
+                })
+
+    if mods.get("modbus", False):
+        mb1 = prev_item.get("modbus_data") or {}
+        mb2 = curr_item.get("modbus_data") or {}
+        for mk in sorted(set(list(mb1.keys()) + list(mb2.keys()))):
+            v1 = str(mb1.get(mk, "-")).strip()
+            v2 = str(mb2.get(mk, "-")).strip()
+            if v1 != v2:
+                cambios.append({
+                    "variable": str(mk),
+                    "anterior": v1,
+                    "actual": v2,
+                    "delta": "",
+                    "texto": f"{mk}: {v1} → {v2}",
+                })
+
+    return {
+        "cambio_detectado": len(cambios) > 0,
+        "cambios": cambios,
+        "resumen_chips": [c["texto"] for c in cambios[:8]],
+    }
+
+
 def get_historico_telemetria_por_baliza(baliza_id, limite=20):
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
     c.execute(f"""
-        SELECT timestamp, baliza_id, codigo_equipo, equipo, area, sala,
+        SELECT id, timestamp, recibido_en, baliza_id, codigo_equipo, equipo, area, sala,
                perfil_equipo, v_l1_l2, v_l2_l3, v_l3_l1, voltaje_prom, desequilibrio_v_pct,
                i_l1, i_l2, i_l3, corriente_prom, desbalance_i_pct,
                potencia_kw, factor_potencia, frecuencia_hz, horometro_hrs,
