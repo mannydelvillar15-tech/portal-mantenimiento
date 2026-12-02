@@ -4012,6 +4012,10 @@ def get_resumen_datos_operativos():
         "plan_items_ejecutados": _cnt("SELECT COUNT(*) FROM plan_mantenimiento_items WHERE estado = 'Ejecutado'"),
         "login_history": _cnt("SELECT COUNT(*) FROM login_history"),
         "telemetria_equipos": _cnt("SELECT COUNT(*) FROM telemetria_equipos"),
+        "telemetria_balizas": _cnt("SELECT COUNT(DISTINCT LOWER(baliza_id)) FROM telemetria_equipos"),
+        "alertas_activas": _cnt("SELECT COUNT(*) FROM alertas_automaticas WHERE estado = 'Activa'"),
+        "alertas_atendidas": _cnt("SELECT COUNT(*) FROM alertas_automaticas WHERE estado != 'Activa'"),
+        "repuestos_movimientos": _cnt("SELECT COUNT(*) FROM repuestos_movimientos"),
     }
     conn.close()
     return res
@@ -4082,6 +4086,227 @@ def limpiar_datos_operativos(
     conn.commit()
     conn.close()
     return resumen
+
+def estimar_excedentes_purga(
+    conservar_tel_por_baliza=500,
+    conservar_accesos=500,
+    conservar_alertas_atendidas=0,
+    conservar_movimientos_rep=None,
+):
+    """
+    Calcula cuántos registros antiguos se eliminarían con la purga inteligente
+    conservando siempre los N más recientes (sin borrar nada todavía).
+    """
+    conn, _ = get_connection()
+    c = conn.cursor()
+
+    out = {
+        "telemetria_excedente": 0,
+        "accesos_excedente": 0,
+        "alertas_atendidas_excedente": 0,
+        "movimientos_excedente": 0,
+    }
+
+    try:
+        if conservar_tel_por_baliza is not None:
+            lim_t = max(1, int(conservar_tel_por_baliza))
+            c.execute("SELECT LOWER(baliza_id), COUNT(*) FROM telemetria_equipos GROUP BY LOWER(baliza_id)")
+            out["telemetria_excedente"] = sum(max(0, int(cnt or 0) - lim_t) for _, cnt in c.fetchall())
+    except Exception:
+        pass
+
+    try:
+        if conservar_accesos is not None:
+            lim_a = max(1, int(conservar_accesos))
+            c.execute("SELECT COUNT(*) FROM login_history")
+            tot_a = int((c.fetchone() or [0])[0] or 0)
+            out["accesos_excedente"] = max(0, tot_a - lim_a)
+    except Exception:
+        pass
+
+    try:
+        if conservar_alertas_atendidas is not None:
+            lim_al = max(0, int(conservar_alertas_atendidas))
+            c.execute("SELECT COUNT(*) FROM alertas_automaticas WHERE estado != 'Activa'")
+            tot_al = int((c.fetchone() or [0])[0] or 0)
+            out["alertas_atendidas_excedente"] = max(0, tot_al - lim_al)
+    except Exception:
+        pass
+
+    try:
+        if conservar_movimientos_rep is not None:
+            lim_m = max(1, int(conservar_movimientos_rep))
+            c.execute("SELECT COUNT(*) FROM repuestos_movimientos")
+            tot_m = int((c.fetchone() or [0])[0] or 0)
+            out["movimientos_excedente"] = max(0, tot_m - lim_m)
+    except Exception:
+        pass
+
+    conn.close()
+    out["total_excedente"] = (
+        out["telemetria_excedente"]
+        + out["accesos_excedente"]
+        + out["alertas_atendidas_excedente"]
+        + out["movimientos_excedente"]
+    )
+    return out
+
+
+def purgar_datos_antiguos_inteligente(
+    conservar_tel_por_baliza=500,
+    conservar_accesos=500,
+    limpiar_alertas_atendidas=True,
+    conservar_alertas_atendidas=0,
+    conservar_movimientos_rep=None,
+):
+    """
+    Purga inteligente de espacio en la nube (PostgreSQL / SQLite):
+    Elimina ÚNICAMENTE los registros más antiguos (menor id), conservando siempre
+    los datos más recientes y activos para dejar espacio libre a la nueva información.
+      - telemetria_equipos: conserva las últimas N lecturas por cada baliza_id.
+      - login_history: conserva los últimos N inicios de sesión.
+      - alertas_automaticas: limpia únicamente alertas atendidas (nunca alertas Activas).
+      - repuestos_movimientos (opcional): conserva los últimos N movimientos.
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    res = {
+        "db_type": db_type,
+        "telemetria_eliminada": 0,
+        "accesos_eliminados": 0,
+        "alertas_eliminadas": 0,
+        "movimientos_eliminados": 0,
+    }
+
+    # 1. Telemetría IoT: conservar solo las últimas N lecturas por baliza (borrar las más antiguas)
+    if conservar_tel_por_baliza is not None:
+        lim_t = max(1, int(conservar_tel_por_baliza))
+        if db_type == "postgres":
+            c.execute(f"""
+                WITH excedente AS (
+                    SELECT id FROM (
+                        SELECT id,
+                               ROW_NUMBER() OVER (PARTITION BY LOWER(baliza_id) ORDER BY id DESC) AS rn
+                        FROM telemetria_equipos
+                    ) sub
+                    WHERE rn > {ph}
+                )
+                DELETE FROM telemetria_equipos t
+                USING excedente e
+                WHERE t.id = e.id
+            """, (lim_t,))
+            res["telemetria_eliminada"] = max(0, c.rowcount or 0)
+        else:
+            c.execute("SELECT DISTINCT LOWER(baliza_id) FROM telemetria_equipos")
+            balizas_ids = [r[0] for r in c.fetchall() if r[0] is not None]
+            tot_del_t = 0
+            for b_low in balizas_ids:
+                c.execute(f"""
+                    DELETE FROM telemetria_equipos
+                    WHERE id IN (
+                        SELECT id FROM telemetria_equipos
+                        WHERE LOWER(baliza_id) = {ph}
+                        ORDER BY id DESC
+                        LIMIT -1 OFFSET {ph}
+                    )
+                """, (b_low, lim_t))
+                tot_del_t += max(0, c.rowcount or 0)
+            res["telemetria_eliminada"] = tot_del_t
+
+    # 2. Historial de accesos: conservar los últimos N registros (borrar los más antiguos)
+    if conservar_accesos is not None:
+        lim_a = max(1, int(conservar_accesos))
+        if db_type == "postgres":
+            c.execute(f"""
+                WITH excedente AS (
+                    SELECT id FROM login_history
+                    ORDER BY id DESC
+                    OFFSET {ph}
+                )
+                DELETE FROM login_history l
+                USING excedente e
+                WHERE l.id = e.id
+            """, (lim_a,))
+            res["accesos_eliminados"] = max(0, c.rowcount or 0)
+        else:
+            c.execute(f"""
+                DELETE FROM login_history
+                WHERE id IN (
+                    SELECT id FROM login_history
+                    ORDER BY id DESC
+                    LIMIT -1 OFFSET {ph}
+                )
+            """, (lim_a,))
+            res["accesos_eliminados"] = max(0, c.rowcount or 0)
+
+    # 3. Alertas automáticas atendidas: nunca toca alertas en estado 'Activa'
+    if limpiar_alertas_atendidas:
+        lim_al = max(0, int(conservar_alertas_atendidas or 0))
+        if lim_al == 0:
+            c.execute("DELETE FROM alertas_automaticas WHERE estado != 'Activa'")
+            res["alertas_eliminadas"] = max(0, c.rowcount or 0)
+        elif db_type == "postgres":
+            c.execute(f"""
+                WITH excedente AS (
+                    SELECT id FROM alertas_automaticas
+                    WHERE estado != 'Activa'
+                    ORDER BY id DESC
+                    OFFSET {ph}
+                )
+                DELETE FROM alertas_automaticas a
+                USING excedente e
+                WHERE a.id = e.id
+            """, (lim_al,))
+            res["alertas_eliminadas"] = max(0, c.rowcount or 0)
+        else:
+            c.execute(f"""
+                DELETE FROM alertas_automaticas
+                WHERE id IN (
+                    SELECT id FROM alertas_automaticas
+                    WHERE estado != 'Activa'
+                    ORDER BY id DESC
+                    LIMIT -1 OFFSET {ph}
+                )
+            """, (lim_al,))
+            res["alertas_eliminadas"] = max(0, c.rowcount or 0)
+
+    # 4. Movimientos de repuestos (opcional): conservar los últimos N registros
+    if conservar_movimientos_rep is not None:
+        lim_m = max(1, int(conservar_movimientos_rep))
+        if db_type == "postgres":
+            c.execute(f"""
+                WITH excedente AS (
+                    SELECT id FROM repuestos_movimientos
+                    ORDER BY id DESC
+                    OFFSET {ph}
+                )
+                DELETE FROM repuestos_movimientos rm
+                USING excedente e
+                WHERE rm.id = e.id
+            """, (lim_m,))
+            res["movimientos_eliminados"] = max(0, c.rowcount or 0)
+        else:
+            c.execute(f"""
+                DELETE FROM repuestos_movimientos
+                WHERE id IN (
+                    SELECT id FROM repuestos_movimientos
+                    ORDER BY id DESC
+                    LIMIT -1 OFFSET {ph}
+                )
+            """, (lim_m,))
+            res["movimientos_eliminados"] = max(0, c.rowcount or 0)
+
+    conn.commit()
+    conn.close()
+    res["total_eliminado"] = (
+        res["telemetria_eliminada"]
+        + res["accesos_eliminados"]
+        + res["alertas_eliminadas"]
+        + res["movimientos_eliminados"]
+    )
+    return res
 
 
 # ==============================================================================
@@ -7302,7 +7527,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_baliza_config", "delete_baliza_config", "cargar_balizas_demo", "vaciar_balizas_demo", "limpiar_telemetria",
     "ensure_anio_en_matriz", "importar_plan_anual_items", "add_plan_item", "delete_plan_item",
     "update_plan_item_estado", "reprogramar_plan_item_mes_siguiente", "vaciar_plan_anio", "save_equipos_plan",
-    "limpiar_datos_operativos", "update_equipo_maestro_cascada", "rename_sala_cascada",
+    "limpiar_datos_operativos", "purgar_datos_antiguos_inteligente", "update_equipo_maestro_cascada", "rename_sala_cascada",
     "rename_area_cascada", "rename_departamento_cascada",
     "guardar_agenda_y_produccion", "update_plan_item_agenda_manual", "limpiar_agenda_mes",
     "mover_plan_item_a_slot_disponible",

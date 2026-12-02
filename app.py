@@ -1835,6 +1835,9 @@ def modal_historial_accesos():
         for k_ai in ("new_ai_nombre", "new_ai_user", "new_ai_pass", "new_ai_depto"):
             st.session_state.pop(k_ai, None)
 
+    purge_msg = st.session_state.pop("admin_purge_msg", None)
+    if purge_msg:
+        st.success(purge_msg)
     cleanup_msg = st.session_state.pop("admin_cleanup_msg", None)
     if cleanup_msg:
         st.success(cleanup_msg)
@@ -2172,10 +2175,135 @@ def modal_historial_accesos():
                 else:
                     cu5.caption("🔒")
 
-    # --- D. ZONA PROTEGIDA: LIMPIEZA DE DATOS DE PRUEBA (SOLO ADMINISTRADOR PRINCIPAL) ---
+    # --- D. MANTENIMIENTO DE ESPACIO Y LIMPIEZA (SOLO ADMINISTRADOR PRINCIPAL) ---
     if es_superadmin:
         resumen_op = db.get_resumen_datos_operativos()
-        with st.expander("🧹 Limpieza de Datos de Prueba (Preparar Portal para Producción)", expanded=bool(cleanup_msg)):
+
+        # --- D1. PURGA INTELIGENTE (CONSERVA LOS REGISTROS MÁS RECIENTES Y BORRA SOLO LOS MÁS ANTIGUOS) ---
+        with st.expander("♻️ Purga Inteligente de Espacio en la Nube (Conservar Datos Recientes)", expanded=bool(purge_msg)):
+            st.caption(
+                "Elimina **únicamente los registros más antiguos** para liberar espacio a los datos nuevos que irán entrando. "
+                "Conserva intactas las lecturas recientes, las gráficas en vivo, las alertas activas, los tickets, el catálogo y los usuarios."
+            )
+
+            st.markdown(_html_compact(f"""
+            <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:10px; padding:10px 12px; margin-bottom:10px;">
+                <div style="font-size:12px; font-weight:700; color:#0f294a; margin-bottom:6px;">Volumen actual de historiales acumulables en la nube:</div>
+                <div style="display:flex; flex-wrap:wrap; gap:7px;">
+                    <span style="background:#ffffff; border:1px solid #93c5fd; color:#1d4ed8; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">📡 Telemetría: {resumen_op['telemetria_equipos']} lecturas ({resumen_op.get('telemetria_balizas', 0)} balizas)</span>
+                    <span style="background:#ffffff; border:1px solid #cbd5e1; color:#334155; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">📜 Accesos: {resumen_op['login_history']}</span>
+                    <span style="background:#ffffff; border:1px solid #86efac; color:#166534; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">🔔 Alertas atendidas: {resumen_op.get('alertas_atendidas', 0)} (activas protegidas: {resumen_op.get('alertas_activas', 0)})</span>
+                    <span style="background:#ffffff; border:1px solid #fed7aa; color:#9a3412; padding:3px 9px; border-radius:999px; font-size:11.5px; font-weight:700;">📦 Mov. repuestos: {resumen_op.get('repuestos_movimientos', 0)}</span>
+                </div>
+            </div>
+            """), unsafe_allow_html=True)
+
+            p_r1_c1, p_r1_c2 = st.columns([1.8, 1.0], vertical_alignment="center")
+            chk_p_tel = p_r1_c1.checkbox(
+                "📡 Purgar telemetría antigua (conservar últimas N lecturas por baliza)",
+                value=True,
+                key="admin_purge_chk_tel"
+            )
+            n_keep_tel = p_r1_c2.number_input(
+                "Últimas lecturas / baliza",
+                min_value=20, max_value=20000, value=500, step=50,
+                disabled=not chk_p_tel,
+                key="admin_purge_n_tel"
+            )
+
+            p_r2_c1, p_r2_c2 = st.columns([1.8, 1.0], vertical_alignment="center")
+            chk_p_acc = p_r2_c1.checkbox(
+                "📜 Purgar historial de accesos antiguo (conservar últimos N registros)",
+                value=True,
+                key="admin_purge_chk_acc"
+            )
+            n_keep_acc = p_r2_c2.number_input(
+                "Últimos accesos",
+                min_value=20, max_value=10000, value=500, step=50,
+                disabled=not chk_p_acc,
+                key="admin_purge_n_acc"
+            )
+
+            p_r3_c1, p_r3_c2 = st.columns([1.8, 1.0], vertical_alignment="center")
+            chk_p_al = p_r3_c1.checkbox(
+                "🔔 Limpiar alertas automáticas ya atendidas (nunca borra alertas activas)",
+                value=True,
+                key="admin_purge_chk_al"
+            )
+            n_keep_al = p_r3_c2.number_input(
+                "Conservar últimas atendidas (0 = borrar todas)",
+                min_value=0, max_value=500, value=0, step=10,
+                disabled=not chk_p_al,
+                key="admin_purge_n_al"
+            )
+
+            p_r4_c1, p_r4_c2 = st.columns([1.8, 1.0], vertical_alignment="center")
+            chk_p_mov = p_r4_c1.checkbox(
+                "📦 Purgar movimientos antiguos de repuestos (conservar últimos N)",
+                value=False,
+                key="admin_purge_chk_mov"
+            )
+            n_keep_mov = p_r4_c2.number_input(
+                "Últimos movimientos",
+                min_value=50, max_value=10000, value=500, step=50,
+                disabled=not chk_p_mov,
+                key="admin_purge_n_mov"
+            )
+
+            est_purga = db.estimar_excedentes_purga(
+                conservar_tel_por_baliza=int(n_keep_tel) if chk_p_tel else None,
+                conservar_accesos=int(n_keep_acc) if chk_p_acc else None,
+                conservar_alertas_atendidas=int(n_keep_al) if chk_p_al else None,
+                conservar_movimientos_rep=int(n_keep_mov) if chk_p_mov else None,
+            )
+
+            alguna_purga = any([chk_p_tel, chk_p_acc, chk_p_al, chk_p_mov])
+            if not alguna_purga:
+                st.info("Selecciona al menos una categoría arriba para calcular el espacio liberable.")
+            elif est_purga["total_excedente"] == 0:
+                st.success("✅ Tu base de datos ya está optimizada dentro de los límites elegidos (0 registros antiguos por eliminar).")
+            else:
+                det_est = []
+                if chk_p_tel and est_purga["telemetria_excedente"] > 0:
+                    det_est.append(f"**{est_purga['telemetria_excedente']}** lectura(s) antiguas de telemetría")
+                if chk_p_acc and est_purga["accesos_excedente"] > 0:
+                    det_est.append(f"**{est_purga['accesos_excedente']}** acceso(s) antiguos")
+                if chk_p_al and est_purga["alertas_atendidas_excedente"] > 0:
+                    det_est.append(f"**{est_purga['alertas_atendidas_excedente']}** alerta(s) atendidas")
+                if chk_p_mov and est_purga["movimientos_excedente"] > 0:
+                    det_est.append(f"**{est_purga['movimientos_excedente']}** movimiento(s) antiguos de repuestos")
+                st.info("🧹 **Vista previa de liberación:** se eliminarán " + " • ".join(det_est) + " (conservando siempre los más recientes).")
+
+            if st.button(
+                f"♻️ Ejecutar Purga Inteligente ({est_purga['total_excedente']} registros antiguos)",
+                type="primary",
+                disabled=(not alguna_purga or est_purga["total_excedente"] == 0),
+                use_container_width=True,
+                key="btn_admin_purga_inteligente"
+            ):
+                res_p = db.purgar_datos_antiguos_inteligente(
+                    conservar_tel_por_baliza=int(n_keep_tel) if chk_p_tel else None,
+                    conservar_accesos=int(n_keep_acc) if chk_p_acc else None,
+                    limpiar_alertas_atendidas=bool(chk_p_al),
+                    conservar_alertas_atendidas=int(n_keep_al) if chk_p_al else 0,
+                    conservar_movimientos_rep=int(n_keep_mov) if chk_p_mov else None,
+                )
+                partes_p = []
+                if chk_p_tel:
+                    partes_p.append(f"{res_p['telemetria_eliminada']} lectura(s) antiguas eliminadas (conservando últimas {int(n_keep_tel)}/baliza)")
+                if chk_p_acc:
+                    partes_p.append(f"{res_p['accesos_eliminados']} acceso(s) antiguos eliminados (conservando últimos {int(n_keep_acc)})")
+                if chk_p_al:
+                    partes_p.append(f"{res_p['alertas_eliminadas']} alerta(s) atendidas eliminadas")
+                if chk_p_mov:
+                    partes_p.append(f"{res_p['movimientos_eliminados']} movimiento(s) de repuestos antiguos eliminados")
+                st.session_state["admin_purge_msg"] = (
+                    f"✅ Purga inteligente completada ({res_p['db_type']}): " + " • ".join(partes_p) + "."
+                )
+                st.rerun()
+
+        # --- D2. LIMPIEZA TOTAL DE DATOS DE PRUEBA ---
+        with st.expander("🧹 Limpieza Total de Datos de Prueba (Preparar Portal para Producción)", expanded=bool(cleanup_msg)):
             st.markdown(_html_compact(f"""
             <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px; margin-bottom:10px;">
                 <div style="font-size:12px; font-weight:700; color:#0f294a; margin-bottom:6px;">Estado actual de registros operativos en base de datos:</div>
