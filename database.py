@@ -244,6 +244,34 @@ PERFILES_BALIZA = {
         "modbus_label": "Variador de Frecuencia (VFD)",
         "modbus_meta": "SP3485 / ISO3082 • Modbus RTU RS-485 • Slave ID: 01",
     },
+    "ec_air": {
+        "nombre": "Sensor Inalámbrico EC-Air (BLE 5.0)",
+        "icono": "📡",
+        "widget_tipo": "pressure",
+        "widget_titulo": "SEÑAL / SALUD NODO",
+        "tank_high": 100.0,
+        "tank_low": 20.0,
+        "tank_low_label": "BAT BAJA 20%",
+        "tank_high_label": "ÓPTIMO 100%",
+        "ai": {
+            "ai1": {"label": "Nivel Batería", "unit": "%", "min": 0.0, "max": 100.0, "warn_low": 25.0, "alarm_low": 15.0},
+            "ai2": {"label": "Entrada AI2", "unit": "%", "min": 0.0, "max": 100.0},
+            "ai3": {"label": "Entrada AI3", "unit": "%", "min": 0.0, "max": 100.0},
+            "ai4": {"label": "Entrada AI4", "unit": "%", "min": 0.0, "max": 100.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Superficial Motor (TMP117)", "unit": "°C", "max_scale": 130.0, "warn_high": 75.0, "alarm_high": 85.0},
+            "pt100_2": {"label": "Temp. Interna Nodo (PCB)", "unit": "°C", "max_scale": 110.0, "warn_high": 80.0, "alarm_high": 95.0},
+        },
+        "di": {
+            "di1": {"label": "Alarma Vibración", "type": "alarm_on"},
+            "di2": {"label": "Alarma Temperatura", "type": "alarm_on"},
+            "di3": {"label": "Motor en Marcha (Vib.)", "type": "info"},
+            "di4": {"label": "Batería Baja (<2.95V)", "type": "warn_on"},
+        },
+        "modbus_label": "Telemetría Inalámbrica EC-Air (BLE 5.0)",
+        "modbus_meta": "Raytac MDBT50-512K (nRF52833) • IIS3DWB + TMP117 • Pila 1/2 AA 3.6 V",
+    },
 }
 
 DEFAULT_MODULOS_POR_PERFIL = {
@@ -255,6 +283,32 @@ DEFAULT_MODULOS_POR_PERFIL = {
     "farmaceutica": {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
     "motor":        {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": False},
     "motor_vfd":    {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
+    "ec_air":       {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": False, "modbus": True},
+}
+
+# Catálogo oficial de arquitecturas / métodos de sensado seleccionables por equipo en el portal
+MODOS_HARDWARE_BALIZA = {
+    "baliza_cableada": {
+        "nombre": "Baliza B3P-UNI Rev. 2.1 (Sensores cableados independientes)",
+        "corto": "BALIZA REV. 2.1",
+        "icono": "🔌",
+        "offline_default_seg": 90,
+        "descripcion": "Sensores cableados directamente a la baliza en tablero (PT100 MAX31865, vibración cableada, 3Φ ATM90E32AS, 4–20 mA, DI1–DI4, RS-485 y SHT40).",
+    },
+    "ec_air": {
+        "nombre": "Sensor Inalámbrico EC-Air (BLE 5.0 — Autónomo a batería)",
+        "corto": "EC-AIR BLE 5.0",
+        "icono": "📡",
+        "offline_default_seg": 1800,
+        "descripcion": "Nodo autónomo SW 41 mm montado directo al motor/bomba (IIS3DWB triaxial + TMP117 ±0.1 °C + pila 1/2 AA 3.6 V vía Gateway BLE).",
+    },
+    "hibrido": {
+        "nombre": "Híbrido: Baliza Rev. 2.1 (Tablero) + EC-Air BLE (Vibración y Temp. Motor)",
+        "corto": "HÍBRIDO REV. 2.1 + EC-AIR",
+        "icono": "🔗",
+        "offline_default_seg": 90,
+        "descripcion": "Baliza cableada en tablero (3Φ, VFD RS-485, DI, 4–20 mA, SHT40) recibiendo vibración triaxial y temperatura de carcasa sin cables desde un EC-Air BLE.",
+    },
 }
 
 # Catálogo oficial de marcas de Variadores de Frecuencia (VFD) soportadas por RS-485 Modbus RTU
@@ -799,10 +853,12 @@ def _migrar_columnas_users(c, db_type):
 
 
 def _migrar_columnas_balizas(c, db_type):
-    """Agrega de forma segura vfd_marca y modbus_slave_id a balizas_config en BD existentes."""
+    """Agrega de forma segura vfd_marca, modbus_slave_id, modo_hardware y ec_air_node_id a balizas_config."""
     nuevas_cols = [
         ("vfd_marca", "TEXT", "'ninguno'"),
         ("modbus_slave_id", "INTEGER", "1"),
+        ("modo_hardware", "TEXT", "'baliza_cableada'"),
+        ("ec_air_node_id", "TEXT", "''"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -1028,20 +1084,21 @@ def init_db():
                 )
             )
 
-    # Garantizar que el perfil nativo 'motor_vfd' exista también en bases de datos creadas previamente
-    c.execute("SELECT COUNT(*) FROM perfiles_baliza WHERE perfil_key = 'motor_vfd'")
-    if c.fetchone()[0] == 0 and "motor_vfd" in PERFILES_BALIZA:
-        c.execute(
-            f"INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
-            (
-                "motor_vfd",
-                PERFILES_BALIZA["motor_vfd"]["nombre"],
-                PERFILES_BALIZA["motor_vfd"]["icono"],
-                json.dumps(PERFILES_BALIZA["motor_vfd"], ensure_ascii=False),
-                json.dumps(DEFAULT_MODULOS_POR_PERFIL["motor_vfd"], ensure_ascii=False),
-                0,
+    # Garantizar que los perfiles nativos 'motor_vfd' y 'ec_air' existan también en bases de datos creadas previamente
+    for _pk_native in ("motor_vfd", "ec_air"):
+        c.execute(f"SELECT COUNT(*) FROM perfiles_baliza WHERE perfil_key = {ph}", (_pk_native,))
+        if c.fetchone()[0] == 0 and _pk_native in PERFILES_BALIZA:
+            c.execute(
+                f"INSERT INTO perfiles_baliza (perfil_key, nombre, icono, config_json, modulos_default_json, es_sistema) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+                (
+                    _pk_native,
+                    PERFILES_BALIZA[_pk_native]["nombre"],
+                    PERFILES_BALIZA[_pk_native]["icono"],
+                    json.dumps(PERFILES_BALIZA[_pk_native], ensure_ascii=False),
+                    json.dumps(DEFAULT_MODULOS_POR_PERFIL[_pk_native], ensure_ascii=False),
+                    0,
+                )
             )
-        )
 
     # Configuración de balizas IoT asignadas por equipo real (planta cliente o demo)
     c.execute("""
@@ -1060,7 +1117,9 @@ def init_db():
             es_demo INTEGER DEFAULT 0,
             activa INTEGER DEFAULT 1,
             vfd_marca TEXT DEFAULT 'ninguno',
-            modbus_slave_id INTEGER DEFAULT 1
+            modbus_slave_id INTEGER DEFAULT 1,
+            modo_hardware TEXT DEFAULT 'baliza_cableada',
+            ec_air_node_id TEXT DEFAULT ''
         )
     """)
     _migrar_columnas_balizas(c, db_type)
@@ -2153,6 +2212,92 @@ def _normalizar_modulos(modulos_raw, perfil_key="motor"):
     return res
 
 
+def normalizar_modo_hardware(modo_raw, baliza_id="", perfil_equipo=""):
+    """Normaliza el modo de adquisición hardware: 'baliza_cableada', 'ec_air' o 'hibrido'."""
+    m = (modo_raw or "").strip().lower()
+    if m in MODOS_HARDWARE_BALIZA:
+        # Si quedó por defecto 'baliza_cableada' pero el perfil explícito es 'ec_air' o el ID empieza por EC-AIR-,
+        # solo inferir si modo_raw venía vacío; si fue explícitamente elegido por el usuario, respetarlo.
+        if m == "baliza_cableada" and not modo_raw:
+            if (perfil_equipo or "").strip().lower() == "ec_air" or (baliza_id or "").strip().upper().startswith("EC-AIR"):
+                return "ec_air"
+        return m
+    if (perfil_equipo or "").strip().lower() == "ec_air" or (baliza_id or "").strip().upper().startswith("EC-AIR"):
+        return "ec_air"
+    return "baliza_cableada"
+
+
+def parsear_salud_ec_air(item):
+    """
+    Extrae de forma segura las métricas de salud del nodo inalámbrico EC-Air desde `modbus_data` y `pt100_2`/`temp_tablero`.
+    Retorna dict con batt_v, batt_pct, rssi_dbm, kurtosis, peak_freq_hz, temp_pcb_c, vib_xyz, estado_motor.
+    """
+    mb = (item or {}).get("modbus_data") or {}
+    if isinstance(mb, str):
+        try:
+            mb = json.loads(mb)
+        except Exception:
+            mb = {}
+
+    def _num(raw):
+        m = re.search(r"-?\d+(?:\.\d+)?", str(raw or "").replace(",", ""))
+        return float(m.group(0)) if m else None
+
+    batt_v = None
+    batt_pct = None
+    for k in ("Batería EC-Air", "Batería Nodo", "batt_v", "bateria_ec_air"):
+        if k in mb:
+            s = str(mb[k])
+            batt_v = _num(s)
+            m_p = re.search(r"(\d+(?:\.\d+)?)\s*%", s)
+            if m_p:
+                batt_pct = int(round(float(m_p.group(1))))
+            break
+    if batt_v is not None and batt_pct is None:
+        batt_pct = max(0, min(100, int(round((batt_v - 2.75) / (3.60 - 2.75) * 100.0))))
+
+    rssi_dbm = None
+    for k in ("Señal RF (RSSI)", "Señal BLE (RSSI)", "RSSI", "rssi_dbm"):
+        if k in mb:
+            rssi_dbm = _num(mb[k])
+            break
+
+    kurtosis = None
+    peak_hz = None
+    for k in ("Pico FFT / Curtosis", "FFT / Curtosis", "Curtosis", "kurtosis"):
+        if k in mb:
+            s = str(mb[k])
+            m_k = re.search(r"[Kk]\s*=\s*(\d+(?:\.\d+)?)", s)
+            if m_k:
+                kurtosis = float(m_k.group(1))
+            elif k.lower() in ("curtosis", "kurtosis"):
+                kurtosis = _num(s)
+            m_f = re.search(r"(\d+(?:\.\d+)?)\s*[Hh][Zz]", s)
+            if m_f:
+                peak_hz = float(m_f.group(1))
+            break
+
+    vib_xyz = None
+    for k in ("Vib. X/Y/Z", "Vibración X/Y/Z"):
+        if k in mb:
+            vib_xyz = str(mb[k]).strip()
+            break
+
+    estado_motor = str(mb.get("Estado Motor") or "").strip()
+    temp_pcb = float((item or {}).get("pt100_2") or (item or {}).get("temp_tablero") or 28.0)
+
+    return {
+        "batt_v": batt_v,
+        "batt_pct": batt_pct,
+        "rssi_dbm": int(round(rssi_dbm)) if rssi_dbm is not None else None,
+        "kurtosis": kurtosis,
+        "peak_freq_hz": peak_hz,
+        "temp_pcb_c": round(temp_pcb, 1),
+        "vib_xyz": vib_xyz,
+        "estado_motor": estado_motor,
+    }
+
+
 def get_balizas_config(solo_activas=True):
     conn, _ = get_connection()
     c = conn.cursor()
@@ -2173,6 +2318,10 @@ def get_balizas_config(solo_activas=True):
         d["activa"] = int(d.get("activa") if d.get("activa") is not None else 1)
         d["vfd_marca"] = (d.get("vfd_marca") or "ninguno").strip()
         d["modbus_slave_id"] = int(d.get("modbus_slave_id") or 1)
+        d["modo_hardware"] = normalizar_modo_hardware(
+            d.get("modo_hardware"), baliza_id=d.get("baliza_id"), perfil_equipo=d["perfil_equipo"]
+        )
+        d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
         d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
         rows.append(d)
     conn.close()
@@ -2202,6 +2351,10 @@ def get_baliza_by_id(baliza_id):
     d["activa"] = int(d.get("activa") if d.get("activa") is not None else 1)
     d["vfd_marca"] = (d.get("vfd_marca") or "ninguno").strip()
     d["modbus_slave_id"] = int(d.get("modbus_slave_id") or 1)
+    d["modo_hardware"] = normalizar_modo_hardware(
+        d.get("modo_hardware"), baliza_id=d.get("baliza_id"), perfil_equipo=d["perfil_equipo"]
+    )
+    d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
     d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
     return d
 
@@ -2231,6 +2384,13 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
     if vfd_marca not in VFD_MARCAS_MODBUS:
         vfd_marca = "ninguno"
     modbus_slave_id = max(1, min(247, int(cfg_data.get("modbus_slave_id") or 1)))
+    modo_hardware = normalizar_modo_hardware(
+        cfg_data.get("modo_hardware"), baliza_id=baliza_id, perfil_equipo=perfil
+    )
+    ec_air_node_id = (cfg_data.get("ec_air_node_id") or "").strip().upper()
+    if modo_hardware == "ec_air":
+        vfd_marca = "ninguno"
+        ec_air_node_id = baliza_id
 
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -2257,8 +2417,9 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
         INSERT INTO balizas_config (
             baliza_id, codigo_equipo, equipo, area, sala, perfil_equipo,
             voltaje_nom, ct_ratio, pm_intervalo_hrs, horometro_base,
-            modulos_json, es_demo, activa, vfd_marca, modbus_slave_id
-        ) VALUES ({', '.join([ph]*15)})
+            modulos_json, es_demo, activa, vfd_marca, modbus_slave_id,
+            modo_hardware, ec_air_node_id
+        ) VALUES ({', '.join([ph]*17)})
         ON CONFLICT(baliza_id) DO UPDATE SET
             codigo_equipo = excluded.codigo_equipo,
             equipo = excluded.equipo,
@@ -2273,11 +2434,14 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             es_demo = excluded.es_demo,
             activa = excluded.activa,
             vfd_marca = excluded.vfd_marca,
-            modbus_slave_id = excluded.modbus_slave_id
+            modbus_slave_id = excluded.modbus_slave_id,
+            modo_hardware = excluded.modo_hardware,
+            ec_air_node_id = excluded.ec_air_node_id
     """, (
         baliza_id, codigo_equipo, equipo, area, sala, perfil,
         voltaje_nom, ct_ratio, pm_intervalo, horometro_base,
-        json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id
+        json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id,
+        modo_hardware, ec_air_node_id
     ))
 
     # Si se editó una baliza existente, limpiar su historial previo si cambió de equipo/perfil/voltaje
@@ -2304,14 +2468,21 @@ def delete_baliza_config(baliza_id, borrar_telemetria=True):
     conn.close()
 
 
-def evaluar_telemetria_rev21(data, modulos=None):
+def evaluar_telemetria_rev21(data, modulos=None, modo_hardware=None):
     """
-    Evalúa variables activas según los módulos habilitados de la baliza.
-    Los módulos deshabilitados en balizas_config NO generan falsas alarmas.
+    Evalúa variables activas según los módulos habilitados y el modo hardware de la baliza:
+      - 'baliza_cableada': sensores cableados + ambiente SHT40 de tablero.
+      - 'ec_air': nodo inalámbrico autónomo (sin SHT40 de tablero; evalúa batería 3.6 V, RSSI BLE y curtosis).
+      - 'hibrido': baliza en tablero (con SHT40) + EC-Air inalámbrico (evalúa ambos sin conflictos).
     """
     perfil_key = data.get("perfil_equipo", "motor")
     perfil = get_perfil_config(perfil_key)
     mods = _normalizar_modulos(modulos, perfil_key) if modulos is not None else get_default_modulos(perfil_key)
+    modo_hw = normalizar_modo_hardware(
+        modo_hardware or data.get("modo_hardware"),
+        baliza_id=data.get("baliza_id", ""),
+        perfil_equipo=perfil_key,
+    )
 
     alertas = []
     nivel = 0
@@ -2394,18 +2565,43 @@ def evaluar_telemetria_rev21(data, modulos=None):
             elif di_type == "warn_on" and di_val == 1:
                 _add(1, f"Aviso digital: {cfg_di['label']}")
 
-    # 6. Ambiente Interno del Tablero (SHT40 — siempre presente en PCB Rev. 2.1)
-    t_tab = float(data.get("temp_tablero", 28.0))
-    dp_tab = float(data.get("punto_rocio", 16.0))
-    margen_rocio = round(t_tab - dp_tab, 1)
-    if margen_rocio <= 2.5:
-        _add(2, f"Riesgo condensación en tablero (ΔRocío {margen_rocio}°C)")
-    elif margen_rocio <= 5.0:
-        _add(1, f"Humedad alta en tablero (ΔRocío {margen_rocio}°C)")
-    if t_tab >= 55.0:
-        _add(2, f"Sobretemperatura interna tablero ({t_tab}°C)")
-    elif t_tab >= 45.0:
-        _add(1, f"Temperatura elevada en tablero ({t_tab}°C)")
+    # 6. Ambiente Interno del Tablero (SHT40 — aplica en Baliza Cableada e Híbrida, NO en EC-Air autónomo)
+    if modo_hw in ("baliza_cableada", "hibrido"):
+        t_tab = float(data.get("temp_tablero", 28.0))
+        dp_tab = float(data.get("punto_rocio", 16.0))
+        margen_rocio = round(t_tab - dp_tab, 1)
+        if margen_rocio <= 2.5:
+            _add(2, f"Riesgo condensación en tablero (ΔRocío {margen_rocio}°C)")
+        elif margen_rocio <= 5.0:
+            _add(1, f"Humedad alta en tablero (ΔRocío {margen_rocio}°C)")
+        if t_tab >= 55.0:
+            _add(2, f"Sobretemperatura interna tablero ({t_tab}°C)")
+        elif t_tab >= 45.0:
+            _add(1, f"Temperatura elevada en tablero ({t_tab}°C)")
+
+    # 6b. Salud y Diagnóstico Espectral del Sensor Inalámbrico EC-Air (aplica en modo 'ec_air' e 'hibrido')
+    if modo_hw in ("ec_air", "hibrido"):
+        salud_air = parsear_salud_ec_air(data)
+        if modo_hw == "ec_air":
+            t_pcb = salud_air["temp_pcb_c"]
+            if t_pcb >= 95.0:
+                _add(2, f"Sobretemperatura crítica PCB EC-Air ({t_pcb}°C)")
+            elif t_pcb >= 80.0:
+                _add(1, f"Temperatura elevada PCB EC-Air ({t_pcb}°C)")
+        if salud_air["batt_v"] is not None:
+            bv = salud_air["batt_v"]
+            if bv <= 2.75:
+                _add(2, f"Batería EC-Air crítica ({bv:.2f} V — sustituir pila 1/2 AA)")
+            elif bv <= 2.95:
+                _add(1, f"Batería EC-Air baja ({bv:.2f} V — programar cambio pila 1/2 AA)")
+        if salud_air["rssi_dbm"] is not None and salud_air["rssi_dbm"] < -90:
+            _add(1, f"Señal BLE débil en nodo EC-Air ({salud_air['rssi_dbm']} dBm)")
+        if salud_air["kurtosis"] is not None:
+            kv = salud_air["kurtosis"]
+            if kv >= 7.5:
+                _add(2, f"Curtosis severa en rodamiento (K={kv:.1f} — impactos repetitivos)")
+            elif kv >= 5.0:
+                _add(1, f"Curtosis elevada en rodamiento (K={kv:.1f} — desgaste incipiente)")
 
     # 7. Bus RS-485 Modbus RTU (Batería EMCP + Diagnóstico Inteligente de Variadores VFD)
     if mods.get("modbus", False):
@@ -2630,7 +2826,8 @@ def ingestar_trama_baliza_json(payload, area=None, sala=None, equipo=None, codig
         "punto_rocio": dp_tab,
         "modbus_data": modbus_data,
     }
-    estado, alertas = evaluar_telemetria_rev21(registro, modulos=modulos)
+    modo_hw_ing = baliza_cfg.get("modo_hardware") if baliza_cfg else normalizar_modo_hardware(None, device_id, perfil_equipo)
+    estado, alertas = evaluar_telemetria_rev21(registro, modulos=modulos, modo_hardware=modo_hw_ing)
     registro["estado"] = estado
     registro["alertas"] = alertas
     insert_telemetria(registro)
@@ -2832,7 +3029,7 @@ def evaluar_conectividad_baliza(item, umbral_offline_seg=90, ahora_utc=None):
     }
 
 
-def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=None):
+def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=None, modo_hardware="baliza_cableada"):
     """
     Compara dos tramas consecutivas de una baliza y detecta únicamente las variables
     que cambiaron realmente respecto a la lectura anterior (evitando ruido mínimo).
@@ -2877,8 +3074,9 @@ def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=
 
     _cmp_num("horometro_hrs", "Horómetro", "h", tol=0.1, dec=1)
     _cmp_num("arranques_hr", "Arranques/h", "", tol=1.0, dec=0)
-    _cmp_num("temp_tablero", "Temp. Tablero", "°C", tol=0.2, dec=1)
-    _cmp_num("humedad_tablero", "Hum. Tablero", "%", tol=0.5, dec=1)
+    if modo_hardware != "ec_air":
+        _cmp_num("temp_tablero", "Temp. Tablero", "°C", tol=0.2, dec=1)
+        _cmp_num("humedad_tablero", "Hum. Tablero", "%", tol=0.5, dec=1)
 
     if mods.get("electrico", True):
         _cmp_num("voltaje_prom", "Voltaje prom.", "V", tol=0.2, dec=1)
@@ -3111,6 +3309,24 @@ def _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False):
         # Si es un equipo personalizado (no el ID demo exacto), ajustar corriente al CT real elegido
         if baliza_cfg["baliza_id"] != base["baliza_id"]:
             base["i_base"] = i_est
+    elif baliza_cfg.get("modo_hardware") == "ec_air" or perfil == "ec_air":
+        base = {
+            "vib_base": 7.65 if forzar_falla else 1.84,
+            "arranques": 6 if forzar_falla else 1,
+            "ai_vals": (18.0, 0.0, 0.0, 0.0) if forzar_falla else (94.0, 0.0, 0.0, 0.0),
+            "pt_vals": (89.2, 52.0) if forzar_falla else (56.4, 34.0),
+            "di_vals": (1, 1, 1, 1) if forzar_falla else (0, 0, 1, 0),
+            "env": (52.0, 45.0) if forzar_falla else (34.0, 45.0),
+            "modbus": {
+                "Batería EC-Air": "2.86 V (14%)" if forzar_falla else "3.58 V (94%)",
+                "Señal RF (RSSI)": "-93 dBm (Débil)" if forzar_falla else "-66 dBm (Óptima)",
+                "Vib. X/Y/Z": "5.90 / 3.85 / 3.12 mm/s" if forzar_falla else "1.42 / 0.98 / 1.15 mm/s",
+                "Pico FFT / Curtosis": "119.4 Hz • K=7.8" if forzar_falla else "59.8 Hz • K=3.1",
+                "Estado Motor": "EN MARCHA",
+            },
+            "falla_elec": False,
+            "i_base": 0.0,
+        }
     elif perfil == "motor_vfd":
         vfd_k = (baliza_cfg.get("vfd_marca") or "abb_acs").strip()
         vfd_info = VFD_MARCAS_MODBUS.get(vfd_k, VFD_MARCAS_MODBUS["abb_acs"])
@@ -3212,6 +3428,15 @@ def _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False):
             "i_base": i_est,
         }
 
+    # Si la baliza está en modo Híbrido (Rev. 2.1 + EC-Air BLE), enriquecer modbus con la salud del nodo EC-Air
+    if baliza_cfg.get("modo_hardware") == "hibrido":
+        mb_h = dict(base.get("modbus") or {})
+        mb_h["Nodo EC-Air BLE"] = baliza_cfg.get("ec_air_node_id") or "EC-AIR-001"
+        mb_h["Batería EC-Air"] = "2.88 V (16%)" if forzar_falla else "3.57 V (93%)"
+        mb_h["Señal RF (RSSI)"] = "-92 dBm (Débil)" if forzar_falla else "-64 dBm (Óptima)"
+        mb_h["Pico FFT / Curtosis"] = "118.2 Hz • K=6.4" if forzar_falla else "59.8 Hz • K=3.0"
+        base["modbus"] = mb_h
+
     # Forzar falla eléctrica si el equipo tiene deshabilitados otros sensores de proceso
     mods = baliza_cfg.get("modulos") or get_default_modulos(perfil)
     falla_elec = bool(base.get("falla_elec", False)) or (forzar_falla and (perfil == "motor" or not mods.get("analogico", False)))
@@ -3242,6 +3467,7 @@ def _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False):
         "modbus": base["modbus"],
         "falla_elec": falla_elec,
         "modulos": mods,
+        "modo_hardware": baliza_cfg.get("modo_hardware", "baliza_cableada"),
     }
 
 
@@ -3316,7 +3542,7 @@ def _generar_registro_desde_plantilla(item, ts_str):
         "temp_tablero": t_tab, "humedad_tablero": rh_tab, "punto_rocio": dp_tab,
         "modbus_data": item["modbus"],
     }
-    estado, alertas = evaluar_telemetria_rev21(registro, modulos=mods)
+    estado, alertas = evaluar_telemetria_rev21(registro, modulos=mods, modo_hardware=item.get("modo_hardware"))
     registro["estado"] = estado
     registro["alertas"] = alertas
     return registro
