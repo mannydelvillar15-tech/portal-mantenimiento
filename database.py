@@ -3107,6 +3107,42 @@ def get_ultima_telemetria_equipos():
     return rows
 
 
+def get_ultima_telemetria_por_balizas():
+    """Retorna un dict {BALIZA_ID_UPPER: ultima_trama_hidratada} en una sola consulta SQL."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("""
+        SELECT t1.*
+        FROM telemetria_equipos t1
+        INNER JOIN (
+            SELECT LOWER(baliza_id) AS b_key, MAX(id) AS max_id
+            FROM telemetria_equipos
+            GROUP BY LOWER(baliza_id)
+        ) t2 ON LOWER(t1.baliza_id) = t2.b_key AND t1.id = t2.max_id
+    """)
+    cols = [desc[0] for desc in c.description]
+    out = {}
+    for r in c.fetchall():
+        d = _hidratar_telemetria_row(dict(zip(cols, r)))
+        bid = str(d.get("baliza_id") or "").strip().upper()
+        if bid:
+            out[bid] = d
+    conn.close()
+    return out
+
+
+def get_tickets_abiertos_live():
+    """Consulta directa (sin caché) de tickets abiertos para alertas inmediatas en pantalla y voz."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    order_col = "codigo DESC" if db_type == "postgres" else "rowid DESC"
+    c.execute(f"SELECT * FROM tickets WHERE estado = 'Abierto' ORDER BY {order_col}")
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
 def get_historico_telemetria(codigo_equipo, limite=20):
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -8012,7 +8048,7 @@ def verificar_y_crear_ot_automatica_iot(item_tel, cfg_notif=None):
 
     cod_eq = item_tel.get("codigo_equipo", "")
     eq_nom = item_tel.get("equipo", "")
-    abiertos = get_tickets("Abierto")
+    abiertos = get_tickets_abiertos_live()
     ya_abierto = any(
         (cod_eq and (t.get("codigo_equipo") or "").lower() == cod_eq.lower())
         or (eq_nom and (t.get("equipo") or "").lower() == eq_nom.lower())
@@ -8065,6 +8101,76 @@ def verificar_y_crear_ot_automatica_iot(item_tel, cfg_notif=None):
         )
         return code
     return None
+
+
+def escanear_todas_balizas_auto_ot(cfg_notif=None, umbral_offline_seg=90):
+    """
+    Escanea en bloque TODAS las balizas, nodos EC-Air y EC-Hydro activos en una sola consulta,
+    sin importar qué pantalla o dispositivo tenga abierto el usuario.
+    Si algún dispositivo está EN LÍNEA y reporta ALARMA (o supera el % de horómetro PM),
+    genera automáticamente su Orden de Trabajo (sin duplicar tickets abiertos).
+    Retorna lista de dicts con las OTs creadas en este barrido.
+    """
+    cfg_n = cfg_notif or (get_config().get("notificaciones_cfg") or {})
+    if not bool(cfg_n.get("auto_ot_iot_alarma", False)) and not bool(cfg_n.get("auto_ot_iot_horometro", False)):
+        return []
+
+    balizas = get_balizas_config(solo_activas=True)
+    if not balizas:
+        return []
+
+    ultimas_map = get_ultima_telemetria_por_balizas()
+    if not ultimas_map:
+        return []
+
+    creadas = []
+    for b in balizas:
+        bid_up = str(b.get("baliza_id") or "").strip().upper()
+        raw_row = ultimas_map.get(bid_up)
+        if not raw_row:
+            continue
+
+        modo_hw = normalizar_modo_hardware(
+            b.get("modo_hardware"), baliza_id=b["baliza_id"], perfil_equipo=b.get("perfil_equipo", "")
+        )
+        es_demo = (int(b.get("es_demo") or 0) == 1)
+        default_to = MODOS_HARDWARE_BALIZA.get(modo_hw, {}).get("offline_default_seg", 90)
+        to_seg = max(int(umbral_offline_seg or 90), int(default_to))
+
+        if not es_demo:
+            conn_info = evaluar_conectividad_baliza(raw_row, umbral_offline_seg=to_seg)
+            if not conn_info.get("en_linea", False):
+                continue
+
+        item = dict(raw_row)
+        item["baliza_id"] = b["baliza_id"]
+        item["codigo_equipo"] = b["codigo_equipo"]
+        item["equipo"] = b["equipo"]
+        item["area"] = b["area"]
+        item["sala"] = b.get("sala", "")
+        item["perfil_equipo"] = b["perfil_equipo"]
+        item["ct_ratio"] = b["ct_ratio"]
+        item["pm_intervalo_hrs"] = b["pm_intervalo_hrs"]
+
+        estado_eval, alertas_eval = evaluar_telemetria_rev21(
+            item, modulos=b["modulos"], modo_hardware=modo_hw, baliza_cfg=b
+        )
+        item["estado"] = estado_eval
+        item["alertas"] = alertas_eval
+
+        ot_cod = verificar_y_crear_ot_automatica_iot(item, cfg_notif=cfg_n)
+        if ot_cod:
+            creadas.append({
+                "codigo": ot_cod,
+                "baliza_id": b["baliza_id"],
+                "equipo": b["equipo"],
+                "area": b["area"],
+                "sala": b.get("sala", ""),
+                "tipo": "Correctivo" if estado_eval == "ALARMA" else "Preventivo",
+                "motivo": " | ".join(alertas_eval[:3]) if alertas_eval else "Alarma automática IoT",
+            })
+
+    return creadas
 
 
 def enviar_correo_smtp(smtp_cfg, destinatarios_str, asunto, cuerpo):
