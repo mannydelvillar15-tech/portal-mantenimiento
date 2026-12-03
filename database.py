@@ -272,6 +272,34 @@ PERFILES_BALIZA = {
         "modbus_label": "Telemetría Inalámbrica EC-Air (BLE 5.0)",
         "modbus_meta": "Raytac MDBT50-512K (nRF52833) • IIS3DWB + TMP117 • Pila 1/2 AA 3.6 V",
     },
+    "ec_hydro": {
+        "nombre": "Calidad de Agua EC-Hydro (pH / ORP / EC / LSI)",
+        "icono": "💧",
+        "widget_tipo": "pressure",
+        "widget_titulo": "CONDUCTIVIDAD AGUA",
+        "tank_high": 4200.0,
+        "tank_low": 50.0,
+        "tank_low_label": "MÍN 50 µS/cm",
+        "tank_high_label": "PURGA 4200",
+        "ai": {
+            "ai1": {"label": "Conductividad Agua", "unit": "µS/cm", "min": 0.0, "max": 5000.0, "warn_high": 3500.0, "alarm_high": 4200.0},
+            "ai2": {"label": "pH Agua", "unit": "pH", "min": 0.0, "max": 14.0, "warn_low": 6.8, "alarm_low": 6.5, "warn_high": 8.5, "alarm_high": 9.0},
+            "ai3": {"label": "ORP (Redox)", "unit": "mV", "min": -1000.0, "max": 1000.0},
+            "ai4": {"label": "TDS Estimado", "unit": "ppm", "min": 0.0, "max": 3500.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Agua Circulación (PT1000)", "unit": "°C", "max_scale": 120.0, "warn_high": 75.0, "alarm_high": 90.0},
+            "pt100_2": {"label": "Temp. Interna Transmisor", "unit": "°C", "max_scale": 90.0, "warn_high": 65.0, "alarm_high": 80.0},
+        },
+        "di": {
+            "di1": {"label": "Alarma Corrosión / Incrustación", "type": "alarm_on"},
+            "di2": {"label": "Calibración Sonda Requerida", "type": "warn_on"},
+            "di3": {"label": "Flujo en Bypass OK", "type": "alarm_off"},
+            "di4": {"label": "Alimentación Externa 24V", "type": "info"},
+        },
+        "modbus_label": "Transmisor Multiparamétrico EC-Hydro (BLE 5.0)",
+        "modbus_meta": "Raytac MDBT50-512K (nRF52833) • 3 Islas Aisladas (pH/ORP/EC+PT1000) • LSI Automático",
+    },
 }
 
 DEFAULT_MODULOS_POR_PERFIL = {
@@ -284,6 +312,7 @@ DEFAULT_MODULOS_POR_PERFIL = {
     "motor":        {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": False},
     "motor_vfd":    {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
     "ec_air":       {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": False, "modbus": True},
+    "ec_hydro":     {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": False, "digital": False, "modbus": True},
 }
 
 # Catálogo oficial de arquitecturas / métodos de sensado seleccionables por equipo en el portal
@@ -308,6 +337,13 @@ MODOS_HARDWARE_BALIZA = {
         "icono": "🔗",
         "offline_default_seg": 90,
         "descripcion": "Baliza cableada en tablero (3Φ, VFD RS-485, DI, 4–20 mA, SHT40) recibiendo vibración triaxial y temperatura de carcasa sin cables desde un EC-Air BLE.",
+    },
+    "ec_hydro": {
+        "nombre": "Sensor Calidad de Agua EC-Hydro (BLE 5.0 — pH / ORP / EC / LSI)",
+        "corto": "EC-HYDRO BLE 5.0",
+        "icono": "💧",
+        "offline_default_seg": 1800,
+        "descripcion": "Transmisor IP67 aislado (2× AA batería sin cables o 24 V DC opcional) con 3 sondas separadas en bypass (pH, ORP, Conductividad + PT1000) y cálculo LSI anti-corrosión/sarro.",
     },
 }
 
@@ -859,6 +895,8 @@ def _migrar_columnas_balizas(c, db_type):
         ("modbus_slave_id", "INTEGER", "1"),
         ("modo_hardware", "TEXT", "'baliza_cableada'"),
         ("ec_air_node_id", "TEXT", "''"),
+        ("agua_dureza_ca", "REAL", "120.0"),
+        ("agua_alcalinidad", "REAL", "110.0"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -1085,7 +1123,7 @@ def init_db():
             )
 
     # Garantizar que los perfiles nativos 'motor_vfd' y 'ec_air' existan también en bases de datos creadas previamente
-    for _pk_native in ("motor_vfd", "ec_air"):
+    for _pk_native in ("motor_vfd", "ec_air", "ec_hydro"):
         c.execute(f"SELECT COUNT(*) FROM perfiles_baliza WHERE perfil_key = {ph}", (_pk_native,))
         if c.fetchone()[0] == 0 and _pk_native in PERFILES_BALIZA:
             c.execute(
@@ -1119,7 +1157,9 @@ def init_db():
             vfd_marca TEXT DEFAULT 'ninguno',
             modbus_slave_id INTEGER DEFAULT 1,
             modo_hardware TEXT DEFAULT 'baliza_cableada',
-            ec_air_node_id TEXT DEFAULT ''
+            ec_air_node_id TEXT DEFAULT '',
+            agua_dureza_ca REAL DEFAULT 120.0,
+            agua_alcalinidad REAL DEFAULT 110.0
         )
     """)
     _migrar_columnas_balizas(c, db_type)
@@ -2213,18 +2253,163 @@ def _normalizar_modulos(modulos_raw, perfil_key="motor"):
 
 
 def normalizar_modo_hardware(modo_raw, baliza_id="", perfil_equipo=""):
-    """Normaliza el modo de adquisición hardware: 'baliza_cableada', 'ec_air' o 'hibrido'."""
+    """Normaliza el modo de adquisición hardware: 'baliza_cableada', 'ec_air', 'hibrido' o 'ec_hydro'."""
     m = (modo_raw or "").strip().lower()
+    bid_up = (baliza_id or "").strip().upper()
+    pf_lo = (perfil_equipo or "").strip().lower()
     if m in MODOS_HARDWARE_BALIZA:
-        # Si quedó por defecto 'baliza_cableada' pero el perfil explícito es 'ec_air' o el ID empieza por EC-AIR-,
-        # solo inferir si modo_raw venía vacío; si fue explícitamente elegido por el usuario, respetarlo.
         if m == "baliza_cableada" and not modo_raw:
-            if (perfil_equipo or "").strip().lower() == "ec_air" or (baliza_id or "").strip().upper().startswith("EC-AIR"):
+            if pf_lo == "ec_hydro" or bid_up.startswith("EC-HYDRO"):
+                return "ec_hydro"
+            if pf_lo == "ec_air" or bid_up.startswith("EC-AIR"):
                 return "ec_air"
         return m
-    if (perfil_equipo or "").strip().lower() == "ec_air" or (baliza_id or "").strip().upper().startswith("EC-AIR"):
+    if pf_lo == "ec_hydro" or bid_up.startswith("EC-HYDRO"):
+        return "ec_hydro"
+    if pf_lo == "ec_air" or bid_up.startswith("EC-AIR"):
         return "ec_air"
     return "baliza_cableada"
+
+
+def calcular_indice_langelier(ph, ec_us_cm, temp_c, dureza_ca_ppm=120.0, alcalinidad_ppm=110.0, tds_factor=0.65):
+    """
+    Calcula el Índice de Saturación de Langelier (LSI) y el Índice de Estabilidad de Ryznar (RSI)
+    para diagnosticar riesgo de corrosión (LSI < -0.5) o incrustación/sarro (LSI > +0.5) en calderas y chillers.
+    """
+    tds = max(10.0, float(ec_us_cm or 0.0) * float(tds_factor))
+    temp_k = max(273.15, float(temp_c or 25.0) + 273.15)
+    ca = max(1.0, float(dureza_ca_ppm or 120.0))
+    alk = max(1.0, float(alcalinidad_ppm or 110.0))
+
+    a_val = (math.log10(tds) - 1.0) / 10.0
+    b_val = -13.12 * math.log10(temp_k) + 34.55
+    c_val = math.log10(ca) - 0.4
+    d_val = math.log10(alk)
+
+    phs = (9.3 + a_val + b_val) - (c_val + d_val)
+    lsi = float(ph) - phs
+    rsi = 2.0 * phs - float(ph)
+
+    if lsi >= 1.0:
+        clasif, sev = "INCRUSTANTE SEVERA (Riesgo sarro)", 2
+    elif lsi > 0.5:
+        clasif, sev = "Ligeramente incrustante", 1
+    elif lsi <= -1.0:
+        clasif, sev = "CORROSIVA SEVERA (Riesgo picadura)", 2
+    elif lsi < -0.5:
+        clasif, sev = "Ligeramente corrosiva", 1
+    else:
+        clasif, sev = "EQUILIBRADA (Óptima)", 0
+
+    return {
+        "tds_ppm": round(tds, 0),
+        "phs": round(phs, 2),
+        "lsi": round(lsi, 2),
+        "rsi": round(rsi, 2),
+        "clasificacion": clasif,
+        "severidad": sev,
+    }
+
+
+def parsear_datos_ec_hydro(item, baliza_cfg=None):
+    """
+    Extrae las lecturas químicas y de salud del transmisor EC-Hydro desde `modbus_data` y `pt100_1`/`pt100_2`,
+    y calcula automáticamente el Índice de Langelier (LSI) usando dureza/alcalinidad base de la baliza.
+    """
+    mb = (item or {}).get("modbus_data") or {}
+    if isinstance(mb, str):
+        try:
+            mb = json.loads(mb)
+        except Exception:
+            mb = {}
+
+    def _num(raw):
+        m = re.search(r"-?\d+(?:\.\d+)?", str(raw or "").replace(",", ""))
+        return float(m.group(0)) if m else None
+
+    ph = None
+    for k in ("pH Agua", "pH", "ph"):
+        if k in mb:
+            ph = _num(mb[k]); break
+
+    orp_mv = None
+    for k in ("ORP (Redox)", "ORP", "orp_mv"):
+        if k in mb:
+            orp_mv = _num(mb[k]); break
+
+    ec_us = None
+    for k in ("Conductividad", "Conductividad Agua", "EC", "ec_us_cm"):
+        if k in mb:
+            ec_us = _num(mb[k]); break
+
+    tds_ppm = None
+    for k in ("TDS", "TDS Estimado", "tds_ppm"):
+        if k in mb:
+            tds_ppm = _num(mb[k]); break
+
+    temp_agua = float((item or {}).get("pt100_1") or (item or {}).get("temperatura") or 25.0)
+    temp_pcb = float((item or {}).get("pt100_2") or (item or {}).get("temp_tablero") or 28.0)
+
+    dureza_ca = float((baliza_cfg or {}).get("agua_dureza_ca") or 120.0)
+    alcalinidad = float((baliza_cfg or {}).get("agua_alcalinidad") or 110.0)
+
+    lsi_info = None
+    if ph is not None and ec_us is not None:
+        lsi_info = calcular_indice_langelier(ph, ec_us, temp_agua, dureza_ca, alcalinidad)
+        if tds_ppm is None:
+            tds_ppm = lsi_info["tds_ppm"]
+
+    # Salud alimentación (2x AA batería o 24V DC), RSSI BLE, calibración y electrodo
+    batt_v = None
+    batt_pct = None
+    fuente_alim = "Batería 2×AA"
+    for k in ("Alimentación", "Fuente", "Batería EC-Hydro", "Batería Nodo", "Batería EC-Air"):
+        if k in mb:
+            s = str(mb[k])
+            if "24" in s and "V" in s.upper() and ("DC" in s.upper() or "EXT" in s.upper() or float(_num(s) or 0) > 10.0):
+                fuente_alim = "Externa 24V DC"
+                batt_v = _num(s)
+            else:
+                batt_v = _num(s)
+                m_p = re.search(r"(\d+(?:\.\d+)?)\s*%", s)
+                if m_p:
+                    batt_pct = int(round(float(m_p.group(1))))
+            break
+    if batt_v is not None and fuente_alim != "Externa 24V DC" and batt_pct is None:
+        batt_pct = max(0, min(100, int(round((batt_v - 2.75) / (3.60 - 2.75) * 100.0))))
+
+    rssi_dbm = None
+    for k in ("Señal RF (RSSI)", "Señal BLE (RSSI)", "RSSI"):
+        if k in mb:
+            rssi_dbm = _num(mb[k]); break
+
+    cal_days = None
+    for k in ("Última Calibración", "Días Calibración", "cal_days"):
+        if k in mb:
+            cal_days = _num(mb[k]); break
+
+    probe_health = None
+    for k in ("Salud Sonda pH", "Salud Electrodo", "probe_health"):
+        if k in mb:
+            probe_health = _num(mb[k]); break
+
+    return {
+        "ph": round(ph, 2) if ph is not None else None,
+        "orp_mv": int(round(orp_mv)) if orp_mv is not None else None,
+        "ec_us_cm": round(ec_us, 0) if ec_us is not None else None,
+        "tds_ppm": round(tds_ppm, 0) if tds_ppm is not None else None,
+        "temp_agua_c": round(temp_agua, 1),
+        "temp_pcb_c": round(temp_pcb, 1),
+        "dureza_ca_ppm": dureza_ca,
+        "alcalinidad_ppm": alcalinidad,
+        "lsi_info": lsi_info,
+        "fuente_alim": fuente_alim,
+        "batt_v": batt_v,
+        "batt_pct": batt_pct,
+        "rssi_dbm": int(round(rssi_dbm)) if rssi_dbm is not None else None,
+        "cal_days": int(round(cal_days)) if cal_days is not None else None,
+        "probe_health": int(round(probe_health)) if probe_health is not None else None,
+    }
 
 
 def parsear_salud_ec_air(item):
@@ -2322,6 +2507,8 @@ def get_balizas_config(solo_activas=True):
             d.get("modo_hardware"), baliza_id=d.get("baliza_id"), perfil_equipo=d["perfil_equipo"]
         )
         d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
+        d["agua_dureza_ca"] = float(d.get("agua_dureza_ca") or 120.0)
+        d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
         d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
         rows.append(d)
     conn.close()
@@ -2355,6 +2542,8 @@ def get_baliza_by_id(baliza_id):
         d.get("modo_hardware"), baliza_id=d.get("baliza_id"), perfil_equipo=d["perfil_equipo"]
     )
     d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
+    d["agua_dureza_ca"] = float(d.get("agua_dureza_ca") or 120.0)
+    d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
     d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
     return d
 
@@ -2388,9 +2577,11 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
         cfg_data.get("modo_hardware"), baliza_id=baliza_id, perfil_equipo=perfil
     )
     ec_air_node_id = (cfg_data.get("ec_air_node_id") or "").strip().upper()
-    if modo_hardware == "ec_air":
+    if modo_hardware in ("ec_air", "ec_hydro"):
         vfd_marca = "ninguno"
         ec_air_node_id = baliza_id
+    agua_dureza_ca = max(1.0, float(cfg_data.get("agua_dureza_ca") or 120.0))
+    agua_alcalinidad = max(1.0, float(cfg_data.get("agua_alcalinidad") or 110.0))
 
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -2418,8 +2609,8 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             baliza_id, codigo_equipo, equipo, area, sala, perfil_equipo,
             voltaje_nom, ct_ratio, pm_intervalo_hrs, horometro_base,
             modulos_json, es_demo, activa, vfd_marca, modbus_slave_id,
-            modo_hardware, ec_air_node_id
-        ) VALUES ({', '.join([ph]*17)})
+            modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad
+        ) VALUES ({', '.join([ph]*19)})
         ON CONFLICT(baliza_id) DO UPDATE SET
             codigo_equipo = excluded.codigo_equipo,
             equipo = excluded.equipo,
@@ -2436,12 +2627,14 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             vfd_marca = excluded.vfd_marca,
             modbus_slave_id = excluded.modbus_slave_id,
             modo_hardware = excluded.modo_hardware,
-            ec_air_node_id = excluded.ec_air_node_id
+            ec_air_node_id = excluded.ec_air_node_id,
+            agua_dureza_ca = excluded.agua_dureza_ca,
+            agua_alcalinidad = excluded.agua_alcalinidad
     """, (
         baliza_id, codigo_equipo, equipo, area, sala, perfil,
         voltaje_nom, ct_ratio, pm_intervalo, horometro_base,
         json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id,
-        modo_hardware, ec_air_node_id
+        modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad
     ))
 
     # Si se editó una baliza existente, limpiar su historial previo si cambió de equipo/perfil/voltaje
@@ -2468,7 +2661,7 @@ def delete_baliza_config(baliza_id, borrar_telemetria=True):
     conn.close()
 
 
-def evaluar_telemetria_rev21(data, modulos=None, modo_hardware=None):
+def evaluar_telemetria_rev21(data, modulos=None, modo_hardware=None, baliza_cfg=None):
     """
     Evalúa variables activas según los módulos habilitados y el modo hardware de la baliza:
       - 'baliza_cableada': sensores cableados + ambiente SHT40 de tablero.
@@ -2602,6 +2795,42 @@ def evaluar_telemetria_rev21(data, modulos=None, modo_hardware=None):
                 _add(2, f"Curtosis severa en rodamiento (K={kv:.1f} — impactos repetitivos)")
             elif kv >= 5.0:
                 _add(1, f"Curtosis elevada en rodamiento (K={kv:.1f} — desgaste incipiente)")
+
+    # 6c. Calidad de Agua y Diagnóstico LSI (Corrosión / Incrustación) para EC-Hydro
+    if modo_hw == "ec_hydro":
+        hd = parsear_datos_ec_hydro(data, baliza_cfg=baliza_cfg)
+        lsi_i = hd.get("lsi_info")
+        if lsi_i:
+            if lsi_i["severidad"] == 2:
+                _add(2, f"Agua {lsi_i['clasificacion']} (LSI={lsi_i['lsi']:+.2f} • pHs={lsi_i['phs']:.2f})")
+            elif lsi_i["severidad"] == 1:
+                _add(1, f"Agua {lsi_i['clasificacion']} (LSI={lsi_i['lsi']:+.2f})")
+        if hd["ph"] is not None:
+            if hd["ph"] < 6.5 or hd["ph"] > 9.0:
+                _add(2, f"pH fuera de rango crítico ({hd['ph']:.2f} pH)")
+            elif hd["ph"] < 6.8 or hd["ph"] > 8.5:
+                _add(1, f"pH fuera de banda óptima ({hd['ph']:.2f} pH)")
+        if hd["ec_us_cm"] is not None:
+            if hd["ec_us_cm"] >= 4200.0:
+                _add(2, f"Conductividad crítica ({hd['ec_us_cm']:.0f} µS/cm — purga inmediata)")
+            elif hd["ec_us_cm"] >= 3500.0:
+                _add(1, f"Conductividad elevada ({hd['ec_us_cm']:.0f} µS/cm)")
+        if hd["orp_mv"] is not None:
+            if hd["orp_mv"] < 200 or hd["orp_mv"] > 800:
+                _add(2, f"ORP crítico ({hd['orp_mv']} mV — riesgo biológico/oxidación)")
+            elif hd["orp_mv"] < 250 or hd["orp_mv"] > 750:
+                _add(1, f"ORP fuera de rango ({hd['orp_mv']} mV)")
+        if hd["cal_days"] is not None and hd["cal_days"] > 60:
+            _add(1, f"Calibración de sondas vencida ({hd['cal_days']} días — calibrar pH 4/7)")
+        if hd["probe_health"] is not None and hd["probe_health"] < 75:
+            _add(1, f"Desgaste de electrodo pH ({hd['probe_health']}% — planificar recambio)")
+        if hd["fuente_alim"] != "Externa 24V DC" and hd["batt_v"] is not None:
+            if hd["batt_v"] <= 2.75:
+                _add(2, f"Batería EC-Hydro crítica ({hd['batt_v']:.2f} V — cambiar 2×AA)")
+            elif hd["batt_v"] <= 2.95:
+                _add(1, f"Batería EC-Hydro baja ({hd['batt_v']:.2f} V)")
+        if hd["rssi_dbm"] is not None and hd["rssi_dbm"] < -90:
+            _add(1, f"Señal BLE débil en EC-Hydro ({hd['rssi_dbm']} dBm)")
 
     # 7. Bus RS-485 Modbus RTU (Batería EMCP + Diagnóstico Inteligente de Variadores VFD)
     if mods.get("modbus", False):
@@ -3074,7 +3303,7 @@ def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=
 
     _cmp_num("horometro_hrs", "Horómetro", "h", tol=0.1, dec=1)
     _cmp_num("arranques_hr", "Arranques/h", "", tol=1.0, dec=0)
-    if modo_hardware != "ec_air":
+    if modo_hardware not in ("ec_air", "ec_hydro"):
         _cmp_num("temp_tablero", "Temp. Tablero", "°C", tol=0.2, dec=1)
         _cmp_num("humedad_tablero", "Hum. Tablero", "%", tol=0.5, dec=1)
 
@@ -3309,6 +3538,27 @@ def _construir_plantilla_desde_baliza(baliza_cfg, forzar_falla=False):
         # Si es un equipo personalizado (no el ID demo exacto), ajustar corriente al CT real elegido
         if baliza_cfg["baliza_id"] != base["baliza_id"]:
             base["i_base"] = i_est
+    elif baliza_cfg.get("modo_hardware") == "ec_hydro" or perfil == "ec_hydro":
+        base = {
+            "vib_base": 0.0,
+            "arranques": 0,
+            "ai_vals": (1850.0, 8.35, 220.0, 1202.0) if forzar_falla else (650.0, 7.95, 420.0, 422.0),
+            "pt_vals": (32.0, 38.0) if forzar_falla else (12.0, 29.0),
+            "di_vals": (1, 1, 1, 0) if forzar_falla else (0, 0, 1, 0),
+            "env": (38.0, 45.0) if forzar_falla else (29.0, 45.0),
+            "modbus": {
+                "pH Agua": "8.35 pH" if forzar_falla else "7.95 pH",
+                "ORP (Redox)": "215 mV" if forzar_falla else "420 mV",
+                "Conductividad": "1850 µS/cm" if forzar_falla else "650 µS/cm",
+                "TDS": "1202 ppm" if forzar_falla else "422 ppm",
+                "Alimentación": "2.89 V (16% • 2×AA)" if forzar_falla else "3.56 V (95% • 2×AA)",
+                "Señal RF (RSSI)": "-68 dBm (Óptima)",
+                "Última Calibración": "72 días" if forzar_falla else "14 días",
+                "Salud Sonda pH": "71%" if forzar_falla else "96%",
+            },
+            "falla_elec": False,
+            "i_base": 0.0,
+        }
     elif baliza_cfg.get("modo_hardware") == "ec_air" or perfil == "ec_air":
         base = {
             "vib_base": 7.65 if forzar_falla else 1.84,

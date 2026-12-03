@@ -568,6 +568,8 @@ def get_permisos_portal(cfg=None):
     return {
         "modo_bloqueo": modo,
         "ocultar_iot_en_maestros": bool(raw.get("ocultar_iot_en_maestros", True)),
+        "habilitar_ec_air": bool(raw.get("habilitar_ec_air", True)),
+        "habilitar_ec_hydro": bool(raw.get("habilitar_ec_hydro", True)),
         "tabs": tabs,
         "widgets": widgets,
     }
@@ -953,7 +955,7 @@ def modal_gestion_activos():
         if st.session_state.pop("blz_reset_form", False):
             st.session_state["edit_baliza_id"] = None
             for k_clr in ["blz_area", "blz_sala", "blz_equipo", "blz_id", "blz_cod_eq", "blz_perfil", "blz_volt", "blz_ct", "blz_pm", "blz_horo",
-                          "blz_vfd_marca", "blz_slave_id", "blz_modo_hw", "blz_ec_air_id",
+                          "blz_vfd_marca", "blz_slave_id", "blz_modo_hw", "blz_ec_air_id", "blz_dureza_ca", "blz_alcalinidad",
                           "blz_mod_electrico", "blz_mod_analogico", "blz_mod_tanque", "blz_mod_rtd", "blz_mod_vibracion", "blz_mod_digital", "blz_mod_modbus"]:
                 st.session_state.pop(k_clr, None)
 
@@ -976,6 +978,8 @@ def modal_gestion_activos():
                 payload_edit.get("modo_hardware"), payload_edit.get("baliza_id", ""), payload_edit.get("perfil_equipo", "")
             )
             st.session_state["blz_ec_air_id"] = payload_edit.get("ec_air_node_id", "")
+            st.session_state["blz_dureza_ca"] = float(payload_edit.get("agua_dureza_ca") or 120.0)
+            st.session_state["blz_alcalinidad"] = float(payload_edit.get("agua_alcalinidad") or 110.0)
             mods_ed = payload_edit.get("modulos") or db.get_default_modulos(payload_edit.get("perfil_equipo", "motor"))
             for mk in ["electrico", "analogico", "tanque", "rtd", "vibracion", "digital", "modbus"]:
                 st.session_state[f"blz_mod_{mk}"] = bool(mods_ed.get(mk, False))
@@ -1053,8 +1057,14 @@ def modal_gestion_activos():
             cod_sug = eq_meta.get("codigo", "")
             perfil_sug = eq_meta.get("perfil", "motor")
 
-            # Método / Arquitectura de Sensado seleccionable por el cliente
-            modos_hw_keys = list(db.MODOS_HARDWARE_BALIZA.keys())
+            # Método / Arquitectura de Sensado (filtrado según switches de Superadmin en 🛡️ Admin -> Control de Módulos)
+            hab_air_cfg = permisos_act.get("habilitar_ec_air", True)
+            hab_hydro_cfg = permisos_act.get("habilitar_ec_hydro", True)
+            modos_hw_keys = ["baliza_cableada"]
+            if hab_air_cfg:
+                modos_hw_keys.extend(["ec_air", "hibrido"])
+            if hab_hydro_cfg:
+                modos_hw_keys.append("ec_hydro")
             if st.session_state.get("blz_modo_hw") not in modos_hw_keys:
                 st.session_state["blz_modo_hw"] = "baliza_cableada"
 
@@ -1065,14 +1075,21 @@ def modal_gestion_activos():
                 if mh == "ec_air":
                     if "ec_air" in perfiles_all:
                         st.session_state["blz_perfil"] = "ec_air"
-                    if not edit_id and (not cur_id or cur_id.startswith("B3P-UNI-")):
+                    if not edit_id and (not cur_id or cur_id.startswith(("B3P-UNI-", "EC-HYDRO-"))):
                         st.session_state["blz_id"] = f"EC-AIR-{slug_now}"
                     for mk, mv in db.get_default_modulos("ec_air").items():
                         st.session_state[f"blz_mod_{mk}"] = mv
+                elif mh == "ec_hydro":
+                    if "ec_hydro" in perfiles_all:
+                        st.session_state["blz_perfil"] = "ec_hydro"
+                    if not edit_id and (not cur_id or cur_id.startswith(("B3P-UNI-", "EC-AIR-"))):
+                        st.session_state["blz_id"] = f"EC-HYDRO-{slug_now}"
+                    for mk, mv in db.get_default_modulos("ec_hydro").items():
+                        st.session_state[f"blz_mod_{mk}"] = mv
                 elif mh == "hibrido":
-                    if st.session_state.get("blz_perfil") == "ec_air":
+                    if st.session_state.get("blz_perfil") in ("ec_air", "ec_hydro"):
                         st.session_state["blz_perfil"] = perfil_sug if perfil_sug in perfiles_all else "motor"
-                    if not edit_id and (not cur_id or cur_id.startswith("EC-AIR-")):
+                    if not edit_id and (not cur_id or cur_id.startswith(("EC-AIR-", "EC-HYDRO-"))):
                         st.session_state["blz_id"] = f"B3P-UNI-{slug_now}"
                     defs_h = db.get_default_modulos(st.session_state.get("blz_perfil", "motor"))
                     defs_h["rtd"] = True
@@ -1083,9 +1100,9 @@ def modal_gestion_activos():
                     if not st.session_state.get("blz_ec_air_id"):
                         st.session_state["blz_ec_air_id"] = f"EC-AIR-{slug_now}"
                 else:
-                    if st.session_state.get("blz_perfil") == "ec_air":
+                    if st.session_state.get("blz_perfil") in ("ec_air", "ec_hydro"):
                         st.session_state["blz_perfil"] = perfil_sug if perfil_sug in perfiles_all else "motor"
-                    if not edit_id and (not cur_id or cur_id.startswith("EC-AIR-")):
+                    if not edit_id and (not cur_id or cur_id.startswith(("EC-AIR-", "EC-HYDRO-"))):
                         st.session_state["blz_id"] = f"B3P-UNI-{slug_now}"
                     for mk, mv in db.get_default_modulos(st.session_state.get("blz_perfil", "motor")).items():
                         st.session_state[f"blz_mod_{mk}"] = mv
@@ -1102,7 +1119,12 @@ def modal_gestion_activos():
             # Sugerencia automática de ID y código solo al crear nueva baliza
             if not edit_id:
                 slug_id = re.sub(r"[^A-Z0-9]", "", (cod_sug or b_equipo or "EQ01").upper())[:10] or "EQ01"
-                id_default = f"EC-AIR-{slug_id}" if b_modo_hw == "ec_air" else f"B3P-UNI-{slug_id}"
+                if b_modo_hw == "ec_air":
+                    id_default = f"EC-AIR-{slug_id}"
+                elif b_modo_hw == "ec_hydro":
+                    id_default = f"EC-HYDRO-{slug_id}"
+                else:
+                    id_default = f"B3P-UNI-{slug_id}"
                 if "blz_id" not in st.session_state or not st.session_state["blz_id"]:
                     st.session_state["blz_id"] = id_default
                 if cod_sug and st.session_state.get("blz_last_eq_auto") != b_equipo:
@@ -1110,6 +1132,8 @@ def modal_gestion_activos():
                     st.session_state["blz_id"] = id_default
                     if b_modo_hw == "ec_air" and "ec_air" in perfiles_all:
                         st.session_state["blz_perfil"] = "ec_air"
+                    elif b_modo_hw == "ec_hydro" and "ec_hydro" in perfiles_all:
+                        st.session_state["blz_perfil"] = "ec_hydro"
                     else:
                         st.session_state["blz_perfil"] = perfil_sug if perfil_sug in perfiles_all else ("motor" if "motor" in perfiles_all else next(iter(perfiles_all.keys())))
                     defs_p = db.get_default_modulos(st.session_state["blz_perfil"])
@@ -1125,21 +1149,33 @@ def modal_gestion_activos():
             def _on_blz_perfil_change():
                 p_sel = st.session_state.get("blz_perfil", "motor")
                 defs_m = db.get_default_modulos(p_sel)
-                if p_sel == "ec_air":
+                if p_sel == "ec_air" and hab_air_cfg:
                     st.session_state["blz_modo_hw"] = "ec_air"
+                elif p_sel == "ec_hydro" and hab_hydro_cfg:
+                    st.session_state["blz_modo_hw"] = "ec_hydro"
                 for mk, mv in defs_m.items():
                     st.session_state[f"blz_mod_{mk}"] = mv
 
-            perfil_keys_b = list(perfiles_all.keys())
+            perfil_keys_b = [
+                k for k in perfiles_all.keys()
+                if (k != "ec_air" or hab_air_cfg) and (k != "ec_hydro" or hab_hydro_cfg)
+            ]
+            if not perfil_keys_b:
+                perfil_keys_b = list(perfiles_all.keys())
             if st.session_state.get("blz_perfil") not in perfil_keys_b:
-                st.session_state["blz_perfil"] = "ec_air" if (b_modo_hw == "ec_air" and "ec_air" in perfil_keys_b) else ("motor" if "motor" in perfil_keys_b else perfil_keys_b[0])
+                if b_modo_hw == "ec_air" and "ec_air" in perfil_keys_b:
+                    st.session_state["blz_perfil"] = "ec_air"
+                elif b_modo_hw == "ec_hydro" and "ec_hydro" in perfil_keys_b:
+                    st.session_state["blz_perfil"] = "ec_hydro"
+                else:
+                    st.session_state["blz_perfil"] = "motor" if "motor" in perfil_keys_b else perfil_keys_b[0]
             # Garantizar valores iniciales de checkboxes
             for mk, mv in db.get_default_modulos(st.session_state["blz_perfil"]).items():
                 st.session_state.setdefault(f"blz_mod_{mk}", mv)
 
             br2_1, br2_2, br2_3 = st.columns([1.25, 1.0, 1.45])
-            lbl_id_hw = "ID Nodo EC-Air *" if b_modo_hw == "ec_air" else "ID Baliza Hardware *"
-            ph_id_hw = "Ej. EC-AIR-001" if b_modo_hw == "ec_air" else "Ej. B3P-UNI-EMP01"
+            lbl_id_hw = "ID Nodo EC-Hydro *" if b_modo_hw == "ec_hydro" else ("ID Nodo EC-Air *" if b_modo_hw == "ec_air" else "ID Baliza Hardware *")
+            ph_id_hw = "Ej. EC-HYDRO-001" if b_modo_hw == "ec_hydro" else ("Ej. EC-AIR-001" if b_modo_hw == "ec_air" else "Ej. B3P-UNI-EMP01")
             b_id = br2_1.text_input(lbl_id_hw, placeholder=ph_id_hw, key="blz_id")
             b_cod_eq = br2_2.text_input("Código Equipo", placeholder="Ej. EMP-001", key="blz_cod_eq")
             b_perfil = br2_3.selectbox(
@@ -1162,12 +1198,26 @@ def modal_gestion_activos():
             st.session_state.setdefault("blz_horo", 0.0)
             st.session_state.setdefault("blz_pm", 2000.0)
             st.session_state.setdefault("blz_ec_air_id", "")
+            st.session_state.setdefault("blz_dureza_ca", 120.0)
+            st.session_state.setdefault("blz_alcalinidad", 110.0)
 
-            if b_modo_hw == "ec_air":
+            es_nodo_wireless = b_modo_hw in ("ec_air", "ec_hydro")
+            if b_modo_hw == "ec_hydro":
+                br3_1, br3_2, br3_3, br3_4 = st.columns(4)
+                b_volt = 480.0
+                b_ct = "Sin CT (EC-Hydro)"
+                b_ec_air_id = b_id.strip().upper()
+                b_dureza_ca = br3_1.number_input("Dureza Ca²⁺ base (mg/L)", min_value=5.0, max_value=2000.0, step=10.0, key="blz_dureza_ca", help="Valor de referencia de laboratorio para calcular el Índice de Langelier (LSI)")
+                b_alcalinidad = br3_2.number_input("Alcalinidad base (mg/L)", min_value=5.0, max_value=2000.0, step=10.0, key="blz_alcalinidad", help="Alcalinidad total base en mg/L CaCO₃ para el cálculo de LSI")
+                b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
+                b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
+            elif b_modo_hw == "ec_air":
                 br3_1, br3_2 = st.columns(2)
                 b_volt = 480.0
                 b_ct = "Sin CT (Inalámbrico)"
                 b_ec_air_id = b_id.strip().upper()
+                b_dureza_ca = 120.0
+                b_alcalinidad = 110.0
                 b_horo = br3_1.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
                 b_pm = br3_2.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
             else:
@@ -1176,6 +1226,8 @@ def modal_gestion_activos():
                 b_ct = br3_2.selectbox("Relación CT (333 mV)", ct_opts, key="blz_ct")
                 b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
                 b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
+                b_dureza_ca = 120.0
+                b_alcalinidad = 110.0
                 if b_modo_hw == "hibrido":
                     b_ec_air_id = st.text_input(
                         "📡 ID Nodo EC-Air emparejado por BLE (vibración + temperatura del motor)",
@@ -1188,17 +1240,17 @@ def modal_gestion_activos():
 
             st.markdown("**🧩 Módulos de Sensores Habilitados en esta Máquina** *(solo se mostrarán en Monitorización los marcados)*")
             mc1, mc2, mc3, mc4 = st.columns(4)
-            m_elec = mc1.checkbox("⚡ Eléctrico 3Φ", disabled=(b_modo_hw == "ec_air"), key="blz_mod_electrico")
-            m_ana = mc2.checkbox("🎛️ Analógicas 4–20 mA", disabled=(b_modo_hw == "ec_air"), key="blz_mod_analogico")
-            m_tanq = mc3.checkbox("🛢️ Visor Tanque/Nivel", disabled=(not m_ana or b_modo_hw == "ec_air"), key="blz_mod_tanque")
-            lbl_rtd_chk = "🌡️ Temp. Contacto (TMP117)" if b_modo_hw in ("ec_air", "hibrido") else "🌡️ Temp. RTD PT100"
+            m_elec = mc1.checkbox("⚡ Eléctrico 3Φ", disabled=es_nodo_wireless, key="blz_mod_electrico")
+            m_ana = mc2.checkbox("🎛️ Analógicas 4–20 mA", disabled=es_nodo_wireless, key="blz_mod_analogico")
+            m_tanq = mc3.checkbox("🛢️ Visor Tanque/Nivel", disabled=(not m_ana or es_nodo_wireless), key="blz_mod_tanque")
+            lbl_rtd_chk = "🌡️ Temp. Agua (PT1000)" if b_modo_hw == "ec_hydro" else ("🌡️ Temp. Contacto (TMP117)" if b_modo_hw in ("ec_air", "hibrido") else "🌡️ Temp. RTD PT100")
             m_rtd = mc4.checkbox(lbl_rtd_chk, key="blz_mod_rtd")
 
             mc5, mc6, mc7, _ = st.columns(4)
             lbl_vib_chk = "📳 Vibración EC-Air (IIS3DWB)" if b_modo_hw in ("ec_air", "hibrido") else "📳 Vibración ISO 20816"
-            m_vib = mc5.checkbox(lbl_vib_chk, key="blz_mod_vibracion")
-            m_dig = mc6.checkbox("🔌 Digitales DI1–DI4", disabled=(b_modo_hw == "ec_air"), key="blz_mod_digital")
-            lbl_mod_chk = "📡 Salud BLE / FFT / Batería" if b_modo_hw == "ec_air" else ("🔗 RS-485 + Salud EC-Air BLE" if b_modo_hw == "hibrido" else "🔗 Bus RS-485 Modbus")
+            m_vib = mc5.checkbox(lbl_vib_chk, disabled=(b_modo_hw == "ec_hydro"), key="blz_mod_vibracion")
+            m_dig = mc6.checkbox("🔌 Digitales DI1–DI4", disabled=es_nodo_wireless, key="blz_mod_digital")
+            lbl_mod_chk = "💧 Química Agua (pH/ORP/EC/LSI)" if b_modo_hw == "ec_hydro" else ("📡 Salud BLE / FFT / Batería" if b_modo_hw == "ec_air" else ("🔗 RS-485 + Salud EC-Air BLE" if b_modo_hw == "hibrido" else "🔗 Bus RS-485 Modbus"))
             m_mod = mc7.checkbox(lbl_mod_chk, key="blz_mod_modbus")
 
             vfd_keys = list(db.VFD_MARCAS_MODBUS.keys())
@@ -1206,7 +1258,7 @@ def modal_gestion_activos():
                 st.session_state["blz_vfd_marca"] = "abb_acs" if b_perfil == "motor_vfd" else "ninguno"
             st.session_state.setdefault("blz_slave_id", 1)
 
-            if b_modo_hw != "ec_air" and (m_mod or b_perfil == "motor_vfd"):
+            if not es_nodo_wireless and (m_mod or b_perfil == "motor_vfd"):
                 vf1, vf2 = st.columns([2.4, 0.9])
                 b_vfd_marca = vf1.selectbox(
                     "🎛️ Marca / Serie de Variador VFD (RS-485 Modbus RTU)",
@@ -1228,12 +1280,12 @@ def modal_gestion_activos():
             btn_save_lbl = "💾 Guardar Cambios de Baliza" if edit_id else "➕ Vincular Baliza / Sensor al Equipo"
             if st.button(btn_save_lbl, type="primary", use_container_width=True, key="btn_save_baliza_cfg"):
                 mods_payload = {
-                    "electrico": bool(m_elec) if b_modo_hw != "ec_air" else False,
-                    "analogico": bool(m_ana) if b_modo_hw != "ec_air" else False,
-                    "tanque": bool(m_tanq and m_ana) if b_modo_hw != "ec_air" else False,
+                    "electrico": bool(m_elec) if not es_nodo_wireless else False,
+                    "analogico": bool(m_ana) if not es_nodo_wireless else False,
+                    "tanque": bool(m_tanq and m_ana) if not es_nodo_wireless else False,
                     "rtd": bool(m_rtd),
-                    "vibracion": bool(m_vib),
-                    "digital": bool(m_dig) if b_modo_hw != "ec_air" else False,
+                    "vibracion": bool(m_vib) if b_modo_hw != "ec_hydro" else False,
+                    "digital": bool(m_dig) if not es_nodo_wireless else False,
                     "modbus": bool(m_mod),
                 }
                 sala_guardar = b_sala or eq_meta.get("sala", "")
@@ -1253,6 +1305,8 @@ def modal_gestion_activos():
                     "modbus_slave_id": int(b_slave_id),
                     "modo_hardware": b_modo_hw,
                     "ec_air_node_id": b_ec_air_id,
+                    "agua_dureza_ca": float(b_dureza_ca),
+                    "agua_alcalinidad": float(b_alcalinidad),
                     "es_demo": 0 if not edit_id else (db.get_baliza_by_id(edit_id) or {}).get("es_demo", 0),
                     "activa": 1,
                 }, old_baliza_id=edit_id)
@@ -1287,7 +1341,9 @@ def modal_gestion_activos():
                     vfd_tag = f" | 🎛️ {db.VFD_MARCAS_MODBUS[vfd_m_k]['nombre']} (ID {b.get('modbus_slave_id', 1)})"
                 mh_b = b.get("modo_hardware", "baliza_cableada")
                 mh_meta = db.MODOS_HARDWARE_BALIZA.get(mh_b, db.MODOS_HARDWARE_BALIZA["baliza_cableada"])
-                if mh_b == "ec_air":
+                if mh_b == "ec_hydro":
+                    hw_line = f"{mh_meta['icono']} **EC-Hydro BLE 5.0** (Ca²⁺ {b.get('agua_dureza_ca', 120):.0f} • Alc. {b.get('agua_alcalinidad', 110):.0f} mg/L)"
+                elif mh_b == "ec_air":
                     hw_line = f"{mh_meta['icono']} **EC-Air BLE 5.0** (1/2 AA 3.6V)"
                 elif mh_b == "hibrido":
                     ec_pair = f" + {b['ec_air_node_id']}" if b.get("ec_air_node_id") else " + EC-Air BLE"
@@ -2080,6 +2136,10 @@ def modal_historial_accesos():
             st.session_state["mod_cfg_modo"] = perm_cur["modo_bloqueo"]
         if "mod_cfg_iot_maestros" not in st.session_state:
             st.session_state["mod_cfg_iot_maestros"] = perm_cur["ocultar_iot_en_maestros"]
+        if "mod_cfg_ec_air" not in st.session_state:
+            st.session_state["mod_cfg_ec_air"] = perm_cur["habilitar_ec_air"]
+        if "mod_cfg_ec_hydro" not in st.session_state:
+            st.session_state["mod_cfg_ec_hydro"] = perm_cur["habilitar_ec_hydro"]
         for idx_s, sec_n in enumerate(SECCIONES_MENU):
             st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
             st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
@@ -2153,6 +2213,18 @@ def modal_historial_accesos():
                 "📡 Ocultar también 'Balizas', 'Perfiles' y 'Rev. 2.1' si Monitorización está bloqueada",
                 key="mod_cfg_iot_maestros"
             )
+            st.markdown("**🛰️ Sensores Inalámbricos Habilitados para este Cliente** *(desmárcalos si el cliente usa solo Baliza cableada)*")
+            hw_c1, hw_c2 = st.columns(2)
+            hab_ec_air_chk = hw_c1.checkbox(
+                "📡 Mostrar / Habilitar Sensores Inalámbricos EC-Air (Vibración y Temp. BLE)",
+                key="mod_cfg_ec_air",
+                help="Si se desmarca, se ocultan los modos EC-Air e Híbrido y el cliente solo verá la Baliza cableada Rev. 2.1"
+            )
+            hab_ec_hydro_chk = hw_c2.checkbox(
+                "💧 Mostrar / Habilitar Sensores de Calidad de Agua EC-Hydro (pH / ORP / EC / LSI)",
+                key="mod_cfg_ec_hydro",
+                help="Si se desmarca, se oculta toda la sección y perfiles de calidad de agua EC-Hydro"
+            )
 
             st.markdown("**1. Pestañas del Menú Lateral por Departamento**")
             th1, th2, th3 = st.columns([2.4, 1.0, 1.1])
@@ -2199,6 +2271,8 @@ def modal_historial_accesos():
                     cfg["permisos_portal"] = {
                         "modo_bloqueo": modo_sel,
                         "ocultar_iot_en_maestros": bool(ocultar_iot_m),
+                        "habilitar_ec_air": bool(hab_ec_air_chk),
+                        "habilitar_ec_hydro": bool(hab_ec_hydro_chk),
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
                     }
@@ -2898,10 +2972,20 @@ def modal_crear_ot_scada(eq_sel, perfil_cfg, user, modulos=None, modo_hardware="
             partes_tel.append(f"Batería EC-Air={sal['batt_v']:.2f}V ({sal['batt_pct']}%)")
         if sal["rssi_dbm"] is not None:
             partes_tel.append(f"BLE={sal['rssi_dbm']}dBm")
+    if modo_hw == "ec_hydro":
+        hd_ot = db.parsear_datos_ec_hydro(eq_sel)
+        if hd_ot["ph"] is not None:
+            partes_tel.append(f"pH={hd_ot['ph']:.2f}")
+        if hd_ot["ec_us_cm"] is not None:
+            partes_tel.append(f"EC={hd_ot['ec_us_cm']:.0f}µS/cm (TDS={hd_ot['tds_ppm']:.0f}ppm)")
+        if hd_ot["orp_mv"] is not None:
+            partes_tel.append(f"ORP={hd_ot['orp_mv']}mV")
+        if hd_ot["lsi_info"]:
+            partes_tel.append(f"LSI={hd_ot['lsi_info']['lsi']:+.2f} ({hd_ot['lsi_info']['clasificacion']})")
     if modo_hw in ("baliza_cableada", "hibrido"):
         partes_tel.append(f"Tablero SHT40={eq_sel.get('temp_tablero')}°C / {eq_sel.get('humedad_tablero')}%HR")
 
-    pref_disp = "SENSOR EC-AIR" if modo_hw == "ec_air" else ("BALIZA HÍBRIDA" if modo_hw == "hibrido" else "BALIZA")
+    pref_disp = "SENSOR EC-HYDRO" if modo_hw == "ec_hydro" else ("SENSOR EC-AIR" if modo_hw == "ec_air" else ("BALIZA HÍBRIDA" if modo_hw == "hibrido" else "BALIZA"))
     if alertas:
         resumen_default = f"[ALERTA {pref_disp} {eq_sel['baliza_id']}] " + " | ".join(alertas) + " || " + " | ".join(partes_tel)
     else:
@@ -3401,7 +3485,12 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
         sync_color = "#b45309" if pausado else "#0284c7"
 
     # Tarjeta 1 (ID de Baliza / Nodo) y Tarjeta 3 (Detección de Arranques)
-    if modo_hw == "ec_air":
+    if modo_hw == "ec_hydro":
+        hd_top = db.parsear_datos_ec_hydro(item, baliza_cfg=baliza_cfg)
+        pill_top1 = f"BLE 5.0 • {hd_top['fuente_alim']}"
+        sub_hw_1 = "Sondas: pH + ORP + EC/PT1000"
+        lbl_arr_det = "Ciclos / Eventos Agua"
+    elif modo_hw == "ec_air":
         pill_top1 = "BLE 5.0 • 1/2 AA 3.6V"
         sub_hw_1 = "Sensor: IIS3DWB + TMP117"
         lbl_arr_det = "Detección por Vibración"
@@ -3415,8 +3504,54 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
         sub_hw_1 = f"CT: {item.get('ct_ratio', '100A / 333mV')}"
         lbl_arr_det = "Detección Inrush"
 
-    # Tarjeta 4: Ambiente Tablero (SHT40) para cableada/híbrida vs Salud del Nodo Inalámbrico para EC-Air
-    if modo_hw == "ec_air":
+    # Tarjeta 4: Ambiente Tablero (SHT40) vs Salud EC-Air vs Salud EC-Hydro
+    if modo_hw == "ec_hydro":
+        hd4 = db.parsear_datos_ec_hydro(item, baliza_cfg=baliza_cfg)
+        bv = hd4["batt_v"]
+        bp = hd4["batt_pct"]
+        rssi = hd4["rssi_dbm"]
+        ph_h = hd4["probe_health"]
+        cal_d = hd4["cal_days"]
+
+        if (bv is not None and hd4["fuente_alim"] != "Externa 24V DC" and bv <= 2.75):
+            salud_pill = '<span class="sc-pill-err scada-mono">BATERÍA CRÍTICA</span>'
+        elif (cal_d is not None and cal_d > 60) or (ph_h is not None and ph_h < 75) or (rssi is not None and rssi < -90):
+            salud_pill = '<span class="sc-pill-warn scada-mono">REVISAR SONDAS</span>'
+        else:
+            salud_pill = '<span class="sc-pill-ok scada-mono">SONDAS ÓPTIMAS</span>'
+
+        if hd4["fuente_alim"] == "Externa 24V DC":
+            alim_lbl = "Fuente 24V"
+            alim_val = f"{bv:.1f}V" if bv is not None else "24.0V"
+        else:
+            alim_lbl = f"Batería ({bp}%)" if bp is not None else "Batería 2×AA"
+            alim_val = f"{bv:.2f}V" if bv is not None else "N/D"
+        rssi_disp = f"{rssi} dBm" if rssi is not None else "N/D"
+        cal_disp = f"{cal_d} d" if cal_d is not None else "OK"
+
+        card4_html = f"""
+        <div class="sc-card" style="margin-bottom:0; border-top:3px solid #0284c7;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                <span style="font-size:11px; font-weight:700; color:#64748b; letter-spacing:0.7px;">SALUD TRANSMISOR (EC-HYDRO)</span>
+                {salud_pill}
+            </div>
+            <div class="sc-grid-3">
+                <div class="sc-mini" style="background:#f0fdf4; border-color:#bbf7d0;">
+                    <div style="font-size:10.5px; color:#166534; margin-bottom:4px;">{alim_lbl}</div>
+                    <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:#059669;">{alim_val}</div>
+                </div>
+                <div class="sc-mini" style="background:#f0f9ff; border-color:#bae6fd;">
+                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:4px;">Señal BLE</div>
+                    <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:#0284c7;">{rssi_disp}</div>
+                </div>
+                <div class="sc-mini" style="background:#f8fafc;">
+                    <div style="font-size:10.5px; color:#64748b; margin-bottom:4px;">Últ. Calibr.</div>
+                    <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:#0f172a;">{cal_disp}</div>
+                </div>
+            </div>
+        </div>
+        """
+    elif modo_hw == "ec_air":
         sal = db.parsear_salud_ec_air(item)
         bv = sal["batt_v"]
         bp = sal["batt_pct"]
@@ -3783,6 +3918,128 @@ def _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=True):
             <div style="font-size:11.8px; color:#64748b;">Lazo industrial 4–20 mA con alimentación interna 24 V DC</div>
         </div>
         {body_ai}
+    </div>
+    """)
+
+
+def _render_scada_hydro_html(item, baliza_cfg=None):
+    hd = db.parsear_datos_ec_hydro(item, baliza_cfg=baliza_cfg)
+    lsi_i = hd.get("lsi_info")
+
+    ph_val = f"{hd['ph']:.2f}" if hd["ph"] is not None else "N/D"
+    ec_val = f"{hd['ec_us_cm']:,.0f}" if hd["ec_us_cm"] is not None else "N/D"
+    tds_val = f"{hd['tds_ppm']:,.0f}" if hd["tds_ppm"] is not None else "N/D"
+    orp_val = f"{hd['orp_mv']}" if hd["orp_mv"] is not None else "N/D"
+    t_ag = f"{hd['temp_agua_c']:.1f}"
+
+    if lsi_i:
+        lsi_num = lsi_i["lsi"]
+        lsi_txt = f"{lsi_num:+.2f}"
+        rsi_txt = f"{lsi_i['rsi']:.2f}"
+        phs_txt = f"{lsi_i['phs']:.2f}"
+        if lsi_i["severidad"] == 2:
+            lsi_pill = f'<span class="sc-pill-err scada-mono">{html.escape(lsi_i["clasificacion"].upper())}</span>'
+        elif lsi_i["severidad"] == 1:
+            lsi_pill = f'<span class="sc-pill-warn scada-mono">{html.escape(lsi_i["clasificacion"].upper())}</span>'
+        else:
+            lsi_pill = '<span class="sc-pill-ok scada-mono">AGUA EQUILIBRADA (ÓPTIMA)</span>'
+        # Mapear LSI [-2.5, +2.5] a [2%, 98%] en barra visual
+        cursor_pct = max(2.0, min(98.0, ((lsi_num + 2.5) / 5.0) * 100.0))
+    else:
+        lsi_txt, rsi_txt, phs_txt = "N/D", "N/D", "N/D"
+        lsi_pill = '<span class="sc-pill-slate scada-mono">SIN DATOS LSI</span>'
+        cursor_pct = 50.0
+
+    ph_h_txt = f"{hd['probe_health']}%" if hd["probe_health"] is not None else "N/D"
+    cal_txt = f"Hace {hd['cal_days']} días" if hd["cal_days"] is not None else "Al día"
+
+    return _html_compact(f"""
+    <div class="sc-card" style="border-top:3px solid #0284c7;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+            <div>
+                <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                    Calidad de Agua y Equilibrio Químico <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#0284c7;">(EC-Hydro • 3 Islas Aisladas 1500 Vrms)</span>
+                </div>
+                <div style="font-size:11.8px; color:#64748b;">Diagnóstico continuo de riesgo de corrosión e incrustación (sarro) en calderas y chillers</div>
+            </div>
+            {lsi_pill}
+        </div>
+
+        <div class="sc-grid-2" style="margin-bottom:12px;">
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="scada-mono" style="font-size:11px; font-weight:700; color:#0284c7;">pH AGUA</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">Óptimo: 6.8–8.5</span>
+                </div>
+                <div style="display:flex; align-items:baseline; gap:5px; margin-top:5px;">
+                    <span class="scada-mono" style="font-size:1.6rem; font-weight:800; color:#0f172a;">{ph_val}</span>
+                    <span style="font-size:12px; color:#64748b;">pH (pHs: {phs_txt})</span>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="scada-mono" style="font-size:11px; font-weight:700; color:#0f766e;">CONDUCTIVIDAD / TDS</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">TDS: {tds_val} ppm</span>
+                </div>
+                <div style="display:flex; align-items:baseline; gap:5px; margin-top:5px;">
+                    <span class="scada-mono" style="font-size:1.6rem; font-weight:800; color:#0f172a;">{ec_val}</span>
+                    <span style="font-size:12px; color:#64748b;">µS/cm</span>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="scada-mono" style="font-size:11px; font-weight:700; color:#b45309;">POTENCIAL REDOX (ORP)</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">Óptimo: 250–750 mV</span>
+                </div>
+                <div style="display:flex; align-items:baseline; gap:5px; margin-top:5px;">
+                    <span class="scada-mono" style="font-size:1.6rem; font-weight:800; color:#0f172a;">{orp_val}</span>
+                    <span style="font-size:12px; color:#64748b;">mV</span>
+                </div>
+            </div>
+
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="scada-mono" style="font-size:11px; font-weight:700; color:#d97706;">TEMP. AGUA (PT1000)</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">ATC activa</span>
+                </div>
+                <div style="display:flex; align-items:baseline; gap:5px; margin-top:5px;">
+                    <span class="scada-mono" style="font-size:1.6rem; font-weight:800; color:#0f172a;">{t_ag}</span>
+                    <span style="font-size:12px; color:#64748b;">°C</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="sc-subcard" style="background:#f8fafc;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                <div style="font-size:12.5px; font-weight:800; color:#0f172a;">
+                    Índice de Saturación de Langelier (LSI): <span class="scada-mono" style="color:#0284c7; font-size:1.15rem;">{lsi_txt}</span>
+                    <span class="scada-mono" style="font-size:11px; color:#64748b; margin-left:8px;">RSI (Ryznar): {rsi_txt}</span>
+                </div>
+                <span class="scada-mono" style="font-size:11px; color:#64748b;">Base: Ca²⁺ {hd['dureza_ca_ppm']:.0f} mg/L • Alc. {hd['alcalinidad_ppm']:.0f} mg/L</span>
+            </div>
+            <div style="position:relative; height:12px; border-radius:999px; overflow:visible; display:flex;">
+                <div style="width:30%; background:#dc2626; border-radius:999px 0 0 999px;"></div>
+                <div style="width:10%; background:#f59e0b;"></div>
+                <div style="width:20%; background:#10b981;"></div>
+                <div style="width:10%; background:#f59e0b;"></div>
+                <div style="width:30%; background:#ea580c; border-radius:0 999px 999px 0;"></div>
+                <div style="position:absolute; left:{cursor_pct:.1f}%; top:-4px; width:8px; height:20px; background:#0f172a; border:2px solid #ffffff; border-radius:4px; box-shadow:0 2px 6px rgba(15,23,42,0.45); transform:translateX(-50%);"></div>
+            </div>
+            <div class="scada-mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:#64748b; margin-top:7px;">
+                <span>-2.5 (Corrosión)</span>
+                <span>-0.5</span>
+                <span>0.0 (Equilibrada)</span>
+                <span>+0.5</span>
+                <span>+2.5 (Sarro)</span>
+            </div>
+            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:9px; padding-top:8px; border-top:1px dashed #cbd5e1; font-size:11.5px; color:#475569;">
+                <span>🧪 <b>Salud electrodo pH:</b> <span class="scada-mono">{ph_h_txt}</span></span>
+                <span>🗓️ <b>Última calibración:</b> <span class="scada-mono">{cal_txt}</span></span>
+                <span>⚡ <b>Alimentación:</b> <span class="scada-mono">{html.escape(hd['fuente_alim'])}</span></span>
+            </div>
+        </div>
     </div>
     """)
 
@@ -6363,7 +6620,14 @@ def render_dashboard():
         if st.session_state.get("scada_ot_msg"):
             st.success(st.session_state.pop("scada_ot_msg"))
 
-        balizas_activas = db.get_balizas_config(solo_activas=True)
+        balizas_activas_raw = db.get_balizas_config(solo_activas=True)
+        hab_ec_air_live = permisos.get("habilitar_ec_air", True)
+        hab_ec_hydro_live = permisos.get("habilitar_ec_hydro", True)
+        balizas_activas = [
+            b for b in balizas_activas_raw
+            if not (b.get("modo_hardware") == "ec_air" and not hab_ec_air_live)
+            and not (b.get("modo_hardware") == "ec_hydro" and not hab_ec_hydro_live)
+        ]
 
         with st.container(border=True):
             st.markdown('<div class="scada-root-marker"></div>', unsafe_allow_html=True)
@@ -6580,7 +6844,7 @@ def render_dashboard():
                     item["pm_intervalo_hrs"] = b_actual["pm_intervalo_hrs"]
 
                     # Reevaluar estado respetando únicamente los módulos habilitados y el modo hardware
-                    estado_eval, alertas_eval = db.evaluar_telemetria_rev21(item, modulos=mods, modo_hardware=modo_hw_act)
+                    estado_eval, alertas_eval = db.evaluar_telemetria_rev21(item, modulos=mods, modo_hardware=modo_hw_act, baliza_cfg=b_actual)
                     item["estado"] = estado_eval
                     item["alertas"] = alertas_eval
 
@@ -6692,31 +6956,35 @@ def render_dashboard():
                         unsafe_allow_html=True
                     )
 
+                    # 2b. Bloque Nativo de Calidad de Agua EC-Hydro (pH / ORP / Conductividad / TDS / LSI)
+                    if modo_hw_act == "ec_hydro":
+                        st.markdown(_render_scada_hydro_html(item, baliza_cfg=b_actual), unsafe_allow_html=True)
+
                     # 3. Bloque Eléctrico Trifásico (condicional)
-                    if mods.get("electrico", True) and modo_hw_act != "ec_air":
+                    if mods.get("electrico", True) and modo_hw_act not in ("ec_air", "ec_hydro"):
                         st.markdown(_render_scada_electric_html(item), unsafe_allow_html=True)
 
                     # 4. Entradas Analógicas 4–20 mA (condicional, con o sin tanque vertical)
-                    if mods.get("analogico", False) and modo_hw_act != "ec_air":
+                    if mods.get("analogico", False) and modo_hw_act not in ("ec_air", "ec_hydro"):
                         st.markdown(
                             _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=mods.get("tanque", False)),
                             unsafe_allow_html=True
                         )
 
-                    # 5. Temperatura Industrial (RTD PT100 cableada o TMP117 inalámbrica EC-Air)
-                    if mods.get("rtd", True):
+                    # 5. Temperatura Industrial (RTD PT100 cableada o TMP117 inalámbrica EC-Air; en EC-Hydro ya está integrada arriba)
+                    if mods.get("rtd", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_rtd_html(item, perfil_cfg, modo_hardware=modo_hw_act), unsafe_allow_html=True)
 
                     # 6. Vibración RMS ISO 20816 (Cableada o Triaxial EC-Air IIS3DWB)
-                    if mods.get("vibracion", True):
+                    if mods.get("vibracion", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_vib_html(item, modo_hardware=modo_hw_act), unsafe_allow_html=True)
 
                     # 7. Entradas Digitales DI1–DI4 (condicional)
-                    if mods.get("digital", True):
+                    if mods.get("digital", True) and modo_hw_act not in ("ec_air", "ec_hydro"):
                         st.markdown(_render_scada_digital_html(item, perfil_cfg), unsafe_allow_html=True)
 
-                    # 8. Bus RS-485 Modbus RTU (condicional)
-                    if mods.get("modbus", False):
+                    # 8. Bus RS-485 Modbus RTU / Telemetría Inalámbrica BLE (en EC-Hydro los datos químicos ya están en su tarjeta dedicada)
+                    if mods.get("modbus", False) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_modbus_html(item, perfil_cfg, baliza_cfg=b_actual), unsafe_allow_html=True)
 
                     # 9. Gráficas en Vivo adaptadas a los módulos activos
@@ -6858,7 +7126,9 @@ def render_dashboard():
                                 st.rerun(scope="app")
 
                     # 11. Pie técnico adaptado al método hardware activo
-                    if modo_hw_act == "ec_air":
+                    if modo_hw_act == "ec_hydro":
+                        hw_footer_txt = "Hardware: Transmisor Calidad de Agua EC-Hydro (Raytac MDBT50-512K BLE 5.0 + 3 Islas Aisladas pH/ORP/EC + PT1000 + LSI)"
+                    elif modo_hw_act == "ec_air":
                         hw_footer_txt = "Hardware: Sensor Inalámbrico EC-Air SW 41 mm (Raytac MDBT50-512K BLE 5.0 + IIS3DWB + TMP117 + ER14250)"
                     elif modo_hw_act == "hibrido":
                         hw_footer_txt = "Hardware Híbrido: Baliza B3P-UNI Rev. 2.1 (Tablero ESP32-S3) + Sensor EC-Air BLE 5.0 (Vibración y Temp. Motor)"
