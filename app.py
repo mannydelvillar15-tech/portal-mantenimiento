@@ -3527,6 +3527,8 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
             alim_lbl = f"Batería ({bp}%)" if bp is not None else "Batería 2×AA"
             alim_val = f"{bv:.2f}V" if bv is not None else "N/D"
         rssi_disp = f"{rssi} dBm" if rssi is not None else "N/D"
+        ble_col_k, _, ble_lbl, ble_hex = _evaluar_esfera_ble(rssi)
+        esf_ble_h = _esfera_3d_html(ble_col_k, size=9)
         cal_disp = f"{cal_d} d" if cal_d is not None else "OK"
 
         card4_html = f"""
@@ -3541,8 +3543,9 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
                     <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:#059669;">{alim_val}</div>
                 </div>
                 <div class="sc-mini" style="background:#f0f9ff; border-color:#bae6fd;">
-                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:4px;">Señal BLE</div>
-                    <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:#0284c7;">{rssi_disp}</div>
+                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:3px;">Señal BLE</div>
+                    <div class="scada-mono" style="font-size:0.98rem; font-weight:800; color:{ble_hex};">{rssi_disp}</div>
+                    <div style="display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:{ble_hex}; margin-top:2px;">{esf_ble_h} <span>{ble_lbl}</span></div>
                 </div>
                 <div class="sc-mini" style="background:#f8fafc;">
                     <div style="font-size:10.5px; color:#64748b; margin-bottom:4px;">Últ. Calibr.</div>
@@ -3569,7 +3572,8 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
         bat_sub = f" ({bp}%)" if bp is not None else ""
         bat_col = "#dc2626" if (bv is not None and bv <= 2.75) else ("#d97706" if (bv is not None and bv <= 2.95) else "#059669")
         rssi_disp = f"{rssi} dBm" if rssi is not None else "N/D"
-        rssi_col = "#d97706" if (rssi is not None and rssi < -90) else "#0284c7"
+        ble_col_a, _, ble_lbl_a, ble_hex_a = _evaluar_esfera_ble(rssi)
+        esf_ble_a = _esfera_3d_html(ble_col_a, size=9)
 
         card4_html = f"""
         <div class="sc-card" style="margin-bottom:0; border-top:3px solid #10b981;">
@@ -3583,8 +3587,9 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
                     <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:{bat_col};">{bat_disp}</div>
                 </div>
                 <div class="sc-mini" style="background:#f0f9ff; border-color:#bae6fd;">
-                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:4px;">Señal BLE</div>
-                    <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:{rssi_col};">{rssi_disp}</div>
+                    <div style="font-size:10.5px; color:#0369a1; margin-bottom:3px;">Señal BLE</div>
+                    <div class="scada-mono" style="font-size:0.98rem; font-weight:800; color:{ble_hex_a};">{rssi_disp}</div>
+                    <div style="display:inline-flex; align-items:center; gap:4px; font-size:10.5px; font-weight:700; color:{ble_hex_a}; margin-top:2px;">{esf_ble_a} <span>{ble_lbl_a}</span></div>
                 </div>
                 <div class="sc-mini" style="background:#f8fafc;">
                     <div style="font-size:10.5px; color:#64748b; margin-bottom:4px;">Temp. PCB</div>
@@ -3922,6 +3927,68 @@ def _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=True):
     """)
 
 
+def _esfera_3d_html(color_key, size=11):
+    """Renderiza una esfera 3D brillante (roja, amarilla, verde, azul o gris) en HTML inline."""
+    grads = {
+        "red":   ("radial-gradient(circle at 35% 32%, #fca5a5 0%, #ef4444 45%, #b91c1c 100%)", "rgba(220,38,38,0.42)"),
+        "amber": ("radial-gradient(circle at 35% 32%, #fef08a 0%, #f59e0b 48%, #b45309 100%)", "rgba(217,119,6,0.42)"),
+        "green": ("radial-gradient(circle at 35% 32%, #86efac 0%, #22c55e 48%, #15803d 100%)", "rgba(22,163,74,0.42)"),
+        "blue":  ("radial-gradient(circle at 35% 32%, #93c5fd 0%, #3b82f6 48%, #1d4ed8 100%)", "rgba(37,99,235,0.42)"),
+        "slate": ("radial-gradient(circle at 35% 32%, #e2e8f0 0%, #94a3b8 100%)", "rgba(100,116,139,0.30)"),
+    }
+    bg, sh = grads.get(color_key, grads["slate"])
+    return (
+        f'<span style="display:inline-block; width:{size}px; height:{size}px; border-radius:50%; '
+        f'background:{bg}; box-shadow:0 1px 4px {sh}; vertical-align:middle; flex-shrink:0;"></span>'
+    )
+
+
+def _evaluar_esfera_ble(rssi_dbm):
+    """Retorna (color_key, emoji, etiqueta, color_hex) para la señal inalámbrica BLE (RSSI en dBm)."""
+    if rssi_dbm is None:
+        return "slate", "⚪", "Sin señal", "#64748b"
+    r = float(rssi_dbm)
+    if r > -70.0:
+        return "green", "🟢", "Óptima", "#059669"
+    if r >= -85.0:
+        return "blue", "🔵", "Buena", "#0284c7"
+    if r >= -90.0:
+        return "amber", "🟡", "Regular", "#d97706"
+    return "amber", "🟡", "Débil", "#d97706"
+
+
+def _evaluar_esfera_rsi(rsi_val):
+    """Retorna (color_key, emoji, etiqueta, idx_fila) para el Índice de Estabilidad de Ryznar (RSI)."""
+    if rsi_val is None:
+        return "slate", "⚪", "Sin datos", -1
+    r = float(rsi_val)
+    if r < 5.5:
+        return "red", "🔴", "Incrustación severa", 0
+    if r < 6.2:
+        return "amber", "🟡", "Ligeramente incrustante", 1
+    if r <= 6.8:
+        return "green", "🟢", "Equilibrada", 2
+    if r <= 7.5:
+        return "amber", "🟡", "Ligeramente corrosiva / transición", 3
+    return "red", "🔴", "Corrosión severa", 4
+
+
+def _evaluar_esfera_lsi(lsi_val):
+    """Retorna (color_key, emoji, etiqueta, idx_fila) para el Índice de Saturación de Langelier (LSI)."""
+    if lsi_val is None:
+        return "slate", "⚪", "Sin datos", -1
+    v = float(lsi_val)
+    if v <= -1.0:
+        return "red", "🔴", "Corrosiva severa", 0
+    if v < -0.5:
+        return "amber", "🟡", "Ligeramente corrosiva", 1
+    if v <= 0.5:
+        return "green", "🟢", "Equilibrada (Óptima)", 2
+    if v < 1.0:
+        return "amber", "🟡", "Ligeramente incrustante", 3
+    return "red", "🔴", "Incrustante severa", 4
+
+
 def _render_scada_hydro_html(item, baliza_cfg=None):
     hd = db.parsear_datos_ec_hydro(item, baliza_cfg=baliza_cfg)
     lsi_i = hd.get("lsi_info")
@@ -3934,9 +4001,12 @@ def _render_scada_hydro_html(item, baliza_cfg=None):
 
     if lsi_i:
         lsi_num = lsi_i["lsi"]
+        rsi_num = lsi_i["rsi"]
         lsi_txt = f"{lsi_num:+.2f}"
-        rsi_txt = f"{lsi_i['rsi']:.2f}"
+        rsi_txt = f"{rsi_num:.2f}"
         phs_txt = f"{lsi_i['phs']:.2f}"
+        lsi_col_k, _, lsi_lbl, _ = _evaluar_esfera_lsi(lsi_num)
+        rsi_col_k, _, rsi_lbl, _ = _evaluar_esfera_rsi(rsi_num)
         if lsi_i["severidad"] == 2:
             lsi_pill = f'<span class="sc-pill-err scada-mono">{html.escape(lsi_i["clasificacion"].upper())}</span>'
         elif lsi_i["severidad"] == 1:
@@ -3947,14 +4017,18 @@ def _render_scada_hydro_html(item, baliza_cfg=None):
         cursor_pct = max(2.0, min(98.0, ((lsi_num + 2.5) / 5.0) * 100.0))
     else:
         lsi_txt, rsi_txt, phs_txt = "N/D", "N/D", "N/D"
+        lsi_col_k, lsi_lbl, rsi_col_k, rsi_lbl = "slate", "Sin datos", "slate", "Sin datos"
         lsi_pill = '<span class="sc-pill-slate scada-mono">SIN DATOS LSI</span>'
         cursor_pct = 50.0
 
+    esf_lsi = _esfera_3d_html(lsi_col_k, size=11)
+    esf_rsi = _esfera_3d_html(rsi_col_k, size=11)
+    rsi_title_attr = html.escape(f"RSI (Ryznar): {rsi_txt} — {rsi_lbl}" if rsi_lbl else "RSI (Ryznar)")
     ph_h_txt = f"{hd['probe_health']}%" if hd["probe_health"] is not None else "N/D"
     cal_txt = f"Hace {hd['cal_days']} días" if hd["cal_days"] is not None else "Al día"
 
     return _html_compact(f"""
-    <div class="sc-card" style="border-top:3px solid #0284c7;">
+    <div class="sc-card" style="border-top:3px solid #0284c7; margin-bottom:8px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
             <div>
                 <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
@@ -4013,9 +4087,19 @@ def _render_scada_hydro_html(item, baliza_cfg=None):
 
         <div class="sc-subcard" style="background:#f8fafc;">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-                <div style="font-size:12.5px; font-weight:800; color:#0f172a;">
-                    Índice de Saturación de Langelier (LSI): <span class="scada-mono" style="color:#0284c7; font-size:1.15rem;">{lsi_txt}</span>
-                    <span class="scada-mono" style="font-size:11px; color:#64748b; margin-left:8px;">RSI (Ryznar): {rsi_txt}</span>
+                <div style="display:flex; align-items:center; flex-wrap:wrap; gap:10px; font-size:12.5px; font-weight:800; color:#0f172a;">
+                    <span style="display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                        Índice de Saturación de Langelier (LSI):
+                        <span class="scada-mono" style="color:#0284c7; font-size:1.15rem;">{lsi_txt}</span>
+                        {esf_lsi}
+                        <span style="font-size:11.5px; font-weight:700; color:#334155;">{html.escape(lsi_lbl)}</span>
+                    </span>
+                    <span title="{rsi_title_attr}" style="display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; background:#ffffff; border:1px solid #cbd5e1; border-radius:999px; padding:3px 11px; font-size:11.5px; color:#334155;">
+                        <span style="font-weight:700;">RSI (Ryznar):</span>
+                        <span class="scada-mono" style="font-weight:800; color:#0f172a;">{rsi_txt}</span>
+                        {esf_rsi}
+                        <span style="font-weight:700; color:#334155;">{html.escape(rsi_lbl)}</span>
+                    </span>
                 </div>
                 <span class="scada-mono" style="font-size:11px; color:#64748b;">Base: Ca²⁺ {hd['dureza_ca_ppm']:.0f} mg/L • Alc. {hd['alcalinidad_ppm']:.0f} mg/L</span>
             </div>
@@ -4042,6 +4126,122 @@ def _render_scada_hydro_html(item, baliza_cfg=None):
         </div>
     </div>
     """)
+
+
+def _render_scada_hydro_info_expanders(item, baliza_cfg=None):
+    """
+    Desplegables interactivos bajo la tarjeta EC-Hydro:
+      - Izquierda: Escala de diagnóstico del Índice de Saturación de Langelier (LSI)
+      - Derecha: Explicación, fórmula y escala del Índice de Estabilidad de Ryznar (RSI)
+    Resalta automáticamente la fila correspondiente a la lectura en vivo actual.
+    """
+    hd = db.parsear_datos_ec_hydro(item, baliza_cfg=baliza_cfg)
+    lsi_i = hd.get("lsi_info")
+    lsi_val = lsi_i["lsi"] if lsi_i else None
+    rsi_val = lsi_i["rsi"] if lsi_i else None
+    phs_val = lsi_i["phs"] if lsi_i else None
+    ph_val = hd.get("ph")
+
+    _, lsi_emo, _, lsi_idx_act = _evaluar_esfera_lsi(lsi_val)
+    _, rsi_emo, _, rsi_idx_act = _evaluar_esfera_rsi(rsi_val)
+
+    lsi_btn_lbl = (
+        f"{lsi_emo} Índice de Saturación de Langelier (LSI: {lsi_val:+.2f}) — Ver escala de diagnóstico"
+        if lsi_val is not None else
+        "ℹ️ Índice de Saturación de Langelier (LSI) — Ver escala de diagnóstico"
+    )
+    rsi_btn_lbl = (
+        f"{rsi_emo} Índice de Estabilidad de Ryznar (RSI: {rsi_val:.2f}) — Ver explicación y escala"
+        if rsi_val is not None else
+        "ℹ️ Índice de Estabilidad de Ryznar (RSI) — Ver explicación y escala"
+    )
+
+    c_lsi_exp, c_rsi_exp = st.columns(2, gap="small")
+
+    with c_lsi_exp:
+        with st.expander(lsi_btn_lbl, expanded=False):
+            st.markdown(
+                "El **Índice de Saturación de Langelier (LSI)** indica la tendencia del agua a "
+                "**depositar carbonato de calcio (sarro)** cuando es positivo o a **corroer tuberías metálicas** cuando es negativo."
+            )
+            st.latex(r"\text{LSI} = \text{pH}_{\text{real}} - \text{pH}_s")
+            if lsi_val is not None and ph_val is not None and phs_val is not None:
+                st.caption(f"Cálculo actual: `LSI = {ph_val:.2f} − {phs_val:.2f} = {lsi_val:+.2f}`")
+
+            filas_lsi = [
+                ("≤ −1,0", "red", "Corrosiva severa", "Alto riesgo de picadura y perforación de tuberías"),
+                ("−1,0 a −0,5", "amber", "Ligeramente corrosiva", "Tendencia moderada a atacar metal; vigilar pH/alcalinidad"),
+                ("−0,5 a +0,5", "green", "Equilibrada (Óptima)", "Agua estable, sin formación de sarro ni corrosión"),
+                ("+0,5 a +1,0", "amber", "Ligeramente incrustante", "Inicio de formación de sarro; revisar purga"),
+                ("≥ +1,0", "red", "Incrustante severa", "Formación rápida de sarro en tubos e intercambiadores"),
+            ]
+            tr_lsi = []
+            for idx_f, (rng_s, col_k, diag_s, desc_s) in enumerate(filas_lsi):
+                es_act = (idx_f == lsi_idx_act)
+                bg_row = "background-color:#eff6ff; font-weight:700;" if es_act else ""
+                tag_act = f' <span style="background:#dbeafe; color:#1d4ed8; padding:1px 6px; border-radius:6px; font-size:10.5px; font-weight:800;">tu caso: {lsi_val:+.2f}</span>' if es_act else ""
+                tr_lsi.append(
+                    f'<tr style="{bg_row}">'
+                    f'<td style="padding:7px 9px; border-bottom:1px solid #e2e8f0; white-space:nowrap; font-family:monospace; font-weight:700;">{html.escape(rng_s)}</td>'
+                    f'<td style="padding:7px 9px; border-bottom:1px solid #e2e8f0; white-space:nowrap;">{_esfera_3d_html(col_k, 10)} <b style="margin-left:4px;">{html.escape(diag_s)}</b>{tag_act}</td>'
+                    f'<td style="padding:7px 9px; border-bottom:1px solid #e2e8f0; color:#475569; font-size:11.8px;">{html.escape(desc_s)}</td>'
+                    f'</tr>'
+                )
+            st.markdown(_html_compact(f"""
+            <table style="width:100%; border-collapse:collapse; font-size:12px; color:#0f172a;">
+                <thead>
+                    <tr style="background:#f1f5f9; text-align:left; font-size:11px; color:#475569;">
+                        <th style="padding:7px 9px; border-bottom:1.5px solid #cbd5e1;">Rango de LSI</th>
+                        <th style="padding:7px 9px; border-bottom:1.5px solid #cbd5e1;">Diagnóstico en Portal</th>
+                        <th style="padding:7px 9px; border-bottom:1.5px solid #cbd5e1;">Significado práctico</th>
+                    </tr>
+                </thead>
+                <tbody>{''.join(tr_lsi)}</tbody>
+            </table>
+            """), unsafe_allow_html=True)
+
+    with c_rsi_exp:
+        with st.expander(rsi_btn_lbl, expanded=False):
+            st.markdown(
+                "El **Índice de Estabilidad de Ryznar (RSI)** es un indicador complementario al **LSI** que mide la "
+                "**intensidad real** de incrustación o corrosión del agua. Mientras el LSI te dice *hacia qué lado* se inclina "
+                "el agua (positivo = sarro, negativo = corrosión), el RSI —que siempre es un número positivo— es más estricto "
+                "para cuantificar qué tan agresivo es ese comportamiento en tuberías e intercambiadores de calor."
+            )
+            st.latex(r"\text{RSI} = 2 \cdot \text{pH}_s - \text{pH}_{\text{real}}")
+            if rsi_val is not None and ph_val is not None and phs_val is not None:
+                st.caption(f"Cálculo actual: `RSI = 2 × {phs_val:.2f} − {ph_val:.2f} = {rsi_val:.2f}`")
+
+            filas_rsi = [
+                ("< 5,5", "red", "Incrustación severa", "(formación rápida de sarro)"),
+                ("5,5 a 6,2", "amber", "Ligeramente incrustante", ""),
+                ("6,2 a 6,8", "green", "Equilibrada", "(zona neutra ideal)"),
+                ("6,8 a 7,5", "amber", "Ligeramente corrosiva / transición", ""),
+                ("> 7,5", "red", "Corrosión severa", "(ataque activo al acero y cobre)"),
+            ]
+            tr_rsi = []
+            for idx_f, (rng_s, col_k, diag_s, desc_s) in enumerate(filas_rsi):
+                es_act = (idx_f == rsi_idx_act)
+                bg_row = "background-color:#eff6ff; font-weight:700;" if es_act else ""
+                tag_act = f' <span style="background:#dbeafe; color:#1d4ed8; padding:1px 6px; border-radius:6px; font-size:10.5px; font-weight:800;">tu caso: {rsi_val:.2f}</span>' if es_act else ""
+                desc_html = f' <span style="color:#475569; font-weight:400;">{html.escape(desc_s)}</span>' if desc_s else ""
+                tr_rsi.append(
+                    f'<tr style="{bg_row}">'
+                    f'<td style="padding:7px 9px; border-bottom:1px solid #e2e8f0; white-space:nowrap; font-family:monospace; font-weight:700;">{html.escape(rng_s)}</td>'
+                    f'<td style="padding:7px 9px; border-bottom:1px solid #e2e8f0;">{_esfera_3d_html(col_k, 10)} <b style="margin-left:4px;">{html.escape(diag_s)}</b>{desc_html}{tag_act}</td>'
+                    f'</tr>'
+                )
+            st.markdown(_html_compact(f"""
+            <table style="width:100%; border-collapse:collapse; font-size:12px; color:#0f172a;">
+                <thead>
+                    <tr style="background:#f1f5f9; text-align:left; font-size:11px; color:#475569;">
+                        <th style="padding:7px 9px; border-bottom:1.5px solid #cbd5e1;">Rango de RSI</th>
+                        <th style="padding:7px 9px; border-bottom:1.5px solid #cbd5e1;">Comportamiento del agua</th>
+                    </tr>
+                </thead>
+                <tbody>{''.join(tr_rsi)}</tbody>
+            </table>
+            """), unsafe_allow_html=True)
 
 
 def _render_scada_rtd_html(item, perfil_cfg, modo_hardware="baliza_cableada"):
@@ -6956,9 +7156,10 @@ def render_dashboard():
                         unsafe_allow_html=True
                     )
 
-                    # 2b. Bloque Nativo de Calidad de Agua EC-Hydro (pH / ORP / Conductividad / TDS / LSI)
+                    # 2b. Bloque Nativo de Calidad de Agua EC-Hydro (pH / ORP / Conductividad / TDS / LSI + RSI)
                     if modo_hw_act == "ec_hydro":
                         st.markdown(_render_scada_hydro_html(item, baliza_cfg=b_actual), unsafe_allow_html=True)
+                        _render_scada_hydro_info_expanders(item, baliza_cfg=b_actual)
 
                     # 3. Bloque Eléctrico Trifásico (condicional)
                     if mods.get("electrico", True) and modo_hw_act not in ("ec_air", "ec_hydro"):
