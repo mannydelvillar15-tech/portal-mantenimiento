@@ -7495,18 +7495,45 @@ def render_dashboard():
                     # SUB-TAB A: CÓDIGOS QR Y HOJA DE VIDA DIGITAL DEL ACTIVO
                     # ----------------------------------------------------------
                     if tk == "qr":
-                        url_default = cfg.get("portal_base_url", "https://app-mantenimiento-ikzxq8pzepzzoxjzrx6iqk.streamlit.app")
-                        if is_admin:
-                            u1, u2 = st.columns([2.6, 0.9], vertical_alignment="bottom")
-                            url_in = u1.text_input("🌐 URL Base del Portal (para enlaces QR en celular)", value=url_default, key="inp_portal_base_url")
-                            if u2.button("💾 Guardar URL", use_container_width=True, key="btn_save_base_url"):
-                                cfg["portal_base_url"] = url_in.strip() or url_default
+                        url_guardada = (cfg.get("portal_base_url") or "").strip()
+                        url_fallback = "https://app-mantenimiento-energia-control.streamlit.app"
+
+                        if is_superadmin:
+                            if st.session_state.pop("qr_reset_base_url", False):
+                                st.session_state["inp_portal_base_url"] = ""
+
+                            u1, u2, u3 = st.columns([2.4, 0.75, 0.65], vertical_alignment="bottom")
+                            url_in = u1.text_input(
+                                "🌐 URL Base del Portal (para enlaces QR en celular)",
+                                value=url_guardada,
+                                placeholder="https://tu-portal.streamlit.app",
+                                key="inp_portal_base_url"
+                            )
+                            if u2.button("💾 Guardar URL", type="primary", use_container_width=True, key="btn_save_base_url"):
+                                nueva_url = (url_in or "").strip().rstrip("/")
+                                if not nueva_url:
+                                    st.warning("⚠️ Ingresa una URL válida antes de guardar.")
+                                else:
+                                    cfg["portal_base_url"] = nueva_url
+                                    db.save_config(cfg)
+                                    st.session_state["auto_feedback_msg"] = "✅ URL base para etiquetas QR actualizada."
+                                    st.rerun()
+                            if u3.button("🗑️ Borrar", use_container_width=True, key="btn_clear_base_url", help="Borrar la URL guardada para escribir una nueva"):
+                                cfg["portal_base_url"] = ""
                                 db.save_config(cfg)
-                                st.session_state["auto_feedback_msg"] = "✅ URL base para etiquetas QR actualizada."
+                                st.session_state["qr_reset_base_url"] = True
+                                st.session_state["auto_feedback_msg"] = "🧹 URL base borrada. Escribe la nueva URL y pulsa Guardar."
                                 st.rerun()
-                            base_url_qr = (url_in or url_default).strip()
+                            base_url_qr = (url_in or url_guardada or url_fallback).strip().rstrip("/")
                         else:
-                            base_url_qr = url_default
+                            base_url_qr = (url_guardada or url_fallback).strip().rstrip("/")
+                            st.markdown(
+                                '<span style="font-size:13px; font-weight:600; color:#334155;">'
+                                '🌐 URL Base del Portal (solo lectura — copiar enlace)</span>',
+                                unsafe_allow_html=True
+                            )
+                            st.code(base_url_qr, language=None)
+                            st.caption("🔒 Solo el Administrador Principal puede modificar o borrar esta URL.")
 
                         # Selector de Área y Equipo (con soporte de precarga QR)
                         hv_a_qr = st.session_state.pop("hv_area_qr", None)
