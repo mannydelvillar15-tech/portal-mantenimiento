@@ -1794,6 +1794,13 @@ def close_ticket(cierre_data, tiempo_horas_dec):
             detalle, tiempo_horas_dec, impacto
         ))
 
+    # Autocerrar alerta automática vinculada a este ticket (evita alarmas fantasma)
+    if cierre_data.get("codigo"):
+        c.execute(
+            f"UPDATE alertas_automaticas SET estado = 'Atendida' WHERE LOWER(referencia) = LOWER({ph}) AND estado = 'Activa'",
+            (str(cierre_data["codigo"]).strip(),)
+        )
+
     conn.commit()
     conn.close()
 
@@ -7961,6 +7968,53 @@ def marcar_alerta_atendida(alerta_id):
     conn.close()
 
 
+def marcar_todas_alertas_atendidas(tipo=None, severidad=None):
+    """Marca como Atendidas todas las alertas activas (con filtros opcionales por tipo y severidad)."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds = ["estado = 'Activa'"]
+    params = []
+    if tipo and tipo != "Todos":
+        conds.append(f"tipo = {ph}")
+        params.append(tipo)
+    if severidad and severidad != "Todas":
+        conds.append(f"severidad = {ph}")
+        params.append(severidad)
+    c.execute(f"UPDATE alertas_automaticas SET estado = 'Atendida' WHERE {' AND '.join(conds)}", tuple(params))
+    n_upd = max(0, c.rowcount or 0)
+    conn.commit()
+    conn.close()
+    return n_upd
+
+
+def get_alertas_automaticas_live(solo_activas=False, limite=100):
+    """Consulta directa (sin caché) de alertas automáticas para el Centro de Alarmas."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    where = "WHERE estado = 'Activa'" if solo_activas else ""
+    c.execute(f"SELECT * FROM alertas_automaticas {where} ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_conteo_alertas_activas_live():
+    """Consulta ultrarrápida (sin caché) del número de alertas activas para el badge del menú lateral."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT COUNT(*) FROM alertas_automaticas WHERE estado = 'Activa'")
+        row = c.fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
 def generar_resumen_despacho_48h(anio, mes, dias_adelante=2):
     """Genera el resumen de equipos con PM programado en las próximas 48h (o N días) para notificar a Producción."""
     items = get_plan_items(str(anio), mes)
@@ -8371,7 +8425,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "actualizar_handover_plan_item", "crear_solicitud_cambio_pm", "resolver_solicitud_cambio_pm",
     "save_checklist_plantilla", "generar_ots_preventivas_desde_agenda", "completar_checklist_pm",
     "save_repuesto_inventario", "delete_repuesto_inventario", "registrar_consumo_repuesto", "registrar_entrada_repuesto",
-    "save_analisis_rca", "update_rca_estado", "registrar_alerta_automatica", "marcar_alerta_atendida",
+    "save_analisis_rca", "update_rca_estado", "registrar_alerta_automatica", "marcar_alerta_atendida", "marcar_todas_alertas_atendidas",
     "add_documento_equipo", "delete_documento_equipo",
 )
 

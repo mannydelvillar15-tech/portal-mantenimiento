@@ -460,6 +460,7 @@ SECCIONES_MENU = [
     "✅ Visor Cumplimiento Prev.",
     "📊 Visor de Resultados",
     "📡 Monitorización en Vivo",
+    "🚨 Centro de Alarmas",
     "🤖 Centro de Autonomía",
 ]
 
@@ -500,10 +501,15 @@ WIDGETS_POR_PESTANA = [
         ("res_desempeno", "🏆 Tarjeta Evaluación de Desempeño Técnico"),
         ("res_pdf_ejecutivo", "📄 Reporte Ejecutivo Mensual en PDF (1 Clic)"),
     ]),
+    ("🚨 Centro de Alarmas", [
+        ("al_activas", "🚨 Alertas Activas y Acciones Rápidas"),
+        ("al_mttr", "⏱️ Monitor de Escalamiento MTTR (Tickets Vencidos)"),
+        ("al_historial", "📜 Historial de Alertas Atendidas"),
+    ]),
     ("🤖 Centro de Autonomía", [
         ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
         ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
-        ("auto_notifs", "🔔 Despacho 48h, Escalamiento MTTR y Auto-OT IoT"),
+        ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
         ("auto_checklists_hist", "📋 Historial y Plantillas de Checklists Digitales PM"),
     ]),
 ]
@@ -2187,7 +2193,7 @@ def modal_historial_accesos():
                 }
                 st.rerun()
             if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y QR/Hoja de Vida"):
-                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[7]}
+                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[8]}
                 w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs", "auto_checklists_hist"}
                 st.session_state["admin_mod_preset_req"] = {
                     "modo_bloqueo": "ocultar",
@@ -2248,7 +2254,7 @@ def modal_historial_accesos():
 
             st.markdown("**2. Gráficos, Tablas y Secciones por Pestaña y Departamento** *(control fino)*")
             w_tabs_ui = st.tabs([
-                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🤖 Autonomía"
+                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "🤖 Autonomía"
             ])
             nuevos_widgets = {}
             for idx_wt, (tab_title, items_w) in enumerate(WIDGETS_POR_PESTANA):
@@ -4699,8 +4705,8 @@ def render_dashboard():
                 if q_cod:
                     st.session_state["reg_cod_eq"] = q_cod
                 st.session_state["qr_ticket_banner"] = f"📱 **Equipo cargado desde Código QR:** {q_eq or q_cod} ({q_area} • {st.session_state.get('reg_sala', '')}). Solo describe la falla y pulsa Registrar Ticket."
-        elif q_modo == "hoja_vida" and tabs_perm.get(SECCIONES_MENU[7], True):
-            st.session_state.seccion_activa = SECCIONES_MENU[7]
+        elif q_modo == "hoja_vida" and tabs_perm.get(SECCIONES_MENU[8], True):
+            st.session_state.seccion_activa = SECCIONES_MENU[8]
             st.session_state["hv_area_qr"] = q_area
             st.session_state["hv_eq_qr"] = q_eq
             st.session_state["hv_cod_qr"] = q_cod
@@ -4773,6 +4779,7 @@ def render_dashboard():
     with st.sidebar:
         st.markdown("### 🧭 Navegación")
         modo_bloq = permisos.get("modo_bloqueo", "ocultar")
+        n_alarmas_activas_sb = db.get_conteo_alertas_activas_live()
         with st.expander("📂 Módulos del Portal", expanded=True):
             for sec in SECCIONES_MENU:
                 habilitada = tabs_perm.get(sec, True)
@@ -4791,8 +4798,12 @@ def render_dashboard():
                     )
                     continue
                 es_activa = (st.session_state.seccion_activa == sec)
+                if sec == "🚨 Centro de Alarmas":
+                    lbl_nav = f"🚨 Centro de Alarmas ({n_alarmas_activas_sb})" if n_alarmas_activas_sb > 0 else "🔔 Centro de Alarmas"
+                else:
+                    lbl_nav = sec
                 if st.button(
-                    sec,
+                    lbl_nav,
                     key=f"nav_{sec}",
                     type="primary" if es_activa else "secondary",
                     use_container_width=True
@@ -4944,12 +4955,17 @@ def render_dashboard():
             </div>
             """), unsafe_allow_html=True)
 
-            ab1, ab2 = st.columns([1.4, 1.0])
-            if ab1.button("📋 Ir a Registro de Solicitudes para Atender", type="primary", use_container_width=True, key="btn_go_new_tkt_alert"):
+            ab1, ab2, ab3 = st.columns([1.3, 1.1, 0.9])
+            if ab1.button("📋 Atender en Registro de Solicitudes", type="primary", use_container_width=True, key="btn_go_new_tkt_alert"):
+                st.session_state["prefill_cierre_ticket_code"] = cola_act[0]["codigo"]
                 st.session_state["mant_alertas_nuevos_tickets"] = []
                 st.session_state.seccion_activa = SECCIONES_MENU[0]
                 st.rerun(scope="app")
-            if ab2.button("✅ Enterado / Cerrar Aviso", use_container_width=True, key="btn_dismiss_new_tkt_alert"):
+            if ab2.button("🚨 Abrir Centro de Alarmas", use_container_width=True, key="btn_go_alarm_center_alert"):
+                st.session_state["mant_alertas_nuevos_tickets"] = []
+                st.session_state.seccion_activa = SECCIONES_MENU[7]
+                st.rerun(scope="app")
+            if ab3.button("✅ Enterado", use_container_width=True, key="btn_dismiss_new_tkt_alert"):
                 st.session_state["mant_alertas_nuevos_tickets"] = []
                 st.rerun()
 
@@ -5095,6 +5111,19 @@ def render_dashboard():
                     st.session_state["c_accion"] = ""
                     set_cierre_fields(None)
                     reset_horas_cierre()
+
+                prefill_cod = st.session_state.pop("prefill_cierre_ticket_code", None)
+                if prefill_cod:
+                    tkt_pf = db.get_ticket_by_code(prefill_cod)
+                    st.session_state["cierre_busq"] = prefill_cod
+                    if tkt_pf:
+                        st.session_state.ticket_encontrado = tkt_pf
+                        st.session_state.cierre_busq_msg = ("success", f"Ticket {prefill_cod} cargado automáticamente desde el Centro de Alarmas.")
+                        set_cierre_fields(tkt_pf)
+                    else:
+                        st.session_state.ticket_encontrado = None
+                        st.session_state.cierre_busq_msg = ("error", f"El ticket {prefill_cod} ya fue cerrado o no existe.")
+                        set_cierre_fields(None)
 
                 b_col1, b_col2, b_col3 = st.columns([3, 1, 1], vertical_alignment="bottom")
                 cod_busqueda = b_col1.text_input(
@@ -7673,9 +7702,161 @@ def render_dashboard():
 
 
     # ==========================================================
-    # PESTAÑA 8: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + ALERTAS + CHECKLISTS)
+    # PESTAÑA 8: CENTRO DE ALARMAS ACTIVAS (OPERACIÓN DIARIA)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[7]:
+        ver_al_act = w_perm.get("al_activas", True)
+        ver_al_mttr = w_perm.get("al_mttr", True)
+        ver_al_hist = w_perm.get("al_historial", True)
+
+        if st.session_state.get("alarmas_feedback_msg"):
+            st.success(st.session_state.pop("alarmas_feedback_msg"))
+        if st.session_state.get("alarmas_error_msg"):
+            st.error(st.session_state.pop("alarmas_error_msg"))
+
+        if not any([ver_al_act, ver_al_mttr, ver_al_hist]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        else:
+            alertas_all_live = db.get_alertas_automaticas_live(solo_activas=False, limite=150)
+            alertas_activas_all = [a for a in alertas_all_live if a.get("estado") == "Activa"]
+            alertas_atendidas_all = [a for a in alertas_all_live if a.get("estado") != "Activa"]
+            n_crit_al = sum(1 for a in alertas_activas_all if a.get("severidad") == "Alta")
+            n_warn_al = len(alertas_activas_all) - n_crit_al
+
+            meta_g_al = db.get_meta_mttr("GLOBAL")
+            escalados_al = db.detectar_escalamientos_mttr(horas_limite=meta_g_al)
+
+            # KPIs superiores del Centro de Alarmas
+            ak1, ak2, ak3, ak4 = st.columns(4)
+            ak1.metric("🚨 Alarmas Activas", len(alertas_activas_all), "Pendientes de atención")
+            ak2.metric("🔴 Severidad Crítica", n_crit_al, "Prioridad inmediata")
+            ak3.metric("🟡 Advertencias", n_warn_al, "Seguimiento operativo")
+            ak4.metric("⏱️ Tickets > Meta MTTR", len(escalados_al), f"Límite: {meta_g_al} hrs")
+
+            if ver_al_act:
+                st.divider()
+                st.subheader(f"🔔 Centro de Alertas Activas ({len(alertas_activas_all)})")
+
+                tipos_disp = ["Todos"] + sorted(list({str(a.get("tipo") or "General") for a in alertas_activas_all}))
+                af1, af2, af3, af4 = st.columns([1.0, 1.1, 1.5, 1.1], vertical_alignment="bottom")
+                flt_sev = af1.selectbox("Severidad", ["Todas", "Alta", "Media"], format_func=lambda x: "Todas" if x == "Todas" else ("🔴 Crítica (Alta)" if x == "Alta" else "🟡 Advertencia (Media)"), key="al_flt_sev")
+                flt_tipo = af2.selectbox("Origen / Tipo", tipos_disp, key="al_flt_tipo")
+                flt_busq = af3.text_input("Buscar equipo, ticket o detalle", placeholder="Ej. Bomba #3, TKT-005, Vibración...", key="al_flt_busq").strip().lower()
+
+                if can_close_tickets and alertas_activas_all:
+                    if af4.button("✅ Atender Todas", use_container_width=True, key="btn_al_ack_all", help="Marca como atendidas todas las alertas que coincidan con el filtro actual"):
+                        n_cerr = db.marcar_todas_alertas_atendidas(tipo=flt_tipo, severidad=flt_sev)
+                        st.session_state["alarmas_feedback_msg"] = f"✅ Se marcaron **{n_cerr}** alerta(s) como atendidas."
+                        st.rerun()
+
+                alertas_filtradas = []
+                for al in alertas_activas_all:
+                    if flt_sev != "Todas" and al.get("severidad") != flt_sev:
+                        continue
+                    if flt_tipo != "Todos" and al.get("tipo") != flt_tipo:
+                        continue
+                    if flt_busq:
+                        blob_al = f"{al.get('tipo','')} {al.get('titulo','')} {al.get('detalle','')} {al.get('referencia','')}".lower()
+                        if flt_busq not in blob_al:
+                            continue
+                    alertas_filtradas.append(al)
+
+                if alertas_filtradas:
+                    abiertos_cods_al = {t["codigo"].upper() for t in db.get_tickets_abiertos_live()}
+                    for al in alertas_filtradas:
+                        es_alta = (al.get("severidad") == "Alta")
+                        borde_c = "#dc2626" if es_alta else "#f59e0b"
+                        bg_badge = "#fee2e2" if es_alta else "#fef3c7"
+                        fg_badge = "#991b1b" if es_alta else "#92400e"
+                        lbl_sev = "🔴 CRÍTICA" if es_alta else "🟡 ADVERTENCIA"
+                        ref_str = str(al.get("referencia") or "").strip().upper()
+                        tiene_tkt_abierto = ref_str.startswith("TKT-") and ref_str in abiertos_cods_al
+
+                        st.markdown(_html_compact(f"""
+                        <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:5px solid {borde_c};
+                                    border-radius:12px; padding:12px 16px; margin-bottom:6px; box-shadow:0 2px 6px rgba(15,23,42,0.04);">
+                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                                <div style="font-size:14px; font-weight:800; color:#0f172a;">
+                                    {html.escape(str(al.get('titulo') or ''))}
+                                </div>
+                                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <span style="background:{bg_badge}; color:{fg_badge}; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{lbl_sev}</span>
+                                    <span style="background:#e0f2fe; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">{html.escape(str(al.get('tipo') or 'Sistema'))}</span>
+                                    <span class="scada-mono" style="font-size:11px; color:#64748b;">🕒 {html.escape(str(al.get('timestamp') or ''))}</span>
+                                </div>
+                            </div>
+                            <div style="font-size:12.6px; color:#475569; margin-top:6px; line-height:1.45;">
+                                {html.escape(str(al.get('detalle') or ''))}
+                            </div>
+                        </div>
+                        """), unsafe_allow_html=True)
+
+                        if can_close_tickets:
+                            if tiene_tkt_abierto:
+                                bc_1, bc_2, _ = st.columns([1.2, 1.0, 2.2])
+                                if bc_1.button(f"📋 Atender {ref_str}", type="primary", key=f"al_go_tkt_{al['id']}", use_container_width=True):
+                                    st.session_state["prefill_cierre_ticket_code"] = ref_str
+                                    st.session_state.seccion_activa = SECCIONES_MENU[0]
+                                    st.rerun()
+                                if bc_2.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
+                                    db.marcar_alerta_atendida(al["id"])
+                                    st.rerun()
+                            else:
+                                bc_1, _ = st.columns([1.0, 3.4])
+                                if bc_1.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
+                                    db.marcar_alerta_atendida(al["id"])
+                                    st.rerun()
+                else:
+                    st.success("✅ No hay alarmas activas pendientes con los filtros seleccionados. Toda la planta opera sin alertas abiertas.")
+
+            if ver_al_mttr:
+                st.divider()
+                st.subheader(f"⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_al} hrs)")
+                notif_cfg_al = cfg.get("notificaciones_cfg") or {}
+                if escalados_al:
+                    st.error(f"⚠️ **{len(escalados_al)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_al} hrs**:")
+                    df_esc_al = pd.DataFrame(escalados_al)
+                    df_esc_al.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
+                    _render_tabla_industrial(df_esc_al, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
+                    txt_esc_al = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
+                        f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
+                        for e in escalados_al
+                    )
+                    es1, es2 = st.columns(2)
+                    es1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_al)}", use_container_width=True)
+                    if es2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_alarm_tab"):
+                        ok_es, msg_es = db.enviar_correo_smtp(
+                            notif_cfg_al, notif_cfg_al.get("correo_supervision", ""),
+                            f"ESCALAMIENTO MTTR ({len(escalados_al)} tickets vencidos)", txt_esc_al
+                        )
+                        st.session_state["alarmas_feedback_msg" if ok_es else "alarmas_error_msg"] = msg_es
+                        st.rerun()
+                else:
+                    st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_al} hrs**.")
+
+            if ver_al_hist:
+                st.divider()
+                with st.expander(f"📜 Historial de Alertas Atendidas ({len(alertas_atendidas_all)})", expanded=False):
+                    if alertas_atendidas_all:
+                        df_al_h = pd.DataFrame([
+                            {
+                                "Fecha / Hora": a.get("timestamp", ""),
+                                "Severidad": "🔴 Alta" if a.get("severidad") == "Alta" else "🟡 Media",
+                                "Origen": a.get("tipo", ""),
+                                "Referencia": a.get("referencia", ""),
+                                "Título": a.get("titulo", ""),
+                                "Detalle": a.get("detalle", ""),
+                            }
+                            for a in alertas_atendidas_all[:60]
+                        ])
+                        _render_tabla_industrial(df_al_h, center_cols=["Fecha / Hora", "Severidad", "Origen", "Referencia"], max_height=320)
+                    else:
+                        st.info("Todavía no hay alertas atendidas en el historial.")
+
+    # ==========================================================
+    # PESTAÑA 9: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + CONFIG. AUTO-OT + CHECKLISTS)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[8]:
         ver_a_qr = w_perm.get("auto_qr", True)
         ver_a_rep = w_perm.get("auto_repuestos", True)
         ver_a_not = w_perm.get("auto_notifs", True)
@@ -7692,7 +7873,7 @@ def render_dashboard():
         if ver_a_rep:
             sub_tabs_def.append(("rep", "📦 Repuestos Críticos y Kits PM"))
         if ver_a_not:
-            sub_tabs_def.append(("not", "🔔 Alertas, Despacho 48h y Auto-OT"))
+            sub_tabs_def.append(("not", "📨 Despacho 48h y Config. Auto-OT"))
         if ver_a_chk:
             sub_tabs_def.append(("chk", "📋 Checklists Digitales PM"))
 
@@ -8094,29 +8275,16 @@ def render_dashboard():
                             st.rerun()
 
                         st.divider()
-                        st.markdown("#### 🚨 Monitor de Escalamiento Automático (Tickets Abiertos > Meta MTTR)")
-                        meta_g_n = db.get_meta_mttr("GLOBAL")
-                        escalados = db.detectar_escalamientos_mttr(horas_limite=meta_g_n)
-                        if escalados:
-                            st.error(f"⚠️ **{len(escalados)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_n} hrs**:")
-                            df_esc = pd.DataFrame(escalados)
-                            df_esc.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
-                            _render_tabla_industrial(df_esc, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=220)
-                            txt_esc = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
-                                f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
-                                for e in escalados
-                            )
-                            es1, es2 = st.columns(2)
-                            es1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc)}", use_container_width=True)
-                            if es2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp"):
-                                ok_es, msg_es = db.enviar_correo_smtp(
-                                    notif_cfg, notif_cfg.get("correo_supervision", ""),
-                                    f"ESCALAMIENTO MTTR ({len(escalados)} tickets vencidos)", txt_esc
-                                )
-                                st.session_state["auto_feedback_msg" if ok_es else "auto_error_msg"] = msg_es
-                                st.rerun()
+                        n_al_auto = db.get_conteo_alertas_activas_live()
+                        ac_l1, ac_l2 = st.columns([2.4, 1.2], vertical_alignment="center")
+                        if n_al_auto > 0:
+                            ac_l1.warning(f"🚨 Hay **{n_al_auto} alarma(s) activa(s)** pendientes de atención en el **Centro de Alarmas**.")
                         else:
-                            st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_n} hrs**.")
+                            ac_l1.info("🔔 Todas las alertas activas, historial y escalamientos MTTR se gestionan ahora desde la pestaña dedicada **🚨 Centro de Alarmas**.")
+                        if tabs_perm.get(SECCIONES_MENU[7], True):
+                            if ac_l2.button("🚨 Ir al Centro de Alarmas", type="primary", use_container_width=True, key="btn_jump_alarmas_from_auto"):
+                                st.session_state.seccion_activa = SECCIONES_MENU[7]
+                                st.rerun()
 
                         if is_admin:
                             st.divider()
@@ -8159,20 +8327,7 @@ def render_dashboard():
                                     st.session_state["auto_feedback_msg"] = "✅ Configuración de canales y reglas Auto-OT IoT guardada."
                                     st.rerun()
 
-                        # Feed de Alertas Automáticas del Portal
-                        st.divider()
-                        alertas_act = db.get_alertas_automaticas(solo_activas=True, limite=30)
-                        st.markdown(f"#### 🔔 Centro de Alertas Activas ({len(alertas_act)})")
-                        if alertas_act:
-                            for al in alertas_act:
-                                al_c1, al_c2 = st.columns([4.0, 0.9], vertical_alignment="center")
-                                icon_al = "🔴" if al["severidad"] == "Alta" else "🟡"
-                                al_c1.markdown(f"{icon_al} **[{al['tipo']}] {al['titulo']}** — `{al['timestamp']}`  \n<span style='font-size:12px; color:#475569;'>{al['detalle']}</span>", unsafe_allow_html=True)
-                                if can_close_tickets and al_c2.button("✅ Atendida", key=f"ack_al_{al['id']}", use_container_width=True):
-                                    db.marcar_alerta_atendida(al["id"])
-                                    st.rerun()
-                        else:
-                            st.info("No hay alertas pendientes de atención en este momento.")
+
 
                     # ----------------------------------------------------------
                     # SUB-TAB D: HISTORIAL Y PLANTILLAS DE CHECKLISTS DIGITALES PM
