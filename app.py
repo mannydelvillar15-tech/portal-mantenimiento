@@ -1062,7 +1062,7 @@ def modal_gestion_activos():
             hab_hydro_cfg = permisos_act.get("habilitar_ec_hydro", True)
             modos_hw_keys = ["baliza_cableada"]
             if hab_air_cfg:
-                modos_hw_keys.extend(["ec_air", "hibrido"])
+                modos_hw_keys.append("ec_air")
             if hab_hydro_cfg:
                 modos_hw_keys.append("ec_hydro")
             if st.session_state.get("blz_modo_hw") not in modos_hw_keys:
@@ -1201,7 +1201,7 @@ def modal_gestion_activos():
             st.session_state.setdefault("blz_dureza_ca", 120.0)
             st.session_state.setdefault("blz_alcalinidad", 110.0)
 
-            es_nodo_wireless = b_modo_hw in ("ec_air", "ec_hydro")
+            es_nodo_wireless = (b_modo_hw == "ec_hydro")
             if b_modo_hw == "ec_hydro":
                 br3_1, br3_2, br3_3, br3_4 = st.columns(4)
                 b_volt = 480.0
@@ -1212,14 +1212,19 @@ def modal_gestion_activos():
                 b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
                 b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
             elif b_modo_hw == "ec_air":
-                br3_1, br3_2 = st.columns(2)
-                b_volt = 480.0
-                b_ct = "Sin CT (Inalámbrico)"
-                b_ec_air_id = b_id.strip().upper()
+                br3_1, br3_2, br3_3, br3_4 = st.columns(4)
+                b_volt = br3_1.selectbox("Tensión Nominal", volt_opts, format_func=lambda v: f"{int(v)} V 3Φ", key="blz_volt")
+                b_ct = br3_2.selectbox("Relación CT (333 mV)", ct_opts, key="blz_ct")
+                b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
+                b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
                 b_dureza_ca = 120.0
                 b_alcalinidad = 110.0
-                b_horo = br3_1.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
-                b_pm = br3_2.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
+                b_ec_air_id = st.text_input(
+                    "📡 ID Nodo EC-Air en Motor (BLE 5.0)",
+                    placeholder="Ej. EC-AIR-001",
+                    key="blz_ec_air_id",
+                    help="Identificador del sensor EC-Air SW 41 mm emparejado con esta baliza"
+                ) or b_id.strip().upper()
             else:
                 br3_1, br3_2, br3_3, br3_4 = st.columns(4)
                 b_volt = br3_1.selectbox("Tensión Nominal", volt_opts, format_func=lambda v: f"{int(v)} V 3Φ", key="blz_volt")
@@ -2946,9 +2951,9 @@ def modal_crear_ot_scada(eq_sel, perfil_cfg, user, modulos=None, modo_hardware="
     modo_hw = db.normalizar_modo_hardware(modo_hardware, eq_sel.get("baliza_id", ""), eq_sel.get("perfil_equipo", ""))
 
     partes_tel = [f"Horómetro: {eq_sel.get('horometro_hrs', 0.0)} hrs"]
-    if mods.get("electrico", True) and modo_hw != "ec_air":
+    if mods.get("electrico", True) and modo_hw != "ec_hydro":
         partes_tel.append(f"V={eq_sel['voltaje_prom']}V (Desb.{eq_sel['desequilibrio_v_pct']}%) / I={eq_sel['corriente_prom']}A (Desb.{eq_sel['desbalance_i_pct']}%) / {eq_sel['potencia_kw']} kW")
-    if mods.get("analogico", False) and modo_hw != "ec_air":
+    if mods.get("analogico", False) and modo_hw != "ec_hydro":
         ai1_cfg = perfil_cfg["ai"]["ai1"]
         ai1_val = db.escalar_4_20ma(eq_sel.get("ai1_ma", 4.0), ai1_cfg["min"], ai1_cfg["max"])
         ai1_str = "LAZO ABIERTO" if ai1_val is None else f"{ai1_val} {ai1_cfg['unit']}"
@@ -2982,7 +2987,7 @@ def modal_crear_ot_scada(eq_sel, perfil_cfg, user, modulos=None, modo_hardware="
             partes_tel.append(f"ORP={hd_ot['orp_mv']}mV")
         if hd_ot["lsi_info"]:
             partes_tel.append(f"LSI={hd_ot['lsi_info']['lsi']:+.2f} ({hd_ot['lsi_info']['clasificacion']})")
-    if modo_hw in ("baliza_cableada", "hibrido"):
+    if modo_hw in ("baliza_cableada", "ec_air", "hibrido"):
         partes_tel.append(f"Tablero SHT40={eq_sel.get('temp_tablero')}°C / {eq_sel.get('humedad_tablero')}%HR")
 
     pref_disp = "SENSOR EC-HYDRO" if modo_hw == "ec_hydro" else ("SENSOR EC-AIR" if modo_hw == "ec_air" else ("BALIZA HÍBRIDA" if modo_hw == "hibrido" else "BALIZA"))
@@ -3491,9 +3496,10 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
         sub_hw_1 = "Sondas: pH + ORP + EC/PT1000"
         lbl_arr_det = "Ciclos / Eventos Agua"
     elif modo_hw == "ec_air":
-        pill_top1 = "BLE 5.0 • 1/2 AA 3.6V"
-        sub_hw_1 = "Sensor: IIS3DWB + TMP117"
-        lbl_arr_det = "Detección por Vibración"
+        pill_top1 = f"{etiqueta_red} • {freq}Hz + BLE"
+        ec_pair_id = (baliza_cfg or {}).get("ec_air_node_id") or item.get("baliza_id", "EC-AIR")
+        sub_hw_1 = f"CT: {item.get('ct_ratio', '100A / 333mV')} • EC-Air: {ec_pair_id}"
+        lbl_arr_det = "Inrush + Vibración EC-Air"
     elif modo_hw == "hibrido":
         pill_top1 = f"{etiqueta_red} • {freq}Hz + BLE"
         ec_pair_id = (baliza_cfg or {}).get("ec_air_node_id") or "EC-AIR"
@@ -3554,7 +3560,7 @@ def _render_scada_top_kpis_html(item, pausado, conn_info=None, modo_hardware="ba
             </div>
         </div>
         """
-    elif modo_hw == "ec_air":
+    elif False:  # En v8 EC-Air muestra Ambiente Tablero (SHT40) arriba y Salud EC-Air abajo
         sal = db.parsear_salud_ec_air(item)
         bv = sal["batt_v"]
         bp = sal["batt_pct"]
@@ -4246,7 +4252,50 @@ def _render_scada_hydro_info_expanders(item, baliza_cfg=None):
 
 def _render_scada_rtd_html(item, perfil_cfg, modo_hardware="baliza_cableada"):
     es_air_temp = modo_hardware in ("ec_air", "hibrido")
-    tags_rtd = [("pt100_1", "TMP117 • CONTACTO"), ("pt100_2", "PCB INT.")] if es_air_temp else [("pt100_1", "PT100-1"), ("pt100_2", "PT100-2")]
+    if es_air_temp:
+        t_carcasa = float(item.get("pt100_1") or item.get("temperatura") or 0.0)
+        t_devanado_est = round(t_carcasa + 18.0, 1) if t_carcasa > 0 else 0.0
+        tarjetas_temp = [
+            ("TMP117 • CARCASA", "Temp. Superficial Motor (Carcasa)", t_carcasa, 75.0, 85.0, 130.0, "Máx: 85 °C"),
+            ("ESTIMADO (+18 °C)", "Temp. Devanado Motor (Estimada)", t_devanado_est, 95.0, 110.0, 155.0, "Clase F: 110 °C"),
+        ]
+        rtd_cards = []
+        for tag, lbl, val, wn_hi, al_hi, max_sc, rango_txt in tarjetas_temp:
+            pct = max(3.0, min(100.0, (val / max_sc) * 100.0))
+            if val >= al_hi:
+                val_col, grad = "#dc2626", "linear-gradient(90deg, #f59e0b, #dc2626)"
+            elif val >= wn_hi:
+                val_col, grad = "#d97706", "linear-gradient(90deg, #fbbf24, #d97706)"
+            else:
+                val_col, grad = "#0f172a", "linear-gradient(90deg, #0284c7, #10b981)"
+            rtd_cards.append(f"""
+            <div class="sc-subcard">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="scada-mono" style="font-size:11px; font-weight:700; color:#d97706;">{tag}</span>
+                    <span class="scada-mono" style="font-size:10.5px; color:#64748b;">{rango_txt}</span>
+                </div>
+                <div style="font-size:13px; font-weight:700; color:#0f172a; margin-top:3px;">{lbl}</div>
+                <div style="display:flex; align-items:baseline; gap:5px; margin-top:6px;">
+                    <span class="scada-mono" style="font-size:1.55rem; font-weight:800; color:{val_col};">{val:.1f}</span>
+                    <span style="font-size:12px; color:#64748b;">°C</span>
+                </div>
+                <div class="sc-bar-track" style="margin-bottom:0;">
+                    <div class="sc-bar-fill" style="width:{pct:.1f}%; background:{grad};"></div>
+                </div>
+            </div>
+            """)
+        return _html_compact(f"""
+        <div class="sc-card">
+            <div style="margin-bottom:12px;">
+                <div style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                    Temperatura de Motor <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#d97706;">(EC-Air • TI TMP117 ±0.1 °C)</span>
+                </div>
+                <div style="font-size:11.8px; color:#64748b;">Medición directa en carcasa + estimación térmica de devanado (+18 °C)</div>
+            </div>
+            <div class="sc-grid-2">{''.join(rtd_cards)}</div>
+        </div>
+        """)
+    tags_rtd = [("pt100_1", "PT100-1"), ("pt100_2", "PT100-2")]
     rtd_cards = []
     for pt_k, tag in tags_rtd:
         c_pt = perfil_cfg["pt100"][pt_k]
@@ -4362,6 +4411,60 @@ def _render_scada_vib_html(item, modo_hardware="baliza_cableada"):
     """)
 
 
+def _render_scada_ec_air_salud_html(item):
+    sal = db.parsear_salud_ec_air(item)
+    bv, bp, rssi, t_pcb = sal["batt_v"], sal["batt_pct"], sal["rssi_dbm"], sal["temp_pcb_c"]
+    ble_col_k, _, ble_lbl, ble_hex = _evaluar_esfera_ble(rssi)
+    esf_ble = _esfera_3d_html(ble_col_k, size=9)
+
+    bat_disp = f"{bv:.2f} V ({bp}%)" if (bv is not None and bp is not None) else (f"{bv:.2f} V" if bv is not None else "N/D")
+    bat_col = "#dc2626" if (bv is not None and bv <= 2.75) else ("#d97706" if (bv is not None and bv <= 2.95) else "#059669")
+    rssi_disp = f"{rssi} dBm" if rssi is not None else "N/D"
+    xyz_disp = sal["vib_xyz"] or "N/D"
+    fft_disp = f"{sal['peak_freq_hz']:.1f} Hz" if sal["peak_freq_hz"] is not None else "N/D"
+    kurt_disp = f"K = {sal['kurtosis']:.1f}" if sal["kurtosis"] is not None else "N/D"
+
+    return _html_compact(f"""
+    <div class="sc-card" style="border-top:3px solid #10b981;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+            <div>
+                <div style="font-size:1.02rem; font-weight:800; color:#0f172a;">
+                    Salud y Espectro del Nodo Inalámbrico <span class="scada-mono" style="font-size:0.82rem; font-weight:600; color:#059669;">(EC-Air BLE 5.0 • IIS3DWB)</span>
+                </div>
+                <div style="font-size:11.6px; color:#64748b;">Diagnóstico triaxial, frecuencia dominante FFT, curtosis de rodamientos y estado del nodo</div>
+            </div>
+            <span class="sc-pill-ok scada-mono">BLE 5.0 ACTIVO</span>
+        </div>
+        <div class="sc-grid-3" style="margin-bottom:10px;">
+            <div class="sc-subcard">
+                <div style="font-size:10.8px; color:#64748b;">Vibración Ejes X / Y / Z</div>
+                <div class="scada-mono" style="font-size:0.98rem; font-weight:800; color:#0f172a; margin-top:3px;">{html.escape(xyz_disp)}</div>
+            </div>
+            <div class="sc-subcard">
+                <div style="font-size:10.8px; color:#64748b;">Pico FFT / Curtosis</div>
+                <div class="scada-mono" style="font-size:0.98rem; font-weight:800; color:#0284c7; margin-top:3px;">{fft_disp} • {kurt_disp}</div>
+            </div>
+            <div class="sc-subcard">
+                <div style="font-size:10.8px; color:#64748b;">Temp. Interna PCB Nodo</div>
+                <div class="scada-mono" style="font-size:0.98rem; font-weight:800; color:#0f172a; margin-top:3px;">{t_pcb:.1f} °C</div>
+            </div>
+        </div>
+        <div class="sc-grid-2">
+            <div class="sc-mini" style="background:#f0fdf4; border-color:#bbf7d0;">
+                <div style="font-size:10.5px; color:#166534;">Batería Pila 1/2 AA (3.6 V)</div>
+                <div class="scada-mono" style="font-size:1.05rem; font-weight:800; color:{bat_col}; margin-top:2px;">{bat_disp}</div>
+            </div>
+            <div class="sc-mini" style="background:#f0f9ff; border-color:#bae6fd;">
+                <div style="font-size:10.5px; color:#0369a1;">Señal Inalámbrica BLE</div>
+                <div class="scada-mono" style="font-size:1.02rem; font-weight:800; color:{ble_hex}; margin-top:2px;">
+                    {rssi_disp} &nbsp; {esf_ble} <span>{ble_lbl}</span>
+                </div>
+            </div>
+        </div>
+    </div>
+    """)
+
+
 def _render_scada_digital_html(item, perfil_cfg):
     di_cards = []
     for k in ["di1", "di2", "di3", "di4"]:
@@ -4413,7 +4516,11 @@ def _render_scada_modbus_html(item, perfil_cfg, baliza_cfg=None):
     mb_cards = []
     ok_safe_mb = ("SIN FALLA", "NINGUNA", "NORMAL", "OK", "RUN AUTO", "CONFORME", "EN FUEGO", "LISTO")
     err_tokens_mb = ("CORTE", "FALLA", "FAULT", "TRIP", "ERROR", "BAJA", "ALTA", "CAVIT", "DESVIAC", "ALARMA", "OVERHEAT", "SOBRE", "OC ", "OV ", "OH ", "GFF", "LU ")
+    _claves_ec_air_ya_mostradas = {"Batería EC-Air", "Batería Nodo", "Señal RF (RSSI)", "Señal BLE (RSSI)", "Vib. X/Y/Z", "Vibración X/Y/Z", "Pico FFT / Curtosis", "FFT / Curtosis"}
+    _modo_hw_f = db.normalizar_modo_hardware((baliza_cfg or {}).get("modo_hardware"), item.get("baliza_id", ""), item.get("perfil_equipo", ""))
     for mk, mv in modbus.items():
+        if _modo_hw_f in ("ec_air", "hibrido") and str(mk) in _claves_ec_air_ya_mostradas:
+            continue
         mv_str = str(mv)
         up_mv = mv_str.upper()
         es_safe = any(s in up_mv for s in ok_safe_mb)
@@ -7161,27 +7268,29 @@ def render_dashboard():
                         st.markdown(_render_scada_hydro_html(item, baliza_cfg=b_actual), unsafe_allow_html=True)
                         _render_scada_hydro_info_expanders(item, baliza_cfg=b_actual)
 
-                    # 3. Bloque Eléctrico Trifásico (condicional)
-                    if mods.get("electrico", True) and modo_hw_act not in ("ec_air", "ec_hydro"):
+                    # 3. Bloque Eléctrico Trifásico (condicional según checkbox en 📡 Balizas)
+                    if mods.get("electrico", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_electric_html(item), unsafe_allow_html=True)
 
                     # 4. Entradas Analógicas 4–20 mA (condicional, con o sin tanque vertical)
-                    if mods.get("analogico", False) and modo_hw_act not in ("ec_air", "ec_hydro"):
+                    if mods.get("analogico", False) and modo_hw_act != "ec_hydro":
                         st.markdown(
                             _render_scada_analog_html(item, perfil_cfg, mostrar_tanque=mods.get("tanque", False)),
                             unsafe_allow_html=True
                         )
 
-                    # 5. Temperatura Industrial (RTD PT100 cableada o TMP117 inalámbrica EC-Air; en EC-Hydro ya está integrada arriba)
+                    # 5. Temperatura Industrial (RTD PT100 cableada o Motor EC-Air TMP117 + Devanado estimado)
                     if mods.get("rtd", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_rtd_html(item, perfil_cfg, modo_hardware=modo_hw_act), unsafe_allow_html=True)
 
-                    # 6. Vibración RMS ISO 20816 (Cableada o Triaxial EC-Air IIS3DWB)
+                    # 6. Vibración RMS ISO 20816 (Cableada o Triaxial EC-Air IIS3DWB) + Tarjeta Salud y Espectro EC-Air
                     if mods.get("vibracion", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_vib_html(item, modo_hardware=modo_hw_act), unsafe_allow_html=True)
+                    if modo_hw_act in ("ec_air", "hibrido"):
+                        st.markdown(_render_scada_ec_air_salud_html(item), unsafe_allow_html=True)
 
-                    # 7. Entradas Digitales DI1–DI4 (condicional)
-                    if mods.get("digital", True) and modo_hw_act not in ("ec_air", "ec_hydro"):
+                    # 7. Entradas Digitales DI1–DI4 (condicional según checkbox en 📡 Balizas)
+                    if mods.get("digital", True) and modo_hw_act != "ec_hydro":
                         st.markdown(_render_scada_digital_html(item, perfil_cfg), unsafe_allow_html=True)
 
                     # 8. Bus RS-485 Modbus RTU / Telemetría Inalámbrica BLE (en EC-Hydro los datos químicos ya están en su tarjeta dedicada)

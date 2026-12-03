@@ -311,7 +311,7 @@ DEFAULT_MODULOS_POR_PERFIL = {
     "farmaceutica": {"electrico": True, "analogico": True,  "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
     "motor":        {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": False},
     "motor_vfd":    {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
-    "ec_air":       {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": False, "modbus": True},
+    "ec_air":       {"electrico": True,  "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True,  "modbus": True},
     "ec_hydro":     {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": False, "digital": False, "modbus": True},
 }
 
@@ -325,11 +325,11 @@ MODOS_HARDWARE_BALIZA = {
         "descripcion": "Sensores cableados directamente a la baliza en tablero (PT100 MAX31865, vibración cableada, 3Φ ATM90E32AS, 4–20 mA, DI1–DI4, RS-485 y SHT40).",
     },
     "ec_air": {
-        "nombre": "Sensor Inalámbrico EC-Air (BLE 5.0 — Autónomo a batería)",
-        "corto": "EC-AIR BLE 5.0",
+        "nombre": "Baliza Rev. 2.1 + Sensor Inalámbrico EC-Air (Motor)",
+        "corto": "BALIZA REV. 2.1 + EC-AIR",
         "icono": "📡",
-        "offline_default_seg": 1800,
-        "descripcion": "Nodo autónomo SW 41 mm montado directo al motor/bomba (IIS3DWB triaxial + TMP117 ±0.1 °C + pila 1/2 AA 3.6 V vía Gateway BLE).",
+        "offline_default_seg": 90,
+        "descripcion": "Baliza B3P-UNI Rev. 2.1 en tablero (3Φ, VFD RS-485, DI1–DI4, 4–20 mA, SHT40 y Arranques) + nodo inalámbrico EC-Air SW 41 mm en el motor (Vibración triaxial IIS3DWB + Temp. Carcasa TMP117).",
     },
     "hibrido": {
         "nombre": "Híbrido: Baliza Rev. 2.1 (Tablero) + EC-Air BLE (Vibración y Temp. Motor)",
@@ -2577,7 +2577,7 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
         cfg_data.get("modo_hardware"), baliza_id=baliza_id, perfil_equipo=perfil
     )
     ec_air_node_id = (cfg_data.get("ec_air_node_id") or "").strip().upper()
-    if modo_hardware in ("ec_air", "ec_hydro"):
+    if modo_hardware == "ec_hydro":
         vfd_marca = "ninguno"
         ec_air_node_id = baliza_id
     agua_dureza_ca = max(1.0, float(cfg_data.get("agua_dureza_ca") or 120.0))
@@ -2759,7 +2759,7 @@ def evaluar_telemetria_rev21(data, modulos=None, modo_hardware=None, baliza_cfg=
                 _add(1, f"Aviso digital: {cfg_di['label']}")
 
     # 6. Ambiente Interno del Tablero (SHT40 — aplica en Baliza Cableada e Híbrida, NO en EC-Air autónomo)
-    if modo_hw in ("baliza_cableada", "hibrido"):
+    if modo_hw in ("baliza_cableada", "ec_air", "hibrido"):
         t_tab = float(data.get("temp_tablero", 28.0))
         dp_tab = float(data.get("punto_rocio", 16.0))
         margen_rocio = round(t_tab - dp_tab, 1)
@@ -3303,7 +3303,7 @@ def comparar_lecturas_telemetria(prev_item, curr_item, modulos=None, perfil_cfg=
 
     _cmp_num("horometro_hrs", "Horómetro", "h", tol=0.1, dec=1)
     _cmp_num("arranques_hr", "Arranques/h", "", tol=1.0, dec=0)
-    if modo_hardware not in ("ec_air", "ec_hydro"):
+    if modo_hardware != "ec_hydro":
         _cmp_num("temp_tablero", "Temp. Tablero", "°C", tol=0.2, dec=1)
         _cmp_num("humedad_tablero", "Hum. Tablero", "%", tol=0.5, dec=1)
 
