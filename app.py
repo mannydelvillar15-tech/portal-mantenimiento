@@ -962,7 +962,7 @@ def modal_gestion_activos():
         if st.session_state.pop("blz_reset_form", False):
             st.session_state["edit_baliza_id"] = None
             for k_clr in ["blz_area", "blz_sala", "blz_equipo", "blz_id", "blz_cod_eq", "blz_perfil", "blz_volt", "blz_ct", "blz_pm", "blz_horo",
-                          "blz_vfd_marca", "blz_slave_id", "blz_modo_hw", "blz_ec_air_id", "blz_dureza_ca", "blz_alcalinidad",
+                          "blz_vfd_marca", "blz_slave_id", "blz_modo_hw", "blz_ec_air_id", "blz_dureza_ca", "blz_alcalinidad", "blz_padre_id",
                           "blz_mod_electrico", "blz_mod_analogico", "blz_mod_tanque", "blz_mod_rtd", "blz_mod_vibracion", "blz_mod_digital", "blz_mod_modbus"]:
                 st.session_state.pop(k_clr, None)
 
@@ -987,6 +987,7 @@ def modal_gestion_activos():
             st.session_state["blz_ec_air_id"] = payload_edit.get("ec_air_node_id", "")
             st.session_state["blz_dureza_ca"] = float(payload_edit.get("agua_dureza_ca") or 120.0)
             st.session_state["blz_alcalinidad"] = float(payload_edit.get("agua_alcalinidad") or 110.0)
+            st.session_state["blz_padre_id"] = (payload_edit.get("baliza_padre_id") or "").strip().upper()
             mods_ed = payload_edit.get("modulos") or db.get_default_modulos(payload_edit.get("perfil_equipo", "motor"))
             for mk in ["electrico", "analogico", "tanque", "rtd", "vibracion", "digital", "modbus"]:
                 st.session_state[f"blz_mod_{mk}"] = bool(mods_ed.get(mk, False))
@@ -1250,6 +1251,29 @@ def modal_gestion_activos():
                 else:
                     b_ec_air_id = ""
 
+            if b_modo_hw in ("ec_air", "ec_hydro"):
+                padres_disp = [
+                    bp for bp in balizas_reg
+                    if bp.get("modo_hardware") not in ("ec_air", "ec_hydro")
+                    and (not edit_id or bp["baliza_id"].upper() != str(edit_id).strip().upper())
+                ]
+                padres_map_lbl = {"": "📡 Independiente (sin baliza padre asociada)"}
+                for bp in padres_disp:
+                    ic_bp = perfiles_all.get(bp["perfil_equipo"], {}).get("icono", "⚙️")
+                    padres_map_lbl[bp["baliza_id"]] = f"{ic_bp} {bp['equipo']} [{bp['baliza_id']}] — {bp['area']}"
+                padres_opts = list(padres_map_lbl.keys())
+                if st.session_state.get("blz_padre_id") not in padres_opts:
+                    st.session_state["blz_padre_id"] = ""
+                b_padre_id = st.selectbox(
+                    "🔗 Baliza Padre / Gateway Asociada (agrupación en Monitorización y Gestión)",
+                    padres_opts,
+                    format_func=lambda k: padres_map_lbl.get(k, k),
+                    key="blz_padre_id",
+                    help="Asocia este EC-Air o EC-Hydro a la Baliza principal del sistema para mostrarlo desplegable dentro de ella."
+                )
+            else:
+                b_padre_id = ""
+
             st.markdown("**🧩 Módulos de Sensores Habilitados en esta Máquina** *(solo se mostrarán en Monitorización los marcados)*")
             mc1, mc2, mc3, mc4 = st.columns(4)
             m_elec = mc1.checkbox("⚡ Eléctrico 3Φ", disabled=es_nodo_wireless, key="blz_mod_electrico")
@@ -1319,6 +1343,7 @@ def modal_gestion_activos():
                     "ec_air_node_id": b_ec_air_id,
                     "agua_dureza_ca": float(b_dureza_ca),
                     "agua_alcalinidad": float(b_alcalinidad),
+                    "baliza_padre_id": b_padre_id,
                     "es_demo": 0 if not edit_id else (db.get_baliza_by_id(edit_id) or {}).get("es_demo", 0),
                     "activa": 1,
                 }, old_baliza_id=edit_id)
@@ -1330,56 +1355,126 @@ def modal_gestion_activos():
                     st.error(msg_b)
 
         st.divider()
-        st.markdown("**📋 Balizas Registradas en el Portal:**")
+        st.markdown("**📋 Balizas y Sensores Registrados (Agrupados por Sistema / Baliza Padre):**")
         if not balizas_reg:
             st.info("No hay balizas vinculadas todavía. Selecciona un equipo arriba para vincular tu primera baliza o pulsa **'🧪 Cargar 6 Demo'** para presentaciones comerciales.")
         else:
+            # Filtros rápidos para escalar cómodamente a 170+ equipos
+            areas_blz_list = sorted(list({b["area"] for b in balizas_reg if b.get("area")}))
+            fb1, fb2 = st.columns([1.2, 1.8])
+            flt_blz_area = fb1.selectbox("Filtrar por Área", ["Todas las áreas"] + areas_blz_list, key="blz_list_flt_area")
+            flt_blz_q = fb2.text_input("Buscar equipo, ID de baliza o sala", placeholder="Ej. Chiller, EC-AIR, B3P-UNI...", key="blz_list_flt_q").strip().lower()
+
             etiquetas_mod = [
                 ("electrico", "3Φ"), ("analogico", "4-20mA"), ("tanque", "Tanque"),
                 ("rtd", "PT100"), ("vibracion", "Vib"), ("digital", "DI"), ("modbus", "RS-485")
             ]
-            for b in balizas_reg:
-                p_c = db.get_perfil_config(b["perfil_equipo"])
-                mods_act = [lbl for mk, lbl in etiquetas_mod if b["modulos"].get(mk)]
-                mods_str = " · ".join(mods_act) if mods_act else "Solo ambiente SHT40"
-                demo_tag = " `[DEMO]`" if b.get("es_demo", 0) == 1 else ""
-                sala_txt = f" • {b['sala']}" if b.get("sala") else ""
 
-                del_id = f"blz_{b['baliza_id']}"
+            def _render_fila_baliza_cfg(b_item, prefijo=""):
+                p_c = perfiles_all.get(b_item["perfil_equipo"]) or db.get_perfil_config(b_item["perfil_equipo"])
+                mods_act = [lbl for mk, lbl in etiquetas_mod if b_item["modulos"].get(mk)]
+                mods_str = " · ".join(mods_act) if mods_act else "Solo ambiente SHT40"
+                demo_tag = " `[DEMO]`" if b_item.get("es_demo", 0) == 1 else ""
+                sala_txt = f" • {b_item['sala']}" if b_item.get("sala") else ""
+
+                del_id = f"blz_{b_item['baliza_id']}"
                 col_info, col_ed, col_del = st.columns([5.2, 0.7, 0.7], vertical_alignment="center")
-                vfd_m_k = b.get("vfd_marca", "ninguno")
+                vfd_m_k = b_item.get("vfd_marca", "ninguno")
                 vfd_tag = ""
                 if vfd_m_k and vfd_m_k != "ninguno" and vfd_m_k in db.VFD_MARCAS_MODBUS:
-                    vfd_tag = f" | 🎛️ {db.VFD_MARCAS_MODBUS[vfd_m_k]['nombre']} (ID {b.get('modbus_slave_id', 1)})"
-                mh_b = b.get("modo_hardware", "baliza_cableada")
+                    vfd_tag = f" | 🎛️ {db.VFD_MARCAS_MODBUS[vfd_m_k]['nombre']} (ID {b_item.get('modbus_slave_id', 1)})"
+                mh_b = b_item.get("modo_hardware", "baliza_cableada")
                 mh_meta = db.MODOS_HARDWARE_BALIZA.get(mh_b, db.MODOS_HARDWARE_BALIZA["baliza_cableada"])
                 if mh_b == "ec_hydro":
-                    hw_line = f"{mh_meta['icono']} **EC-Hydro BLE 5.0** (Ca²⁺ {b.get('agua_dureza_ca', 120):.0f} • Alc. {b.get('agua_alcalinidad', 110):.0f} mg/L)"
+                    hw_line = f"{mh_meta['icono']} **EC-Hydro BLE 5.0** (Ca²⁺ {b_item.get('agua_dureza_ca', 120):.0f} • Alc. {b_item.get('agua_alcalinidad', 110):.0f} mg/L)"
                 elif mh_b == "ec_air":
-                    hw_line = f"{mh_meta['icono']} **EC-Air BLE 5.0** (1/2 AA 3.6V)"
+                    hw_line = f"{mh_meta['icono']} **EC-Air BLE 5.0** (1/2 AA 3.6V){vfd_tag}"
                 elif mh_b == "hibrido":
-                    ec_pair = f" + {b['ec_air_node_id']}" if b.get("ec_air_node_id") else " + EC-Air BLE"
-                    hw_line = f"{mh_meta['icono']} **Híbrido**{ec_pair} • ⚡ {int(b['voltaje_nom'])}V • CT {b['ct_ratio']}{vfd_tag}"
+                    ec_pair = f" + {b_item['ec_air_node_id']}" if b_item.get("ec_air_node_id") else " + EC-Air BLE"
+                    hw_line = f"{mh_meta['icono']} **Híbrido**{ec_pair} • ⚡ {int(b_item['voltaje_nom'])}V • CT {b_item['ct_ratio']}{vfd_tag}"
                 else:
-                    hw_line = f"{mh_meta['icono']} ⚡ {int(b['voltaje_nom'])}V • CT {b['ct_ratio']}{vfd_tag}"
+                    hw_line = f"{mh_meta['icono']} ⚡ {int(b_item['voltaje_nom'])}V • CT {b_item['ct_ratio']}{vfd_tag}"
                 col_info.markdown(
-                    f"{p_c['icono']} **{b['equipo']}** `{b['baliza_id']}`{demo_tag}  \n"
-                    f"<span style='font-size:12px; color:#475569;'>📍 {b['area']}{sala_txt} | {hw_line} | 🧩 {mods_str}</span>",
+                    f"{prefijo}{p_c['icono']} **{b_item['equipo']}** `{b_item['baliza_id']}`{demo_tag}  \n"
+                    f"<span style='font-size:12px; color:#475569;'>📍 {b_item['area']}{sala_txt} | {hw_line} | 🧩 {mods_str}</span>",
                     unsafe_allow_html=True
                 )
-                if col_ed.button("✏️", key=f"edit_{del_id}", help=f"Editar {b['baliza_id']}"):
-                    st.session_state["blz_load_payload"] = b
+                if col_ed.button("✏️", key=f"edit_{del_id}", help=f"Editar {b_item['baliza_id']}"):
+                    st.session_state["blz_load_payload"] = b_item
                     st.rerun()
-                if col_del.button("🗑️", key=f"btn_{del_id}", help=f"Desvincular {b['baliza_id']}"):
+                if col_del.button("🗑️", key=f"btn_{del_id}", help=f"Desvincular {b_item['baliza_id']}"):
                     st.session_state["confirm_delete"] = del_id
                     st.rerun()
 
-                def _borrar_blz(target_id=b["baliza_id"]):
+                def _borrar_blz(target_id=b_item["baliza_id"]):
                     db.delete_baliza_config(target_id, borrar_telemetria=True)
                     if st.session_state.get("edit_baliza_id") == target_id:
                         st.session_state["edit_baliza_id"] = None
 
-                render_confirmacion_borrado(del_id, f"la baliza '{b['baliza_id']}' ({b['equipo']})", _borrar_blz)
+                render_confirmacion_borrado(del_id, f"la baliza '{b_item['baliza_id']}' ({b_item['equipo']})", _borrar_blz)
+
+            def _match_blz_flt(b_item):
+                if flt_blz_area != "Todas las áreas" and b_item.get("area") != flt_blz_area:
+                    return False
+                if flt_blz_q:
+                    blob_b = f"{b_item.get('baliza_id','')} {b_item.get('equipo','')} {b_item.get('codigo_equipo','')} {b_item.get('area','')} {b_item.get('sala','')}".lower()
+                    if flt_blz_q not in blob_b:
+                        return False
+                return True
+
+            # Construir jerarquía Padre -> Hijos (EC-Air / EC-Hydro) + Independientes
+            padres_ids_validos = {
+                b["baliza_id"].upper() for b in balizas_reg
+                if b.get("modo_hardware") not in ("ec_air", "ec_hydro")
+            }
+            hijos_por_padre = {}
+            padres_list = []
+            independientes_list = []
+            for b in balizas_reg:
+                pid_b = (b.get("baliza_padre_id") or "").strip().upper()
+                if b.get("modo_hardware") in ("ec_air", "ec_hydro"):
+                    if pid_b and pid_b in padres_ids_validos:
+                        hijos_por_padre.setdefault(pid_b, []).append(b)
+                    else:
+                        independientes_list.append(b)
+                else:
+                    padres_list.append(b)
+
+            mostrados_cfg = 0
+            for bp in padres_list:
+                hijos_bp = sorted(
+                    hijos_por_padre.get(bp["baliza_id"].upper(), []),
+                    key=lambda x: (0 if x.get("modo_hardware") == "ec_air" else 1, x["equipo"].lower())
+                )
+                padre_ok = _match_blz_flt(bp)
+                hijos_vis = [h for h in hijos_bp if _match_blz_flt(h)] if (flt_blz_q or flt_blz_area != "Todas las áreas") else hijos_bp
+                if not padre_ok and not hijos_vis:
+                    continue
+                mostrados_cfg += 1
+                p_ic = (perfiles_all.get(bp["perfil_equipo"]) or {}).get("icono", "⚙️")
+                n_h = len(hijos_bp)
+                tag_h = f" • {n_h} sensor{'es' if n_h != 1 else ''} asociado{'s' if n_h != 1 else ''}" if n_h > 0 else " • Baliza única"
+                exp_open = bool(flt_blz_q) or (st.session_state.get("confirm_delete") in ([f"blz_{bp['baliza_id']}"] + [f"blz_{h['baliza_id']}" for h in hijos_bp]))
+                with st.expander(f"{p_ic} {bp['equipo']} [{bp['baliza_id']}]{tag_h} — 📍 {bp['area']}", expanded=exp_open):
+                    _render_fila_baliza_cfg(bp, prefijo="🔌 ")
+                    if hijos_bp:
+                        st.markdown(f"<div style='font-size:11.8px; font-weight:700; color:#0369a1; margin:6px 0 4px 10px;'>↳ Sensores EC-Air / EC-Hydro asociados ({len(hijos_bp)}):</div>", unsafe_allow_html=True)
+                        for h_item in (hijos_vis if (flt_blz_q and not padre_ok) else hijos_bp):
+                            _render_fila_baliza_cfg(h_item, prefijo="↳ ")
+
+            indep_vis = [bi for bi in independientes_list if _match_blz_flt(bi)]
+            if indep_vis:
+                mostrados_cfg += 1
+                exp_ind_open = bool(flt_blz_q) or (len(padres_list) == 0) or any(
+                    st.session_state.get("confirm_delete") == f"blz_{bi['baliza_id']}" for bi in indep_vis
+                )
+                with st.expander(f"📡 Sensores Independientes sin Baliza Padre ({len(indep_vis)})", expanded=exp_ind_open):
+                    st.caption("Puedes editar cualquier sensor (✏️) para asociarlo a una Baliza Padre y agruparlo dentro de ella.")
+                    for bi in indep_vis:
+                        _render_fila_baliza_cfg(bi)
+
+            if mostrados_cfg == 0:
+                st.info("No se encontraron balizas o sensores que coincidan con el filtro de búsqueda.")
 
     elif seccion == "🧩 Perfiles":
         iconos_lista = [ic for ic, _ in db.ICONOS_PERFILES]
@@ -7207,22 +7302,103 @@ def render_dashboard():
                 else:
                     st.info("🔒 Solicita al **Administrador Principal** vincular las balizas IoT en **➕ Activo/Área → 📡 Balizas**.")
             else:
-                # Construir etiquetas únicas para el selector de equipos vinculados
-                conteo_nombres = {}
-                for b in balizas_activas:
-                    conteo_nombres[b["equipo"]] = conteo_nombres.get(b["equipo"], 0) + 1
-
-                perfiles_live = db.get_all_perfiles()
-                opciones_balizas = {}
-                for b in balizas_activas:
-                    ic_b = perfiles_live.get(b["perfil_equipo"], {}).get("icono", "⚙️")
-                    base_lbl = f"{ic_b} {b['equipo']}"
-                    lbl = f"{base_lbl} ({b['baliza_id']})" if conteo_nombres[b["equipo"]] > 1 else base_lbl
-                    opciones_balizas[lbl] = b
-                etiquetas_balizas = list(opciones_balizas.keys())
-
                 # Placeholder del Header (se actualiza con el estado en vivo dentro del fragment)
                 header_slot = st.empty()
+
+                perfiles_live = db.get_all_perfiles()
+                ultimas_tel_map = db.get_ultima_telemetria_por_balizas()
+
+                def _semaforo_nodo_scada(b_obj):
+                    bid_u = b_obj["baliza_id"].upper()
+                    raw_t = ultimas_tel_map.get(bid_u)
+                    if not raw_t:
+                        return "⚪", 0
+                    m_hw_n = db.normalizar_modo_hardware(
+                        b_obj.get("modo_hardware"), b_obj["baliza_id"], b_obj.get("perfil_equipo", "")
+                    )
+                    est_n, _ = db.evaluar_telemetria_rev21(raw_t, modulos=b_obj["modulos"], modo_hardware=m_hw_n, baliza_cfg=b_obj)
+                    if est_n == "ALARMA":
+                        return "🔴", 3
+                    if est_n == "ADVERTENCIA":
+                        return "🟡", 2
+                    return "🟢", 1
+
+                # Agrupar jerarquía Padre -> Hijos (EC-Air / EC-Hydro)
+                padres_validos_live = {
+                    b["baliza_id"].upper() for b in balizas_activas
+                    if b.get("modo_hardware") not in ("ec_air", "ec_hydro")
+                }
+                hijos_live_map = {}
+                principales_live = []
+                for b in balizas_activas:
+                    pid_b = (b.get("baliza_padre_id") or "").strip().upper()
+                    if b.get("modo_hardware") in ("ec_air", "ec_hydro") and pid_b and pid_b in padres_validos_live:
+                        hijos_live_map.setdefault(pid_b, []).append(b)
+                    else:
+                        principales_live.append(b)
+
+                # Filtro por Área y Búsqueda Rápida (para escalar a 170+ equipos sin listas interminables)
+                areas_live_opts = sorted(list({b["area"] for b in balizas_activas if b.get("area")}))
+                if len(areas_live_opts) > 1 or len(balizas_activas) > 6:
+                    mf1, mf2 = st.columns([1.2, 1.8], gap="small")
+                    scada_flt_area = mf1.selectbox(
+                        "Filtrar Área",
+                        ["Todas las áreas"] + areas_live_opts,
+                        label_visibility="collapsed",
+                        key="scada_flt_area"
+                    )
+                    scada_flt_q = mf2.text_input(
+                        "Buscar equipo o sensor",
+                        placeholder="🔍 Buscar sistema, bomba, EC-Air, EC-Hydro o ID...",
+                        label_visibility="collapsed",
+                        key="scada_flt_q"
+                    ).strip().lower()
+                else:
+                    scada_flt_area = "Todas las áreas"
+                    scada_flt_q = ""
+
+                def _match_scada_item(b_obj):
+                    if scada_flt_area != "Todas las áreas" and b_obj.get("area") != scada_flt_area:
+                        return False
+                    if scada_flt_q:
+                        bl = f"{b_obj.get('equipo','')} {b_obj.get('baliza_id','')} {b_obj.get('codigo_equipo','')} {b_obj.get('sala','')} {b_obj.get('area','')}".lower()
+                        if scada_flt_q not in bl:
+                            return False
+                    return True
+
+                principales_filtrados = []
+                for bp in principales_live:
+                    hijos_bp = hijos_live_map.get(bp["baliza_id"].upper(), [])
+                    if _match_scada_item(bp) or any(_match_scada_item(h) for h in hijos_bp):
+                        principales_filtrados.append(bp)
+                if not principales_filtrados:
+                    principales_filtrados = principales_live
+
+                conteo_nombres_p = {}
+                for bp in principales_filtrados:
+                    conteo_nombres_p[bp["equipo"]] = conteo_nombres_p.get(bp["equipo"], 0) + 1
+
+                opciones_principales = {}
+                for bp in principales_filtrados:
+                    hijos_bp = hijos_live_map.get(bp["baliza_id"].upper(), [])
+                    ic_b = perfiles_live.get(bp["perfil_equipo"], {}).get("icono", "⚙️")
+                    sem_p, sev_p = _semaforo_nodo_scada(bp)
+                    max_sev = sev_p
+                    for h_b in hijos_bp:
+                        _, sev_h = _semaforo_nodo_scada(h_b)
+                        if sev_h > max_sev:
+                            max_sev = sev_h
+                    sem_grp = "🔴" if max_sev == 3 else ("🟡" if max_sev == 2 else ("🟢" if max_sev == 1 else "⚪"))
+                    base_lbl = f"{sem_grp} {ic_b} {bp['equipo']}"
+                    if conteo_nombres_p[bp["equipo"]] > 1:
+                        base_lbl = f"{base_lbl} ({bp['baliza_id']})"
+                    if hijos_bp:
+                        lbl = f"{base_lbl} — {len(hijos_bp)} {'sensor' if len(hijos_bp) == 1 else 'sensores'}"
+                    else:
+                        lbl = base_lbl
+                    opciones_principales[lbl] = bp
+
+                etiquetas_principales = list(opciones_principales.keys())
 
                 if is_superadmin:
                     c_sel, c_pause, c_fault, c_cfg = st.columns([2.1, 1.0, 1.1, 0.34], gap="small", vertical_alignment="center")
@@ -7231,12 +7407,47 @@ def render_dashboard():
                     c_cfg = None
 
                 sel_label = c_sel.selectbox(
-                    "Equipo Monitorizado",
-                    etiquetas_balizas,
+                    "Sistema / Equipo Principal",
+                    etiquetas_principales,
                     label_visibility="collapsed",
                     key="scada_eq_selector"
                 )
-                baliza_sel = opciones_balizas[sel_label]
+                baliza_padre_sel = opciones_principales[sel_label]
+                hijos_del_sel = sorted(
+                    hijos_live_map.get(baliza_padre_sel["baliza_id"].upper(), []),
+                    key=lambda x: (0 if x.get("modo_hardware") == "ec_air" else 1, x["equipo"].lower())
+                )
+
+                # Si la baliza seleccionada tiene sensores EC-Air / EC-Hydro asociados, mostrar sub-selector desplegable con semáforo
+                if hijos_del_sel:
+                    sem_p0, _ = _semaforo_nodo_scada(baliza_padre_sel)
+                    ic_p0 = perfiles_live.get(baliza_padre_sel["perfil_equipo"], {}).get("icono", "🔌")
+                    sub_opts = {
+                        f"{sem_p0} 🔌 Baliza Principal — {baliza_padre_sel['equipo']} ({baliza_padre_sel['baliza_id']})": baliza_padre_sel
+                    }
+                    for ch in hijos_del_sel:
+                        sem_ch, _ = _semaforo_nodo_scada(ch)
+                        tag_ch = "📡 EC-Air" if ch.get("modo_hardware") == "ec_air" else "💧 EC-Hydro"
+                        sub_opts[f"{sem_ch} {tag_ch} — {ch['equipo']} ({ch['baliza_id']})"] = ch
+                    sub_keys = list(sub_opts.keys())
+                    # Si el usuario buscó un hijo concreto en el buscador, preseleccionarlo automáticamente
+                    if scada_flt_q and not _match_scada_item(baliza_padre_sel):
+                        match_sub = next((k for k, v in sub_opts.items() if v["baliza_id"] != baliza_padre_sel["baliza_id"] and _match_scada_item(v)), sub_keys[0])
+                        if st.session_state.get("scada_sub_last_q") != (baliza_padre_sel["baliza_id"], scada_flt_q):
+                            st.session_state["scada_sub_selector"] = match_sub
+                            st.session_state["scada_sub_last_q"] = (baliza_padre_sel["baliza_id"], scada_flt_q)
+                    if st.session_state.get("scada_sub_selector") not in sub_keys:
+                        st.session_state["scada_sub_selector"] = sub_keys[0]
+
+                    sub_lbl = st.selectbox(
+                        f"🔗 Nodos asociados a {baliza_padre_sel['equipo']} ({len(sub_keys)} equipos)",
+                        sub_keys,
+                        key="scada_sub_selector"
+                    )
+                    baliza_sel = sub_opts[sub_lbl]
+                else:
+                    baliza_sel = baliza_padre_sel
+
                 sel_baliza_id = baliza_sel["baliza_id"]
                 es_baliza_demo = (int(baliza_sel.get("es_demo", 0)) == 1)
                 sel_modo_hw = db.normalizar_modo_hardware(

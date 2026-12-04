@@ -897,6 +897,7 @@ def _migrar_columnas_balizas(c, db_type):
         ("ec_air_node_id", "TEXT", "''"),
         ("agua_dureza_ca", "REAL", "120.0"),
         ("agua_alcalinidad", "REAL", "110.0"),
+        ("baliza_padre_id", "TEXT", "''"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -1159,7 +1160,8 @@ def init_db():
             modo_hardware TEXT DEFAULT 'baliza_cableada',
             ec_air_node_id TEXT DEFAULT '',
             agua_dureza_ca REAL DEFAULT 120.0,
-            agua_alcalinidad REAL DEFAULT 110.0
+            agua_alcalinidad REAL DEFAULT 110.0,
+            baliza_padre_id TEXT DEFAULT ''
         )
     """)
     _migrar_columnas_balizas(c, db_type)
@@ -2516,6 +2518,7 @@ def get_balizas_config(solo_activas=True):
         d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
         d["agua_dureza_ca"] = float(d.get("agua_dureza_ca") or 120.0)
         d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
+        d["baliza_padre_id"] = (d.get("baliza_padre_id") or "").strip().upper()
         d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
         rows.append(d)
     conn.close()
@@ -2551,6 +2554,7 @@ def get_baliza_by_id(baliza_id):
     d["ec_air_node_id"] = (d.get("ec_air_node_id") or "").strip().upper()
     d["agua_dureza_ca"] = float(d.get("agua_dureza_ca") or 120.0)
     d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
+    d["baliza_padre_id"] = (d.get("baliza_padre_id") or "").strip().upper()
     d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
     return d
 
@@ -2589,6 +2593,9 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
         ec_air_node_id = baliza_id
     agua_dureza_ca = max(1.0, float(cfg_data.get("agua_dureza_ca") or 120.0))
     agua_alcalinidad = max(1.0, float(cfg_data.get("agua_alcalinidad") or 110.0))
+    baliza_padre_id = (cfg_data.get("baliza_padre_id") or "").strip().upper()
+    if modo_hardware not in ("ec_air", "ec_hydro") or baliza_padre_id == baliza_id:
+        baliza_padre_id = ""
 
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -2605,6 +2612,10 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             f"UPDATE telemetria_equipos SET baliza_id = {ph}, codigo_equipo = {ph}, equipo = {ph}, area = {ph}, sala = {ph}, perfil_equipo = {ph} WHERE LOWER(baliza_id) = LOWER({ph})",
             (baliza_id, codigo_equipo, equipo, area, sala, perfil, old_baliza_id.strip())
         )
+        c.execute(
+            f"UPDATE balizas_config SET baliza_padre_id = {ph} WHERE LOWER(baliza_padre_id) = LOWER({ph})",
+            (baliza_id, old_baliza_id.strip())
+        )
     elif not old_baliza_id:
         c.execute(f"SELECT COUNT(*) FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id,))
         if c.fetchone()[0] > 0:
@@ -2616,8 +2627,9 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             baliza_id, codigo_equipo, equipo, area, sala, perfil_equipo,
             voltaje_nom, ct_ratio, pm_intervalo_hrs, horometro_base,
             modulos_json, es_demo, activa, vfd_marca, modbus_slave_id,
-            modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad
-        ) VALUES ({', '.join([ph]*19)})
+            modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad,
+            baliza_padre_id
+        ) VALUES ({', '.join([ph]*20)})
         ON CONFLICT(baliza_id) DO UPDATE SET
             codigo_equipo = excluded.codigo_equipo,
             equipo = excluded.equipo,
@@ -2636,12 +2648,14 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             modo_hardware = excluded.modo_hardware,
             ec_air_node_id = excluded.ec_air_node_id,
             agua_dureza_ca = excluded.agua_dureza_ca,
-            agua_alcalinidad = excluded.agua_alcalinidad
+            agua_alcalinidad = excluded.agua_alcalinidad,
+            baliza_padre_id = excluded.baliza_padre_id
     """, (
         baliza_id, codigo_equipo, equipo, area, sala, perfil,
         voltaje_nom, ct_ratio, pm_intervalo, horometro_base,
         json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id,
-        modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad
+        modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad,
+        baliza_padre_id
     ))
 
     # Si se editó una baliza existente, limpiar su historial previo si cambió de equipo/perfil/voltaje
@@ -2661,6 +2675,7 @@ def delete_baliza_config(baliza_id, borrar_telemetria=True):
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
+    c.execute(f"UPDATE balizas_config SET baliza_padre_id = '' WHERE LOWER(baliza_padre_id) = LOWER({ph})", (baliza_id.strip(),))
     c.execute(f"DELETE FROM balizas_config WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id.strip(),))
     if borrar_telemetria:
         c.execute(f"DELETE FROM telemetria_equipos WHERE LOWER(baliza_id) = LOWER({ph})", (baliza_id.strip(),))
