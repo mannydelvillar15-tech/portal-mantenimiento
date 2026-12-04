@@ -1286,8 +1286,12 @@ def modal_gestion_activos():
             lbl_vib_chk = "📳 Vibración EC-Air (IIS3DWB)" if b_modo_hw in ("ec_air", "hibrido") else "📳 Vibración ISO 20816"
             m_vib = mc5.checkbox(lbl_vib_chk, disabled=(b_modo_hw == "ec_hydro"), key="blz_mod_vibracion")
             m_dig = mc6.checkbox("🔌 Digitales DI1–DI4", disabled=es_nodo_wireless, key="blz_mod_digital")
-            lbl_mod_chk = "💧 Química Agua (pH/ORP/EC/LSI)" if b_modo_hw == "ec_hydro" else ("📡 Salud BLE / FFT / Batería" if b_modo_hw == "ec_air" else ("🔗 RS-485 + Salud EC-Air BLE" if b_modo_hw == "hibrido" else "🔗 Bus RS-485 Modbus"))
-            m_mod = mc7.checkbox(lbl_mod_chk, key="blz_mod_modbus")
+            lbl_mod_chk = "💧 Química Agua (pH/ORP/EC/LSI)" if b_modo_hw == "ec_hydro" else ("📡 Salud BLE / FFT + RS-485 VFD" if b_modo_hw == "ec_air" else ("🔗 RS-485 + Salud EC-Air BLE" if b_modo_hw == "hibrido" else "🔗 Bus RS-485 Modbus"))
+            hlp_mod_chk = (
+                "Habilita la tarjeta de salud BLE/FFT del sensor EC-Air y la lectura del Variador VFD vía RS-485 Modbus de la Baliza Padre."
+                if b_modo_hw == "ec_air" else None
+            )
+            m_mod = mc7.checkbox(lbl_mod_chk, key="blz_mod_modbus", help=hlp_mod_chk)
 
             vfd_keys = list(db.VFD_MARCAS_MODBUS.keys())
             if st.session_state.get("blz_vfd_marca") not in vfd_keys:
@@ -4645,11 +4649,19 @@ def _render_scada_modbus_html(item, perfil_cfg, baliza_cfg=None):
     mb_title_pref = "Bus RS-485 Modbus RTU"
     mb_rx_badge = "• TX/RX ACTIVO"
 
+    vfd_k_cfg = ((baliza_cfg or {}).get("vfd_marca") or "ninguno").strip()
     if modo_hw_mb == "ec_air":
-        mb_title_pref = "Telemetría Inalámbrica BLE 5.0"
-        mb_label = "Diagnóstico Espectral & Salud EC-Air"
-        mb_meta = "Raytac MDBT50-512K (nRF52833) • Trama 24 B CRC8 • Gateway BLE → Supabase"
-        mb_rx_badge = "• BLE 5.0 RX"
+        if vfd_k_cfg != "ninguno" and vfd_k_cfg in db.VFD_MARCAS_MODBUS:
+            vi = db.VFD_MARCAS_MODBUS[vfd_k_cfg]
+            mb_title_pref = "Bus RS-485 Modbus RTU (VFD)"
+            mb_label = f"{vi['nombre']} ({vi['series']})"
+            mb_meta = f"SP3485 / ISO3082 • {vi['baud']} • Slave ID: {int((baliza_cfg or {}).get('modbus_slave_id') or 1):02d} • vía Baliza Padre"
+            mb_rx_badge = "• RS-485 VFD"
+        else:
+            mb_title_pref = "Telemetría Inalámbrica BLE 5.0"
+            mb_label = "Diagnóstico Espectral & Salud EC-Air"
+            mb_meta = "Raytac MDBT50-512K (nRF52833) • Trama 24 B CRC8 • Gateway BLE → Supabase"
+            mb_rx_badge = "• BLE 5.0 RX"
     else:
         if baliza_cfg:
             vfd_k = (baliza_cfg.get("vfd_marca") or "ninguno").strip()
