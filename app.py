@@ -871,91 +871,150 @@ def modal_gestion_activos():
                 st.session_state["master_edit_msg"] = f"✅ Equipo '{eq_name.strip()}' agregado correctamente."
                 st.rerun()
 
-        st.markdown(f"**Equipos Registrados en {area_sel}:**")
-        for idx_eq, eq in enumerate(cfg["equiposPorArea"].get(area_sel, [])):
-            del_id = f"eq_{idx_eq}_{area_sel}_{eq['nombre']}_{eq.get('sala', '')}"
-            edit_key = f"edit_eq_{idx_eq}_{area_sel}"
-            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
-            sala_tag = f" — 📍 *{eq['sala']}*" if eq.get("sala") else ""
-            if mostrar_iot_maestros:
-                p_cfg = db.get_perfil_config(eq.get("perfil", "motor"))
-                ca.write(f"• {p_cfg['icono']} **{eq['nombre']}** `{eq.get('codigo', '')}`{sala_tag} · _{p_cfg['nombre']}_")
-            else:
-                ca.write(f"• 🔧 **{eq['nombre']}** `{eq.get('codigo', '')}`{sala_tag}")
-            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar '{eq['nombre']}'"):
-                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
-                st.session_state["confirm_delete"] = None
-                st.rerun()
-            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar '{eq['nombre']}'"):
-                st.session_state["confirm_delete"] = del_id
-                st.session_state["edit_master_item"] = None
-                st.rerun()
+        st.divider()
+        total_eqs_reg = sum(len(cfg["equiposPorArea"].get(a, [])) for a in base_areas)
+        st.markdown(f"**📋 Equipos Registrados ({total_eqs_reg} equipos en {len(base_areas)} áreas — agrupados por Área):**")
 
-            if st.session_state.get("edit_master_item") == edit_key:
-                with st.container(border=True):
-                    st.caption(f"✏️ Editando **{eq['nombre']}** — Los cambios se sincronizarán automáticamente en tickets, fallas, plan anual y balizas.")
-                    ec_a, ec_s = st.columns(2)
-                    idx_a_cur = base_areas.index(area_sel) if area_sel in base_areas else 0
-                    ed_area = ec_a.selectbox("Área", base_areas, index=idx_a_cur, key=f"inp_eq_area_{edit_key}")
-                    salas_ed_opts = list(cfg["salasPorArea"].get(ed_area, []))
-                    cur_eq_sala = (eq.get("sala") or "").strip()
-                    if cur_eq_sala and cur_eq_sala not in salas_ed_opts and ed_area == area_sel:
-                        salas_ed_opts.append(cur_eq_sala)
-                    opts_sala_full = [""] + salas_ed_opts
-                    idx_s_cur = opts_sala_full.index(cur_eq_sala) if cur_eq_sala in opts_sala_full else 0
-                    ed_sala = ec_s.selectbox(
-                        "Sala / Ubicación",
-                        opts_sala_full,
-                        index=idx_s_cur,
-                        format_func=lambda x: "Todas / Sin sala específica" if x == "" else x,
-                        key=f"inp_eq_sala_{edit_key}"
-                    )
-                    cur_p_key = eq.get("perfil", "motor")
-                    if mostrar_iot_maestros:
-                        ec1, ec2, ec3 = st.columns([1.4, 1.0, 1.3])
-                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
-                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
-                        idx_p_cur = perfil_keys.index(cur_p_key) if cur_p_key in perfil_keys else default_eq_idx
-                        ed_perf = ec3.selectbox(
-                            "Perfil Baliza IoT",
-                            perfil_keys,
-                            index=idx_p_cur,
-                            format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
-                            key=f"inp_eq_perf_{edit_key}"
-                        )
+        if total_eqs_reg == 0:
+            st.info("No hay equipos registrados todavía. Agrega tu primer equipo en el formulario superior.")
+        else:
+            fe1, fe2 = st.columns([1.2, 1.8])
+            flt_eq_area = fe1.selectbox(
+                "Filtrar por Área",
+                ["Todas las áreas"] + base_areas,
+                key="eq_list_flt_area"
+            )
+            flt_eq_q = fe2.text_input(
+                "Buscar equipo, código o sala",
+                placeholder="Ej. Caldera, BOM-01, Compresión...",
+                key="eq_list_flt_q"
+            ).strip().lower()
+
+            areas_iter = base_areas if flt_eq_area == "Todas las áreas" else [flt_eq_area]
+            mostrados_areas = 0
+            cur_edit_item = st.session_state.get("edit_master_item")
+            cur_confirm_del = st.session_state.get("confirm_delete")
+            p_fallback = perfiles_all.get("motor") or db.get_perfil_config("motor")
+
+            for a_nom in areas_iter:
+                eqs_en_area = cfg["equiposPorArea"].get(a_nom, [])
+                eqs_match = []
+                for idx_eq, eq in enumerate(eqs_en_area):
+                    p_obj = perfiles_all.get(eq.get("perfil", "motor")) or p_fallback
+                    if flt_eq_q:
+                        blob_eq = f"{eq.get('nombre','')} {eq.get('codigo','')} {eq.get('sala','')} {a_nom} {p_obj.get('nombre','')}".lower()
+                        if flt_eq_q not in blob_eq:
+                            continue
+                    del_id = f"eq_{idx_eq}_{a_nom}_{eq['nombre']}_{eq.get('sala', '')}"
+                    edit_key = f"edit_eq_{idx_eq}_{a_nom}"
+                    eqs_match.append((idx_eq, eq, p_obj, del_id, edit_key))
+
+                if flt_eq_q and not eqs_match:
+                    continue
+
+                mostrados_areas += 1
+                n_tot_a = len(eqs_en_area)
+                n_vis_a = len(eqs_match)
+                if flt_eq_q:
+                    cnt_lbl = f"{n_vis_a} de {n_tot_a} equipo{'s' if n_tot_a != 1 else ''}"
+                else:
+                    cnt_lbl = f"{n_tot_a} equipo{'s' if n_tot_a != 1 else ''}"
+
+                tiene_accion_abierta = any(
+                    (cur_edit_item == ek or cur_confirm_del == di)
+                    for _, _, _, di, ek in eqs_match
+                )
+                exp_area_open = bool(flt_eq_q) or (flt_eq_area != "Todas las áreas") or tiene_accion_abierta
+
+                with st.expander(f"📍 {a_nom} ({cnt_lbl})", expanded=exp_area_open):
+                    if not eqs_match:
+                        st.caption("Sin equipos registrados en esta área.")
                     else:
-                        ec1, ec2 = st.columns([1.5, 1.0])
-                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
-                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
-                        ed_perf = cur_p_key
-                    b_sv, b_cn = st.columns(2)
-                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
-                        ok_u, msg_u = db.update_equipo_maestro_cascada(
-                            old_area=area_sel,
-                            old_nombre=eq["nombre"],
-                            old_codigo=eq.get("codigo", ""),
-                            old_sala=eq.get("sala", ""),
-                            new_area=ed_area,
-                            new_nombre=ed_nom,
-                            new_codigo=ed_cod,
-                            new_sala=ed_sala,
-                            new_perfil=ed_perf,
-                        )
-                        if ok_u:
-                            st.session_state["edit_master_item"] = None
-                            st.session_state["master_edit_msg"] = f"✅ {msg_u}"
-                            st.rerun()
-                        else:
-                            st.error(msg_u)
-                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
-                        st.session_state["edit_master_item"] = None
-                        st.rerun()
+                        for idx_eq, eq, p_cfg, del_id, edit_key in eqs_match:
+                            ca, c_ed, cb = st.columns([5.0, 0.7, 0.7], vertical_alignment="center")
+                            sala_tag = f" — 📍 *{eq['sala']}*" if eq.get("sala") else ""
+                            cod_tag = f" `{eq['codigo']}`" if eq.get("codigo") else ""
+                            if mostrar_iot_maestros:
+                                ca.write(f"• {p_cfg['icono']} **{eq['nombre']}**{cod_tag}{sala_tag} · _{p_cfg['nombre']}_")
+                            else:
+                                ca.write(f"• 🔧 **{eq['nombre']}**{cod_tag}{sala_tag}")
+                            if c_ed.button("✏️", key=f"btn_ed_{edit_key}", help=f"Editar '{eq['nombre']}'"):
+                                st.session_state["edit_master_item"] = None if st.session_state.get("edit_master_item") == edit_key else edit_key
+                                st.session_state["confirm_delete"] = None
+                                st.rerun()
+                            if cb.button("🗑️", key=f"btn_{del_id}", help=f"Eliminar '{eq['nombre']}'"):
+                                st.session_state["confirm_delete"] = del_id
+                                st.session_state["edit_master_item"] = None
+                                st.rerun()
 
-            def _borrar_eq(a=area_sel, target=eq):
-                cfg["equiposPorArea"][a] = [e for e in cfg["equiposPorArea"][a] if e != target]
-                db.save_config(cfg)
+                            if st.session_state.get("edit_master_item") == edit_key:
+                                with st.container(border=True):
+                                    st.caption(f"✏️ Editando **{eq['nombre']}** — Los cambios se sincronizarán automáticamente en tickets, fallas, plan anual y balizas.")
+                                    ec_a, ec_s = st.columns(2)
+                                    idx_a_cur = base_areas.index(a_nom) if a_nom in base_areas else 0
+                                    ed_area = ec_a.selectbox("Área", base_areas, index=idx_a_cur, key=f"inp_eq_area_{edit_key}")
+                                    salas_ed_opts = list(cfg["salasPorArea"].get(ed_area, []))
+                                    cur_eq_sala = (eq.get("sala") or "").strip()
+                                    if cur_eq_sala and cur_eq_sala not in salas_ed_opts and ed_area == a_nom:
+                                        salas_ed_opts.append(cur_eq_sala)
+                                    opts_sala_full = [""] + salas_ed_opts
+                                    idx_s_cur = opts_sala_full.index(cur_eq_sala) if cur_eq_sala in opts_sala_full else 0
+                                    ed_sala = ec_s.selectbox(
+                                        "Sala / Ubicación",
+                                        opts_sala_full,
+                                        index=idx_s_cur,
+                                        format_func=lambda x: "Todas / Sin sala específica" if x == "" else x,
+                                        key=f"inp_eq_sala_{edit_key}"
+                                    )
+                                    cur_p_key = eq.get("perfil", "motor")
+                                    if mostrar_iot_maestros:
+                                        ec1, ec2, ec3 = st.columns([1.4, 1.0, 1.3])
+                                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
+                                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
+                                        idx_p_cur = perfil_keys.index(cur_p_key) if cur_p_key in perfil_keys else default_eq_idx
+                                        ed_perf = ec3.selectbox(
+                                            "Perfil Baliza IoT",
+                                            perfil_keys,
+                                            index=idx_p_cur,
+                                            format_func=lambda k: f"{perfiles_all[k]['icono']} {perfiles_all[k]['nombre']}",
+                                            key=f"inp_eq_perf_{edit_key}"
+                                        )
+                                    else:
+                                        ec1, ec2 = st.columns([1.5, 1.0])
+                                        ed_nom = ec1.text_input("Nombre del Equipo *", value=eq["nombre"], key=f"inp_eq_nom_{edit_key}")
+                                        ed_cod = ec2.text_input("Código del Equipo", value=eq.get("codigo", ""), key=f"inp_eq_cod_{edit_key}")
+                                        ed_perf = cur_p_key
+                                    b_sv, b_cn = st.columns(2)
+                                    if b_sv.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"save_{edit_key}"):
+                                        ok_u, msg_u = db.update_equipo_maestro_cascada(
+                                            old_area=a_nom,
+                                            old_nombre=eq["nombre"],
+                                            old_codigo=eq.get("codigo", ""),
+                                            old_sala=eq.get("sala", ""),
+                                            new_area=ed_area,
+                                            new_nombre=ed_nom,
+                                            new_codigo=ed_cod,
+                                            new_sala=ed_sala,
+                                            new_perfil=ed_perf,
+                                        )
+                                        if ok_u:
+                                            st.session_state["edit_master_item"] = None
+                                            st.session_state["master_edit_msg"] = f"✅ {msg_u}"
+                                            st.rerun()
+                                        else:
+                                            st.error(msg_u)
+                                    if b_cn.button("❌ Cancelar", use_container_width=True, key=f"cancel_{edit_key}"):
+                                        st.session_state["edit_master_item"] = None
+                                        st.rerun()
 
-            render_confirmacion_borrado(del_id, f"el equipo '{eq['nombre']}'", _borrar_eq)
+                            def _borrar_eq(a=a_nom, target=eq):
+                                cfg["equiposPorArea"][a] = [e for e in cfg["equiposPorArea"][a] if e != target]
+                                db.save_config(cfg)
+
+                            render_confirmacion_borrado(del_id, f"el equipo '{eq['nombre']}'", _borrar_eq)
+
+            if mostrados_areas == 0:
+                st.info("No se encontraron equipos que coincidan con el filtro de búsqueda.")
 
     elif seccion == "📡 Balizas":
         # Inicializar o cargar formulario ANTES de dibujar los widgets
