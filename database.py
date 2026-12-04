@@ -528,6 +528,16 @@ DEFAULT_SALAS_POR_AREA = {
 }
 
 NOMBRES_MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
+ANIOS_PORTAL = [str(y) for y in range(2025, 2031)]
+
+
+def get_anios_disponibles(matriz=None):
+    """Retorna la lista ordenada de años habilitados en el portal (2025–2030 + cualquier año con datos)."""
+    anios_set = set(ANIOS_PORTAL)
+    anios_set.add(str(datetime.now().year))
+    if isinstance(matriz, dict):
+        anios_set.update(str(k) for k in matriz.keys() if str(k).strip())
+    return sorted(anios_set)
 
 
 
@@ -1034,7 +1044,7 @@ def init_db():
     c.execute("SELECT COUNT(*) FROM matriz_solicitudes")
     if c.fetchone()[0] == 0:
         areas = list(DEFAULT_EQUIPOS_POR_AREA.keys())
-        for anio in ['2025', '2026']:
+        for anio in ANIOS_PORTAL:
             for mes in NOMBRES_MESES:
                 for area in areas:
                     c.execute(f"""
@@ -1845,7 +1855,7 @@ def add_area_to_matriz(nombre_area):
     c = conn.cursor()
     ph = _ph(db_type)
     c.execute("SELECT DISTINCT anio FROM matriz_solicitudes")
-    anios = [r[0] for r in c.fetchall()] or ['2025', '2026']
+    anios = sorted(list(set([r[0] for r in c.fetchall()] + ANIOS_PORTAL)))
     for anio in anios:
         for mes in NOMBRES_MESES:
             if db_type == "postgres":
@@ -3450,6 +3460,50 @@ def get_historico_telemetria_por_baliza(baliza_id, limite=20):
     rows = [_hidratar_telemetria_row(dict(zip(cols, r))) for r in c.fetchall()]
     conn.close()
     return list(reversed(rows))
+
+
+def get_telemetria_export(baliza_id=None, limite=1000, anio=None, mes_num=None):
+    """Retorna registros de telemetría (de todas las balizas o de una específica), opcionalmente filtrados por año y mes."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    lim = max(1, min(10000, int(limite or 1000)))
+    conds = []
+    params = []
+
+    if baliza_id and str(baliza_id).strip():
+        conds.append(f"LOWER(baliza_id) = LOWER({ph})")
+        params.append(str(baliza_id).strip())
+
+    if anio:
+        anio_i = int(str(anio).strip())
+        if mes_num:
+            m_i = int(mes_num)
+            ini_dt = datetime(anio_i, m_i, 1, tzinfo=timezone.utc)
+            fin_dt = datetime(anio_i + (1 if m_i == 12 else 0), 1 if m_i == 12 else m_i + 1, 1, tzinfo=timezone.utc)
+        else:
+            ini_dt = datetime(anio_i, 1, 1, tzinfo=timezone.utc)
+            fin_dt = datetime(anio_i + 1, 1, 1, tzinfo=timezone.utc)
+
+        if db_type == "postgres":
+            conds.append(f"recibido_en >= {ph} AND recibido_en < {ph}")
+            params.extend([ini_dt, fin_dt])
+        else:
+            pref = f"{anio_i:04d}-{int(mes_num):02d}" if mes_num else f"{anio_i:04d}-"
+            conds.append(f"recibido_en LIKE {ph}")
+            params.append(f"{pref}%")
+
+    where_sql = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(f"""
+        SELECT * FROM telemetria_equipos
+        {where_sql}
+        ORDER BY id DESC
+        LIMIT {ph}
+    """, tuple(params + [lim]))
+    cols = [desc[0] for desc in c.description]
+    rows = [_hidratar_telemetria_row(dict(zip(cols, r))) for r in c.fetchall()]
+    conn.close()
+    return rows
 
 
 def _plantillas_equipos_demo(forzar_falla=False):
@@ -5958,6 +6012,23 @@ def get_produccion_bloqueos(anio, mes):
     return rows
 
 
+def get_produccion_bloqueos_anio(anio):
+    """Retorna todos los bloqueos de Producción registrados en un año completo."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        SELECT id, anio, mes, fecha, hora_inicio, hora_fin, area, sala, codigo_equipo, equipo, actividad, origen_formato
+        FROM produccion_bloqueos
+        WHERE anio = {ph}
+        ORDER BY fecha ASC, hora_inicio ASC, id ASC
+    """, (str(anio),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
 def _bloqueo_aplica_a_equipo(bloq, item, bloquear_por_sala=False):
     """Determina si una ventana ocupada de Producción bloquea al equipo indicado del Plan."""
     b_cod = (bloq.get("codigo_equipo") or "").strip().lower()
@@ -8326,6 +8397,18 @@ def get_documentos_equipo(equipo, codigo_equipo=""):
             f"SELECT * FROM equipos_documentos WHERE LOWER(equipo) = LOWER({ph}) ORDER BY id DESC",
             (equipo.strip(),)
         )
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_all_documentos_equipos(limite=500):
+    """Retorna todos los documentos adjuntos en Hojas de Vida de equipos."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM equipos_documentos ORDER BY id DESC LIMIT {ph}", (int(limite),))
     cols = [desc[0] for desc in c.description]
     rows = [dict(zip(cols, r)) for r in c.fetchall()]
     conn.close()

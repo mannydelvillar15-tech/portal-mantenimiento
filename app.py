@@ -2834,37 +2834,231 @@ def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None):
     )
 
 
-@st.dialog("📊 Centro de Exportación Nativo (XLSX + Gráficos)", width="large")
+def _build_excel_multihoja_buffer(hojas_lista):
+    """
+    Genera un libro Excel (.xlsx) profesional con múltiples hojas estilizadas
+    (encabezado azul marino, filas alternadas, bordes suaves, panel congelado, autofiltro y ancho automático).
+    hojas_lista: lista de tuplas (nombre_hoja, headers, rows)
+    """
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    first = True
+    fill_hdr = PatternFill(start_color="0F294A", end_color="0F294A", fill_type="solid")
+    fill_zebra = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    font_hdr = Font(name="Calibri", size=10.5, bold=True, color="FFFFFF")
+    font_cell = Font(name="Calibri", size=10, color="0F172A")
+    side_thin = Side(border_style="thin", color="CBD5E1")
+    border_cell = Border(left=side_thin, right=side_thin, top=side_thin, bottom=side_thin)
+    align_hdr = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    align_cell = Alignment(horizontal="left", vertical="center")
+
+    usados = set()
+    for nombre_raw, headers, rows in hojas_lista:
+        clean_name = re.sub(r"[\\/*?:\[\]]", "_", str(nombre_raw or "Hoja")).strip()[:31] or "Hoja"
+        base_n = clean_name
+        suf = 2
+        while clean_name in usados:
+            clean_name = f"{base_n[:28]}_{suf}"
+            suf += 1
+        usados.add(clean_name)
+
+        ws = wb.active if first else wb.create_sheet(title=clean_name)
+        if first:
+            ws.title = clean_name
+            first = False
+
+        ws.append(list(headers))
+        ws.row_dimensions[1].height = 26
+        for c_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=c_idx)
+            cell.fill = fill_hdr
+            cell.font = font_hdr
+            cell.alignment = align_hdr
+            cell.border = border_cell
+
+        if rows:
+            for r_i, row_vals in enumerate(rows, start=2):
+                safe_row = [("" if v is None else v) for v in row_vals]
+                ws.append(safe_row)
+                for c_idx in range(1, len(headers) + 1):
+                    cell = ws.cell(row=r_i, column=c_idx)
+                    cell.font = font_cell
+                    cell.alignment = align_cell
+                    cell.border = border_cell
+                    if r_i % 2 == 1:
+                        cell.fill = fill_zebra
+
+        ws.freeze_panes = "A2"
+        if headers:
+            last_col = get_column_letter(len(headers))
+            last_row = max(1, len(rows) + 1)
+            ws.auto_filter.ref = f"A1:{last_col}{last_row}"
+            for c_idx, h_val in enumerate(headers, start=1):
+                max_len = len(str(h_val or ""))
+                for row_vals in rows[:200]:
+                    if c_idx - 1 < len(row_vals) and row_vals[c_idx - 1] is not None:
+                        max_len = max(max_len, len(str(row_vals[c_idx - 1])))
+                ws.column_dimensions[get_column_letter(c_idx)].width = min(46, max(12, max_len + 3))
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _preparar_filas_telemetria_excel(tel_rows, balizas_map):
+    headers = [
+        "ID Trama", "Recibido (UTC)", "Hora Trama", "Baliza / Nodo ID", "Cód. Equipo", "Equipo",
+        "Área", "Sala", "Perfil", "Estado",
+        "V-L1 (V)", "V-L2 (V)", "V-L3 (V)", "V Prom (V)", "Desb. V (%)",
+        "I-L1 (A)", "I-L2 (A)", "I-L3 (A)", "I Prom (A)", "Desb. I (%)",
+        "Potencia (kW)", "Factor Pot.", "Frecuencia (Hz)", "Energía Acum. (kWh)",
+        "Horómetro (hrs)", "Arranques/h", "Vibración RMS (mm/s)",
+        "PT100-1 / T. Motor-Agua (°C)", "PT100-2 / T. PCB (°C)",
+        "Temp. Tablero (°C)", "Humedad Tablero (%)", "Punto Rocío (°C)",
+        "pH", "ORP (mV)", "Conductividad (µS/cm)", "TDS (ppm)", "LSI", "RSI",
+        "VFD / Modbus / BLE", "Alertas"
+    ]
+    rows = []
+    for t in tel_rows:
+        bid_u = str(t.get("baliza_id") or "").strip().upper()
+        b_cfg = balizas_map.get(bid_u)
+        m_hw = db.normalizar_modo_hardware(
+            (b_cfg or {}).get("modo_hardware"), bid_u, t.get("perfil_equipo", "")
+        )
+        ph_v = orp_v = ec_v = tds_v = lsi_v = rsi_v = ""
+        if m_hw == "ec_hydro":
+            hd = db.parsear_datos_ec_hydro(t, baliza_cfg=b_cfg)
+            ph_v = hd["ph"] if hd["ph"] is not None else ""
+            orp_v = hd["orp_mv"] if hd["orp_mv"] is not None else ""
+            ec_v = hd["ec_us_cm"] if hd["ec_us_cm"] is not None else ""
+            tds_v = hd["tds_ppm"] if hd["tds_ppm"] is not None else ""
+            if hd.get("lsi_info"):
+                lsi_v = hd["lsi_info"]["lsi"]
+                rsi_v = hd["lsi_info"]["rsi"]
+
+        mb = t.get("modbus_data") or {}
+        mb_str = " | ".join(f"{k}: {v}" for k, v in mb.items()) if isinstance(mb, dict) and mb else ""
+        als = t.get("alertas") or []
+        al_str = " ; ".join(str(x) for x in als) if isinstance(als, list) and als else ""
+
+        rows.append([
+            t.get("id", ""), t.get("recibido_en", ""), t.get("timestamp", ""),
+            t.get("baliza_id", ""), t.get("codigo_equipo", ""), t.get("equipo", ""),
+            t.get("area", ""), t.get("sala", ""), t.get("perfil_equipo", ""), t.get("estado", ""),
+            t.get("v_l1_l2", 0.0), t.get("v_l2_l3", 0.0), t.get("v_l3_l1", 0.0), t.get("voltaje_prom", 0.0), t.get("desequilibrio_v_pct", 0.0),
+            t.get("i_l1", 0.0), t.get("i_l2", 0.0), t.get("i_l3", 0.0), t.get("corriente_prom", 0.0), t.get("desbalance_i_pct", 0.0),
+            t.get("potencia_kw", 0.0), t.get("factor_potencia", 0.0), t.get("frecuencia_hz", 60.0), t.get("kwh_acum", 0.0),
+            t.get("horometro_hrs", 0.0), t.get("arranques_hr", 0), t.get("vibracion_rms", 0.0),
+            t.get("pt100_1", 0.0), t.get("pt100_2", 0.0),
+            t.get("temp_tablero", 0.0), t.get("humedad_tablero", 0.0), t.get("punto_rocio", 0.0),
+            ph_v, orp_v, ec_v, tds_v, lsi_v, rsi_v,
+            mb_str, al_str
+        ])
+    return headers, rows
+
+
+def _idx_anio_actual(lista_anios):
+    """Retorna el índice del año actual en lista_anios (o el último si no está)."""
+    cur_y = str(datetime.now().year)
+    if cur_y in lista_anios:
+        return lista_anios.index(cur_y)
+    return max(0, len(lista_anios) - 1)
+
+
+def _match_fecha_periodo(fecha_raw, sel_year, sel_mes_num):
+    """Evalúa si una fecha en formato ISO (YYYY-MM-DD...) o dd/mm/YYYY pertenece al año y mes elegidos."""
+    s = str(fecha_raw or "").strip()
+    if not s:
+        return False
+    y_str = str(sel_year).strip()
+    # Formato ISO: YYYY-MM-DD o YYYY-MM-DD HH:MM
+    if len(s) >= 4 and s[:4].isdigit() and (len(s) == 4 or s[4] in ("-", "/")):
+        if s[:4] != y_str:
+            return False
+        if sel_mes_num is None:
+            return True
+        return len(s) >= 7 and s[5:7] == f"{int(sel_mes_num):02d}"
+    # Formato latino: dd/mm/YYYY
+    m_lat = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})", s)
+    if m_lat:
+        if m_lat.group(3) != y_str:
+            return False
+        if sel_mes_num is None:
+            return True
+        return int(m_lat.group(2)) == int(sel_mes_num)
+    return False
+
+
+@st.dialog("📊 Centro de Exportación Integral (Excel .xlsx + Gráficos)", width="large")
 def modal_exportar_excel():
     matriz = db.get_matriz_solicitudes()
     cfg = db.get_config()
     base_areas = list(cfg["equiposPorArea"].keys())
-    anios = sorted(list(matriz.keys()))
-    sel_year = st.selectbox("Año de Exportación Base", anios, index=len(anios)-1)
+    anios = db.get_anios_disponibles(matriz)
 
-    t_activos = db.get_tickets("Abierto")
-    t_resueltos = db.get_tickets("Cerrado")
-    fallas = db.get_historial_fallas()
+    fc1, fc2 = st.columns([1.0, 1.2])
+    sel_year = fc1.selectbox("📅 Año a Exportar", anios, index=_idx_anio_actual(anios), key="exp_sel_year")
+    opts_mes_exp = ["Todos (Año completo)"] + logic.NOMBRES_MESES
+    sel_mes = fc2.selectbox("🗓️ Mes a Exportar", opts_mes_exp, index=0, key="exp_sel_mes")
 
-    st.markdown("### 1. Reportes de Datos Principales")
-    c1, c2 = st.columns(2)
+    es_todo_anio = (sel_mes == "Todos (Año completo)")
+    sel_mes_num = None if es_todo_anio else db.mes_a_numero(sel_mes)
+    periodo_tag = f"{sel_year}" if es_todo_anio else f"{sel_mes}_{sel_year}"
+    periodo_lbl = f"Todo el año {sel_year}" if es_todo_anio else f"{sel_mes} {sel_year}"
 
-    with c1:
-        h1 = ['Código Ticket', 'Fecha Ingreso', 'Hora Ingreso', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Departamento', 'Solicitante', 'Descripción']
-        r1 = [[t['codigo'], t['fecha_visual'], t['hora_visual'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['origen'], t['solicitante'], t['descripcion']] for t in t_activos]
-        st.download_button("📥 1. Solicitudes Activas (.xlsx)", charts.build_excel_buffer(h1, r1, "Activas"), "Solicitudes_Activas.xlsx", use_container_width=True)
+    # Invalidar buffer del respaldo completo si cambió el periodo elegido
+    if st.session_state.get("exp_full_xlsx_period") != periodo_tag:
+        st.session_state.pop("exp_full_xlsx_bytes", None)
+        st.session_state.pop("exp_full_xlsx_name", None)
+        st.session_state["exp_full_xlsx_period"] = periodo_tag
 
-        h3 = ['Año', 'Mes', 'Área', 'Creadas', 'Resueltas', 'Pendientes']
-        r3 = []
-        for a in anios:
-            for m in logic.NOMBRES_MESES:
-                for item in matriz.get(a, {}).get(m, []):
-                    cre = item.get('creadas', 0)
-                    res = item.get('resueltas', 0)
-                    r3.append([a, m, item['area'], cre, res, max(0, cre - res)])
-        st.download_button("📥 3. Matriz General Solicitudes (.xlsx)", charts.build_excel_buffer(h3, r3, "Matriz_General"), "Matriz_Solicitudes_General.xlsx", use_container_width=True)
+    st.caption(
+        f"🔎 **Periodo activo de exportación:** `{periodo_lbl}` — Todos los reportes con fecha/mes se filtrarán automáticamente a este periodo "
+        "(los catálogos maestros como Equipos, Balizas, Repuestos, Técnicos y Usuarios exportan el estado actual)."
+    )
 
-        h5 = [f"Área \\ Mes ({sel_year})"] + logic.NOMBRES_MESES
+    # Filtrar datasets principales por Año y Mes seleccionados
+    t_activos = [
+        t for t in db.get_tickets("Abierto")
+        if str(t.get("anio")) == str(sel_year) and (es_todo_anio or t.get("mes") == sel_mes)
+    ]
+    t_resueltos = [
+        t for t in db.get_tickets("Cerrado")
+        if str(t.get("anio")) == str(sel_year) and (es_todo_anio or t.get("mes") == sel_mes)
+    ]
+    fallas = [
+        f for f in db.get_historial_fallas()
+        if str(f.get("anio")) == str(sel_year) and (es_todo_anio or f.get("mes") == sel_mes)
+    ]
+    balizas_all = db.get_balizas_config(solo_activas=False)
+    balizas_map = {str(b["baliza_id"]).strip().upper(): b for b in balizas_all}
+
+    # Preparar datasets reutilizables entre las pestañas y el Respaldo Completo
+    h1 = ['Código Ticket', 'Fecha Ingreso', 'Hora Ingreso', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Departamento', 'Solicitante', 'Descripción']
+    r1 = [[t['codigo'], t['fecha_visual'], t['hora_visual'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['origen'], t['solicitante'], t['descripcion']] for t in t_activos]
+
+    h2 = ['Código Ticket', 'Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Tipo Tarea', 'Tipo Falla', 'Tiempo Total', 'Técnico', 'Acción Tomada']
+    r2 = [[t['codigo'], t['mes'], t['anio'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['tipo_tarea'], t['tipo_falla'], t['tiempo_total'], t['tecnico'], t.get('accion_tomada', '')] for t in t_resueltos]
+
+    meses_eval = logic.NOMBRES_MESES if es_todo_anio else [sel_mes]
+    h3 = ['Año', 'Mes', 'Área', 'Creadas', 'Resueltas', 'Pendientes', 'Prev. Prog.', 'Prev. Real.', 'Corr. Real.']
+    r3 = []
+    for m in meses_eval:
+        for item in matriz.get(sel_year, {}).get(m, []):
+            cre = item.get('creadas', 0)
+            res = item.get('resueltas', 0)
+            r3.append([sel_year, m, item['area'], cre, res, max(0, cre - res), item.get('prevProgramados', 0), item.get('prevRealizados', 0), item.get('corrRealizados', 0)])
+
+    h4 = ['Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Detalle / Falla', 'Cant. Averías', 'Tiempo Perdido (hrs)', 'Impacto']
+    r4 = [[f['mes'], f['anio'], f['area'], f['sala'], f['equipo'], f['codigo_equipo'], f['detalle'], f['averias'], f['tiempo'], f['impacto']] for f in fallas]
+
+    if es_todo_anio:
+        h5 = [f"Área \ Mes ({sel_year})"] + logic.NOMBRES_MESES
         r5 = []
         for area in base_areas:
             row = [area]
@@ -2873,59 +3067,308 @@ def modal_exportar_excel():
                 prog, real = d.get('prevProgramados', 0), d.get('prevRealizados', 0)
                 row.append(f"{round((real/prog)*100)}% ({real}/{prog})" if prog > 0 else "N/A")
             r5.append(row)
-        st.download_button(f"📥 5. Matriz Cumplimiento PMP {sel_year} (.xlsx)", charts.build_excel_buffer(h5, r5, "Matriz_PMP"), f"Matriz_Cumplimiento_PMP_{sel_year}.xlsx", use_container_width=True)
-
-    with c2:
-        h2 = ['Código Ticket', 'Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Tipo Tarea', 'Tipo Falla', 'Tiempo Total', 'Técnico']
-        r2 = [[t['codigo'], t['mes'], t['anio'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['tipo_tarea'], t['tipo_falla'], t['tiempo_total'], t['tecnico']] for t in t_resueltos]
-        st.download_button("📥 2. Solicitudes Resueltas (.xlsx)", charts.build_excel_buffer(h2, r2, "Resueltas"), "Solicitudes_Resueltas.xlsx", use_container_width=True)
-
-        h4 = ['Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Detalle / Falla', 'Cant. Averías', 'Tiempo Perdido (hrs)', 'Impacto']
-        r4 = [[f['mes'], f['anio'], f['area'], f['sala'], f['equipo'], f['codigo_equipo'], f['detalle'], f['averias'], f['tiempo'], f['impacto']] for f in fallas]
-        st.download_button("📥 4. Registro Detallado de Averías (.xlsx)", charts.build_excel_buffer(h4, r4, "Averias"), "Registro_Detallado_Averias.xlsx", use_container_width=True)
-
-    st.markdown("### 2. Reportes Visuales (Tabla + Gráfico Nativo de Excel)")
-    g1, g2 = st.columns(2)
-    with g1:
-        hg1 = ['Mes', 'Creadas', 'Resueltas', 'Pendientes']
-        rg1 = []
-        for m in logic.NOMBRES_MESES:
-            items = matriz.get(sel_year, {}).get(m, [])
-            cre = sum(x.get('creadas', 0) for x in items)
-            res = sum(x.get('resueltas', 0) for x in items)
-            rg1.append([m, cre, res, max(0, cre - res)])
-        st.download_button(f"📊 6. Gráfico Tendencia Mensual {sel_year}", charts.build_excel_buffer(hg1, rg1, "Tendencia", "bar", f"Tendencia Mensual {sel_year}"), f"Grafico_Tendencia_Mensual_{sel_year}.xlsx", use_container_width=True)
-
-        hg3 = ['Mes', 'Prev. Prog.', 'Prev. Real.', 'Cumplimiento (%)']
-        rg3 = []
-        for m in logic.NOMBRES_MESES:
-            items = matriz.get(sel_year, {}).get(m, [])
-            prog = sum(x.get('prevProgramados', 0) for x in items)
-            real = sum(x.get('prevRealizados', 0) for x in items)
-            rg3.append([m, prog, real, round((real/prog)*100) if prog > 0 else 0])
-        st.download_button(f"📊 8. Gráfico Tendencia Global PMP {sel_year}", charts.build_excel_buffer(hg3, rg3, "PMP_Global", "bar", f"Cumplimiento PMP {sel_year}"), f"Grafico_Tendencia_Global_PMP_{sel_year}.xlsx", use_container_width=True)
-
-    with g2:
-        hg2 = ['Área', 'Creadas', 'Resueltas', 'Pendientes']
-        rg2 = []
+    else:
+        h5 = [f"Área ({sel_mes} {sel_year})", "Prev. Programados", "Prev. Realizados", "Pendientes (Backlog)", "Cumplimiento (%)"]
+        r5 = []
         for area in base_areas:
-            cre = sum(next((x.get('creadas', 0) for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), 0) for m in logic.NOMBRES_MESES)
-            res = sum(next((x.get('resueltas', 0) for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), 0) for m in logic.NOMBRES_MESES)
-            rg2.append([area, cre, res, max(0, cre - res)])
-        st.download_button(f"📊 7. Gráfico Distribución por Área {sel_year}", charts.build_excel_buffer(hg2, rg2, "Por_Area", "bar", f"Distribución por Área {sel_year}"), f"Grafico_Distribucion_Area_{sel_year}.xlsx", use_container_width=True)
+            d = next((x for x in matriz.get(sel_year, {}).get(sel_mes, []) if x['area'] == area), {})
+            prog, real = d.get('prevProgramados', 0), d.get('prevRealizados', 0)
+            r5.append([area, prog, real, max(0, prog - real), f"{round((real/prog)*100)}%" if prog > 0 else "N/A"])
 
-        hg4 = ['Mes'] + base_areas
-        rg4 = []
-        for m in logic.NOMBRES_MESES:
-            row = [m]
+    tab_tkt, tab_iot, tab_plan, tab_all = st.tabs([
+        "🎫 Tickets, Fallas y Gráficos",
+        "📡 Telemetría IoT y Alarmas",
+        "🗓️ Plan, Repuestos y Calidad",
+        "📦 Maestros, Auditoría y Respaldo",
+    ])
+
+    # ------------------------------------------------------------------
+    # TAB 1: TICKETS, FALLAS Y GRÁFICOS NATIVOS DE EXCEL
+    # ------------------------------------------------------------------
+    with tab_tkt:
+        st.markdown(f"#### 1. Reportes de Datos Principales ({periodo_lbl})")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.download_button(f"📥 1. Solicitudes Activas ({len(r1)})", charts.build_excel_buffer(h1, r1, "Activas"), f"Solicitudes_Activas_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_1")
+            st.download_button(f"📥 3. Matriz Solicitudes ({periodo_lbl})", charts.build_excel_buffer(h3, r3, "Matriz_General"), f"Matriz_Solicitudes_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_3")
+            st.download_button(f"📥 5. Cumplimiento PMP ({periodo_lbl})", charts.build_excel_buffer(h5, r5, "Matriz_PMP"), f"Cumplimiento_PMP_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_5")
+        with c2:
+            st.download_button(f"📥 2. Solicitudes Resueltas ({len(r2)})", charts.build_excel_buffer(h2, r2, "Resueltas"), f"Solicitudes_Resueltas_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_2")
+            st.download_button(f"📥 4. Registro Detallado de Averías ({len(r4)})", charts.build_excel_buffer(h4, r4, "Averias"), f"Registro_Averias_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_4")
+
+        st.markdown(f"#### 2. Reportes Visuales (Tabla + Gráfico Nativo de Excel)")
+        g1, g2 = st.columns(2)
+        with g1:
+            hg1 = ['Mes', 'Creadas', 'Resueltas', 'Pendientes']
+            rg1 = []
+            for m in logic.NOMBRES_MESES:
+                items = matriz.get(sel_year, {}).get(m, [])
+                cre = sum(x.get('creadas', 0) for x in items)
+                res = sum(x.get('resueltas', 0) for x in items)
+                rg1.append([m, cre, res, max(0, cre - res)])
+            st.download_button(f"📊 6. Gráfico Tendencia Mensual {sel_year}", charts.build_excel_buffer(hg1, rg1, "Tendencia", "bar", f"Tendencia Mensual {sel_year}"), f"Grafico_Tendencia_Mensual_{sel_year}.xlsx", use_container_width=True, key="exp_dl_6")
+
+            hg3 = ['Mes', 'Prev. Prog.', 'Prev. Real.', 'Cumplimiento (%)']
+            rg3 = []
+            for m in logic.NOMBRES_MESES:
+                items = matriz.get(sel_year, {}).get(m, [])
+                prog = sum(x.get('prevProgramados', 0) for x in items)
+                real = sum(x.get('prevRealizados', 0) for x in items)
+                rg3.append([m, prog, real, round((real/prog)*100) if prog > 0 else 0])
+            st.download_button(f"📊 8. Gráfico Tendencia Global PMP {sel_year}", charts.build_excel_buffer(hg3, rg3, "PMP_Global", "bar", f"Cumplimiento PMP {sel_year}"), f"Grafico_Tendencia_Global_PMP_{sel_year}.xlsx", use_container_width=True, key="exp_dl_8")
+
+        with g2:
+            hg2 = ['Área', 'Creadas', 'Resueltas', 'Pendientes']
+            rg2 = []
             for area in base_areas:
-                d = next((x for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), {})
-                prog, real = d.get('prevProgramados', 0), d.get('prevRealizados', 0)
-                row.append(round((real/prog)*100) if prog > 0 else 0)
-            rg4.append(row)
-        st.download_button(f"📈 9. Gráfica Líneas Evolución PMP {sel_year}", charts.build_excel_buffer(hg4, rg4, "Lineas_PMP", "line", f"Evolución PMP por Área {sel_year}"), f"Grafica_Lineas_PMP_{sel_year}.xlsx", use_container_width=True)
+                cre = sum(next((x.get('creadas', 0) for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), 0) for m in meses_eval)
+                res = sum(next((x.get('resueltas', 0) for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), 0) for m in meses_eval)
+                rg2.append([area, cre, res, max(0, cre - res)])
+            st.download_button(f"📊 7. Gráfico Distribución por Área ({periodo_lbl})", charts.build_excel_buffer(hg2, rg2, "Por_Area", "bar", f"Distribución por Área ({periodo_lbl})"), f"Grafico_Distribucion_Area_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_7")
 
+            hg4 = ['Mes'] + base_areas
+            rg4 = []
+            for m in logic.NOMBRES_MESES:
+                row = [m]
+                for area in base_areas:
+                    d = next((x for x in matriz.get(sel_year, {}).get(m, []) if x['area'] == area), {})
+                    prog, real = d.get('prevProgramados', 0), d.get('prevRealizados', 0)
+                    row.append(round((real/prog)*100) if prog > 0 else 0)
+                rg4.append(row)
+            st.download_button(f"📈 9. Gráfica Líneas Evolución PMP {sel_year}", charts.build_excel_buffer(hg4, rg4, "Lineas_PMP", "line", f"Evolución PMP por Área {sel_year}"), f"Grafica_Lineas_PMP_{sel_year}.xlsx", use_container_width=True, key="exp_dl_9")
 
+    # ------------------------------------------------------------------
+    # TAB 2: TELEMETRÍA IOT (BALIZAS, EC-AIR, EC-HYDRO) Y ALARMAS
+    # ------------------------------------------------------------------
+    with tab_iot:
+        st.markdown(f"#### 📡 Telemetría en Vivo e Histórica ({periodo_lbl})")
+        opts_blz_exp = {"ALL": f"Todas las balizas y sensores ({len(balizas_all)})"}
+        for b in balizas_all:
+            opts_blz_exp[b["baliza_id"]] = f"{b['equipo']} [{b['baliza_id']}] — {b['area']}"
+        ic1, ic2 = st.columns([2.1, 0.9])
+        sel_blz_exp = ic1.selectbox(
+            "Filtrar equipo / nodo IoT",
+            list(opts_blz_exp.keys()),
+            format_func=lambda k: opts_blz_exp[k],
+            key="exp_tel_blz_sel"
+        )
+        lim_tel_exp = ic2.selectbox("Máx. lecturas", [200, 500, 1000, 2500, 5000], index=1, key="exp_tel_lim")
+
+        tel_rows = db.get_telemetria_export(
+            baliza_id=None if sel_blz_exp == "ALL" else sel_blz_exp,
+            limite=int(lim_tel_exp),
+            anio=sel_year,
+            mes_num=sel_mes_num,
+        )
+        h_tel, r_tel = _preparar_filas_telemetria_excel(tel_rows, balizas_map)
+        fname_tel = f"Telemetria_IoT_Todas_{periodo_tag}.xlsx" if sel_blz_exp == "ALL" else f"Telemetria_IoT_{sel_blz_exp}_{periodo_tag}.xlsx"
+
+        # Catálogo de balizas y jerarquía Padre -> Hijo
+        h_blz = [
+            "Baliza / Nodo ID", "Baliza Padre", "Equipo", "Cód. Equipo", "Área", "Sala",
+            "Arquitectura Hardware", "Perfil", "Voltaje Nom. (V)", "CT Ratio",
+            "Marca VFD", "Slave ID", "Dureza Ca²⁺ (mg/L)", "Alcalinidad (mg/L)",
+            "Intervalo PM (hrs)", "Horómetro Base", "Módulos Activos", "Demo"
+        ]
+        r_blz = []
+        for b in balizas_all:
+            mods_on = ", ".join(k for k, v in (b.get("modulos") or {}).items() if v)
+            r_blz.append([
+                b["baliza_id"], b.get("baliza_padre_id") or "Independiente",
+                b["equipo"], b.get("codigo_equipo", ""), b["area"], b.get("sala", ""),
+                db.MODOS_HARDWARE_BALIZA.get(b.get("modo_hardware", "baliza_cableada"), {}).get("corto", b.get("modo_hardware", "")),
+                b.get("perfil_equipo", ""), b.get("voltaje_nom", 480.0), b.get("ct_ratio", ""),
+                b.get("vfd_marca", "ninguno"), b.get("modbus_slave_id", 1),
+                b.get("agua_dureza_ca", 120.0), b.get("agua_alcalinidad", 110.0),
+                b.get("pm_intervalo_hrs", 2000.0), b.get("horometro_base", 0.0),
+                mods_on, "Sí" if b.get("es_demo", 0) == 1 else "No"
+            ])
+
+        # Centro de Alarmas filtrado por Año y Mes
+        alertas_exp = [
+            a for a in db.get_alertas_automaticas_live(solo_activas=False, limite=2000)
+            if _match_fecha_periodo(a.get("timestamp", ""), sel_year, sel_mes_num)
+        ]
+        h_al = ["ID", "Fecha / Hora", "Estado", "Severidad", "Tipo / Origen", "Referencia", "Título", "Detalle", "Canal"]
+        r_al = [[
+            a.get("id", ""), a.get("timestamp", ""), a.get("estado", ""), a.get("severidad", ""),
+            a.get("tipo", ""), a.get("referencia", ""), a.get("titulo", ""), a.get("detalle", ""), a.get("canal_enviado", "")
+        ] for a in alertas_exp]
+
+        it1, it2 = st.columns(2)
+        it1.download_button(
+            f"📥 10. Telemetría IoT ({len(r_tel)} lecturas)",
+            charts.build_excel_buffer(h_tel, r_tel, "Telemetria_IoT"),
+            fname_tel,
+            type="primary",
+            use_container_width=True,
+            key="exp_dl_tel"
+        )
+        it2.download_button(
+            f"📥 11. Centro de Alarmas ({len(r_al)} alertas)",
+            charts.build_excel_buffer(h_al, r_al, "Alarmas"),
+            f"Centro_de_Alarmas_{periodo_tag}.xlsx",
+            use_container_width=True,
+            key="exp_dl_al"
+        )
+        st.download_button(
+            f"📥 12. Catálogo de Balizas, EC-Air y EC-Hydro ({len(r_blz)} dispositivos)",
+            charts.build_excel_buffer(h_blz, r_blz, "Balizas_IoT"),
+            "Catalogo_Balizas_IoT.xlsx",
+            use_container_width=True,
+            key="exp_dl_blz"
+        )
+
+    # ------------------------------------------------------------------
+    # TAB 3: PLAN PREVENTIVO, PRODUCCIÓN, REPUESTOS, CHECKLISTS Y RCA
+    # ------------------------------------------------------------------
+    with tab_plan:
+        items_plan_y = db.get_plan_items(sel_year)
+        items_plan_filt = items_plan_y if es_todo_anio else [it for it in items_plan_y if it.get("mes") == sel_mes]
+        bloq_prod_filt = [
+            b for b in db.get_produccion_bloqueos_anio(sel_year)
+            if es_todo_anio or b.get("mes") == sel_mes
+        ]
+        cambios_pm = db.get_solicitudes_cambio_pm(anio=sel_year, mes=None if es_todo_anio else sel_mes)
+        reps_inv = db.get_repuestos_inventario()
+        reps_bajos = [r for r in reps_inv if r["stock_actual"] <= r["stock_minimo"]]
+        reps_movs = [
+            m for m in db.get_repuestos_movimientos(limite=1000)
+            if _match_fecha_periodo(m.get("fecha", ""), sel_year, sel_mes_num)
+        ]
+        chks_exec = [
+            x for x in db.get_checklist_ejecuciones(limite=1000)
+            if str(x.get("anio")) == str(sel_year) and (es_todo_anio or x.get("mes") == sel_mes)
+        ]
+        rcas_all = [
+            r for r in db.get_analisis_rca(limite=1000)
+            if _match_fecha_periodo(r.get("fecha", ""), sel_year, sel_mes_num)
+        ]
+
+        h_blq = ["Año", "Mes", "Fecha", "Hora Inicio", "Hora Fin", "Área", "Sala", "Cód. Equipo", "Equipo", "Actividad / Lote", "Formato Origen"]
+        r_blq = [[b.get("anio", ""), b.get("mes", ""), b.get("fecha", ""), b.get("hora_inicio", ""), b.get("hora_fin", ""), b.get("area", ""), b.get("sala", ""), b.get("codigo_equipo", ""), b.get("equipo", ""), b.get("actividad", ""), b.get("origen_formato", "")] for b in bloq_prod_filt]
+
+        h_cam = ["ID", "Fecha Solicitud", "Año", "Mes", "Área", "Equipo", "Cód. Equipo", "Fecha Original", "Hora Original", "Solicitante", "Departamento", "Motivo", "Estado", "Nueva Fecha", "Resuelto Por"]
+        r_cam = [[s.get("id", ""), s.get("fecha_creacion", ""), s.get("anio", ""), s.get("mes", ""), s.get("area", ""), s.get("equipo", ""), s.get("codigo_equipo", ""), s.get("fecha_actual", ""), s.get("hora_actual", ""), s.get("solicitante", ""), s.get("departamento", ""), s.get("motivo", ""), s.get("estado", ""), s.get("nueva_fecha_asignada", ""), s.get("resuelto_por", "")] for s in cambios_pm]
+
+        h_rep = ["Código", "Nombre", "Categoría", "Unidad", "Stock Actual", "Stock Mínimo", "Estado", "Costo Unit. (USD)", "Valor Stock (USD)", "Ubicación", "Equipos Asociados", "Frecuencias PM"]
+        r_rep = [[r["codigo"], r["nombre"], r["categoria"], r["unidad"], r["stock_actual"], r["stock_minimo"], r["estado_stock"], r["costo_unitario"], round(r["stock_actual"] * r["costo_unitario"], 2), r["ubicacion"], r["equipos_asociados"], r["frecuencias_pm"]] for r in reps_inv]
+
+        h_mov = ["Fecha", "Tipo", "Código Rep.", "Repuesto", "Cantidad", "OT / Referencia", "Equipo", "Usuario", "Nota"]
+        r_mov = [[m.get("fecha", ""), m.get("tipo", ""), m.get("codigo_repuesto", ""), m.get("nombre_repuesto", ""), m.get("cantidad", 0), m.get("referencia_ot", ""), m.get("equipo", ""), m.get("usuario", ""), m.get("nota", "")] for m in reps_movs]
+
+        h_chk = ["ID", "Fecha Ejecución", "Año", "Mes", "Área", "Sala", "Cód. Equipo", "Equipo", "Tipo PM", "Checklist", "Ticket OT", "Técnico", "Firma Digital", "Resultado", "Observaciones"]
+        r_chk = [[x.get("id", ""), x.get("fecha_ejecucion", ""), x.get("anio", ""), x.get("mes", ""), x.get("area", ""), x.get("sala", ""), x.get("codigo_equipo", ""), x.get("equipo", ""), x.get("tipo_pm", ""), x.get("titulo_checklist", ""), x.get("ticket_codigo", ""), x.get("tecnico", ""), x.get("firma_digital", ""), x.get("resultado", ""), x.get("observaciones", "")] for x in chks_exec]
+
+        h_rca = ["ID", "Fecha", "Área", "Cód. Equipo", "Equipo", "Problema", "1° Por qué", "2° Por qué", "3° Por qué", "4° Por qué", "5° Por qué", "Causa Raíz", "Acción Correctiva", "Ajuste PM", "Responsable", "Estado"]
+        r_rca = [[r.get("id", ""), r.get("fecha", ""), r.get("area", ""), r.get("codigo_equipo", ""), r.get("equipo", ""), r.get("problema", ""), r.get("porque_1", ""), r.get("porque_2", ""), r.get("porque_3", ""), r.get("porque_4", ""), r.get("porque_5", ""), r.get("causa_raiz", ""), r.get("accion_correctiva", ""), r.get("ajuste_pm_sugerido", ""), r.get("responsable", ""), r.get("estado", "")] for r in rcas_all]
+
+        st.markdown(f"#### 🗓️ Plan Preventivo y Cruce con Producción ({periodo_lbl})")
+        p_c1, p_c2 = st.columns(2)
+        p_c1.download_button(f"📥 13. Plan Preventivo ({periodo_lbl} • {len(items_plan_filt)} tareas)", charts.build_excel_plan_anual_actual(items_plan_filt, sel_year), f"Programa_Mantenimiento_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_plan_y")
+        mes_ag_lbl = "Anual" if es_todo_anio else sel_mes
+        p_c2.download_button(f"📥 14. Agenda Fechada ({periodo_lbl} • {len(items_plan_filt)} tareas)", charts.build_excel_agenda_mensual(items_plan_filt, sel_year, mes_ag_lbl), f"Agenda_Mantenimiento_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_plan_m")
+        p_c1.download_button(f"📥 15. Bloqueos de Producción ({len(r_blq)})", charts.build_excel_buffer(h_blq, r_blq, "Bloqueos_Prod"), f"Bloqueos_Produccion_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_blq")
+        p_c2.download_button(f"📥 16. Solicitudes de Cambio PM ({len(r_cam)})", charts.build_excel_buffer(h_cam, r_cam, "Cambios_PM"), f"Solicitudes_Cambio_PM_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_cam")
+
+        st.markdown(f"#### 📦 Repuestos, Checklists Digitales y Análisis 5 Porqués ({periodo_lbl})")
+        q_c1, q_c2 = st.columns(2)
+        q_c1.download_button(f"📥 17. Inventario de Repuestos ({len(r_rep)})", charts.build_excel_buffer(h_rep, r_rep, "Inventario_Rep"), "Inventario_Repuestos.xlsx", use_container_width=True, key="exp_dl_rep")
+        q_c2.download_button(f"📥 18. Requisición Stock Bajo ({len(reps_bajos)})", charts.build_excel_requisicion_repuestos(reps_bajos), "Requisicion_Repuestos_StockBajo.xlsx", use_container_width=True, key="exp_dl_req")
+        q_c1.download_button(f"📥 19. Movimientos de Almacén ({len(r_mov)})", charts.build_excel_buffer(h_mov, r_mov, "Mov_Almacen"), f"Movimientos_Almacen_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_mov")
+        q_c2.download_button(f"📥 20. Checklists Digitales PM ({len(r_chk)})", charts.build_excel_buffer(h_chk, r_chk, "Checklists_PM"), f"Checklists_PM_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_chk")
+        st.download_button(f"📥 21. Análisis Causa Raíz — 5 Porqués ({len(r_rca)})", charts.build_excel_buffer(h_rca, r_rca, "Analisis_RCA"), f"Analisis_RCA_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_rca")
+
+    # ------------------------------------------------------------------
+    # TAB 4: MAESTROS, AUDITORÍA Y RESPALDO CONSOLIDADO COMPLETO
+    # ------------------------------------------------------------------
+    with tab_all:
+        h_eq = ["Área", "Sala / Ubicación", "Equipo / Activo", "Código Equipo", "Perfil IoT"]
+        r_eq = []
+        for area_k, eqs_l in cfg.get("equiposPorArea", {}).items():
+            for e in eqs_l:
+                r_eq.append([area_k, e.get("sala", ""), e.get("nombre", ""), e.get("codigo", ""), e.get("perfil", "motor")])
+
+        tecs_all = db.get_tecnicos_planta(solo_activos=False)
+        h_tec = ["ID", "Nombre", "Especialidad", "Turno", "Estado", "Ausencias Programadas"]
+        r_tec = [[
+            t["id"], t["nombre"], t["especialidad"], t["turno"],
+            "Activo" if t["activo"] else "Inactivo",
+            " | ".join(f"{a.get('desde','')} a {a.get('hasta','')} ({a.get('motivo','')})" for a in (t.get("ausencias") or []))
+        ] for t in tecs_all]
+
+        docs_all = db.get_all_documentos_equipos(limite=500)
+        h_doc = ["ID", "Fecha Carga", "Área", "Cód. Equipo", "Equipo", "Tipo Doc.", "Título", "URL / Referencia", "Notas"]
+        r_doc = [[d.get("id", ""), d.get("fecha_carga", ""), d.get("area", ""), d.get("codigo_equipo", ""), d.get("equipo", ""), d.get("tipo_doc", ""), d.get("titulo", ""), d.get("url_referencia", ""), d.get("notas", "")] for d in docs_all]
+
+        users_all = db.get_all_users()
+        h_usr = ["Usuario", "Nombre Completo", "Departamento", "Rol"]
+        r_usr = [[u["username"], u["name"], u["departamento"], u.get("role", "usuario")] for u in users_all]
+
+        logs_all = [
+            l for l in db.get_login_history()
+            if _match_fecha_periodo(l.get("date", ""), sel_year, sel_mes_num)
+        ]
+        h_log = ["ID", "Usuario", "Nombre", "Departamento", "Fecha", "Hora"]
+        r_log = [[l["id"], l["username"], l["name"], l["departamento"], l["date"], l["time"]] for l in logs_all]
+
+        st.markdown("#### 🗂️ Catálogos Maestros y Auditoría")
+        m_c1, m_c2 = st.columns(2)
+        m_c1.download_button(f"📥 22. Catálogo Maestro de Equipos ({len(r_eq)})", charts.build_excel_buffer(h_eq, r_eq, "Catalogo_Equipos"), "Catalogo_Maestro_Equipos.xlsx", use_container_width=True, key="exp_dl_eq")
+        m_c2.download_button(f"📥 23. Equipo Técnico y Ausencias ({len(r_tec)})", charts.build_excel_buffer(h_tec, r_tec, "Tecnicos"), "Equipo_Tecnico_Planta.xlsx", use_container_width=True, key="exp_dl_tec")
+        m_c1.download_button(f"📥 24. Documentos Hoja de Vida ({len(r_doc)})", charts.build_excel_buffer(h_doc, r_doc, "Documentos_HV"), "Documentos_Hoja_Vida.xlsx", use_container_width=True, key="exp_dl_doc")
+        m_c2.download_button(f"📥 25. Usuarios Registrados ({len(r_usr)})", charts.build_excel_buffer(h_usr, r_usr, "Usuarios"), "Usuarios_Registrados.xlsx", use_container_width=True, key="exp_dl_usr")
+        st.download_button(f"📥 26. Historial de Accesos ({periodo_lbl} • {len(r_log)})", charts.build_excel_buffer(h_log, r_log, "Historial_Accesos"), f"Historial_Accesos_{periodo_tag}.xlsx", use_container_width=True, key="exp_dl_log")
+
+        st.divider()
+        st.markdown(f"#### 🌟 Respaldo Consolidado Completo ({periodo_lbl} en 1 Solo Excel)")
+        st.caption(
+            f"Genera un único archivo `.xlsx` con **16 pestañas** estilizadas que reúne toda la información de **{periodo_lbl}** "
+            "(Tickets, Matriz KPI, Averías, Plan Preventivo, Telemetría IoT, Balizas, Alarmas, Repuestos, Movimientos, Checklists, RCA, Bloqueos, Equipos y Auditoría)."
+        )
+        if st.button(f"⚡ Generar Libro Consolidado Completo ({periodo_lbl})", type="primary", use_container_width=True, key="btn_gen_full_backup_xlsx"):
+            h_pl_raw = ["Año", "Mes", "Área", "Sala", "Cód. Equipo", "Equipo", "Tipo PM", "Frecuencia", "Estado", "Fecha Prog.", "Hora Ini", "Hora Fin", "Técnico", "Handover", "Origen", "Observaciones"]
+            r_pl_raw = [[
+                it.get("anio", ""), it.get("mes", ""), it.get("area", ""), it.get("sala", ""),
+                it.get("codigo_equipo", ""), it.get("equipo", ""), it.get("tipo_pm", ""), it.get("codigo_frec", ""),
+                it.get("estado", ""), it.get("fecha_programada", ""), it.get("hora_inicio", ""), it.get("hora_fin", ""),
+                it.get("tecnico_slot", ""), it.get("estado_handover", ""), it.get("origen", ""), it.get("observaciones", "")
+            ] for it in items_plan_filt]
+
+            tel_full = db.get_telemetria_export(baliza_id=None, limite=1500, anio=sel_year, mes_num=sel_mes_num)
+            h_tf, r_tf = _preparar_filas_telemetria_excel(tel_full, balizas_map)
+
+            hojas_master = [
+                ("Tickets_Activos", h1, r1),
+                ("Tickets_Resueltos", h2, r2),
+                ("Matriz_Solicitudes", h3, r3),
+                ("Registro_Averias", h4, r4),
+                (f"PMP_{periodo_tag}", h5, r5),
+                (f"Plan_{periodo_tag}", h_pl_raw, r_pl_raw),
+                ("Telemetria_IoT", h_tf, r_tf),
+                ("Balizas_IoT", h_blz, r_blz),
+                ("Centro_Alarmas", h_al, r_al),
+                ("Repuestos_Stock", h_rep, r_rep),
+                ("Mov_Almacen", h_mov, r_mov),
+                ("Checklists_PM", h_chk, r_chk),
+                ("Analisis_RCA", h_rca, r_rca),
+                ("Bloqueos_Prod", h_blq, r_blq),
+                ("Catalogo_Equipos", h_eq, r_eq),
+                ("Accesos_Auditoria", h_log, r_log),
+            ]
+            st.session_state["exp_full_xlsx_bytes"] = _build_excel_multihoja_buffer(hojas_master)
+            st.session_state["exp_full_xlsx_name"] = f"Respaldo_Portal_{periodo_tag}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+
+        if st.session_state.get("exp_full_xlsx_bytes"):
+            st.download_button(
+                f"⬇️ Descargar {st.session_state['exp_full_xlsx_name']}",
+                data=st.session_state["exp_full_xlsx_bytes"],
+                file_name=st.session_state["exp_full_xlsx_name"],
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
+                key="dl_full_backup_xlsx_ready"
+            )
 # ==========================================
 # AUXILIARES VISUALES — SCADA DARK BALIZA REV. 2.1
 # ==========================================
@@ -5408,9 +5851,9 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[1]:
         matriz = db.get_matriz_solicitudes()
-        anios_disp = sorted(list(matriz.keys()))
+        anios_disp = db.get_anios_disponibles(matriz)
         f_col1, f_col2 = st.columns(2)
-        anio_visor = f_col1.selectbox("Filtrar Año", anios_disp, index=len(anios_disp)-1, key="visor_sol_anio")
+        anio_visor = f_col1.selectbox("Filtrar Año", anios_disp, index=_idx_anio_actual(anios_disp), key="visor_sol_anio")
         mes_visor = f_col2.selectbox("Filtrar Distribución por Áreas", ["Todos"] + logic.NOMBRES_MESES, key="visor_sol_mes")
 
         mensual_rows = []
@@ -5500,7 +5943,8 @@ def render_dashboard():
 
         vf1, vf2 = st.columns(2)
         filtro_var_mes = vf1.selectbox("Mes", ["Todos"] + logic.NOMBRES_MESES, key="var_mes")
-        filtro_var_anio = vf2.selectbox("Año", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="var_anio")
+        anios_fallas = db.get_anios_disponibles(matriz)
+        filtro_var_anio = vf2.selectbox("Año", anios_fallas, index=_idx_anio_actual(anios_fallas), key="var_anio")
 
         fallas_filt = [
             f for f in fallas_all
@@ -5748,7 +6192,7 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[3]:
         matriz = db.get_matriz_solicitudes()
-        anios_base = sorted(list(set(list(matriz.keys()) + ["2025", "2026", "2027"])))
+        anios_base = db.get_anios_disponibles(matriz)
 
         # Permitir enfocar el año recién importado si existe
         anio_sugerido = st.session_state.pop("plan_anio_focus", None)
@@ -7052,7 +7496,8 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[4]:
         matriz = db.get_matriz_solicitudes()
-        anio_pmp = st.selectbox("Año de Evaluación PMP", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="pmp_anio")
+        anios_pmp = db.get_anios_disponibles(matriz)
+        anio_pmp = st.selectbox("Año de Evaluación PMP", anios_pmp, index=_idx_anio_actual(anios_pmp), key="pmp_anio")
 
         ver_pmp_g = w_perm.get("pmp_graf_global", True)
         ver_pmp_mc = w_perm.get("pmp_mapa_calor", True)
@@ -7114,7 +7559,8 @@ def render_dashboard():
         matriz = db.get_matriz_solicitudes()
         fallas_all = db.get_historial_fallas()
         v1, v2 = st.columns(2, vertical_alignment="bottom")
-        anio_res = v1.selectbox("Año a Evaluar", sorted(list(matriz.keys())), index=len(matriz.keys())-1, key="res_anio")
+        anios_res = db.get_anios_disponibles(matriz)
+        anio_res = v1.selectbox("Año a Evaluar", anios_res, index=_idx_anio_actual(anios_res), key="res_anio")
         mes_res = v2.selectbox(
             "Mes a Evaluar",
             logic.NOMBRES_MESES,
