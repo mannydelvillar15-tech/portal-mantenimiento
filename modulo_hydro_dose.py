@@ -208,13 +208,15 @@ def generar_datos_demo_sistema(sistema: dict, dias: int = 7) -> pd.DataFrame:
 
 
 def cargar_datos_sistema(db_module, sistema: dict, dias: int, usar_demo: bool = False) -> tuple[pd.DataFrame, str]:
-    """Carga únicamente las tramas del par EC-Hydro + EC-Dose perteneciente al sistema seleccionado."""
-    if usar_demo or db_module is None:
+    """Carga únicamente las tramas reales del par EC-Hydro + EC-Dose. Solo simula si usar_demo=True."""
+    if usar_demo:
         return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN MULTI-SISTEMA"
+    if db_module is None:
+        return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin conexión)"
 
     ids_objetivo = {x for x in (sistema.get("hydro_id"), sistema.get("dose_id")) if x}
     if not ids_objetivo:
-        return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN (sin nodos vinculados)"
+        return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin nodos vinculados)"
 
     try:
         rows = db_module.get_telemetria_export(baliza_id=None, limite=min(5000, dias * 240))
@@ -261,17 +263,17 @@ def cargar_datos_sistema(db_module, sistema: dict, dias: int, usar_demo: bool = 
             })
 
         if not parsed:
-            return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN (sistema sin tramas aún)"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin tramas recibidas aún)"
 
         df = pd.DataFrame(parsed).dropna(subset=["ts_min"])
         if df.empty:
-            return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin tramas recibidas aún)"
 
         df["ts_min"] = df["ts_min"].dt.floor("min")
         desde = pd.Timestamp.now(tz=df["ts_min"].dt.tz) - pd.Timedelta(days=dias)
         df = df[df["ts_min"] >= desde]
         if df.empty:
-            return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN (sin datos en ventana)"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin datos en esta ventana)"
 
         agg = df.groupby("ts_min", as_index=False).agg({
             "ph": "max", "orp_mv": "max", "ec_us_cm": "max", "tds_ppm": "max",
@@ -284,8 +286,8 @@ def cargar_datos_sistema(db_module, sistema: dict, dias: int, usar_demo: bool = 
         }).sort_values("ts_min")
         return agg, "BASE DE DATOS EN VIVO"
     except Exception as exc:
-        st.warning(f"No se pudo cargar telemetría de {sistema['nombre']} ({exc}). Mostrando simulación.")
-        return generar_datos_demo_sistema(sistema, dias), "SIMULACIÓN"
+        st.warning(f"No se pudo cargar telemetría de {sistema['nombre']} ({exc}).")
+        return pd.DataFrame(), "BASE DE DATOS EN VIVO (error de lectura)"
 
 
 def render_hydro_dose_tab(db_module=None) -> None:
@@ -316,6 +318,20 @@ def render_hydro_dose_tab(db_module=None) -> None:
     for sis in sistemas:
         df_s, orig_s = cargar_datos_sistema(db_module, sis, dias, usar_demo=modo_demo)
         cache_dfs[sis["sistema_key"]] = (df_s, orig_s)
+        if df_s.empty:
+            resumen_rows.append({
+                "Sistema / Equipo": sis["nombre"],
+                "Baliza Padre": sis["baliza_padre"],
+                "EC-Hydro": sis["hydro_id"] or "—",
+                "EC-Dose": sis["dose_id"] or "—",
+                "pH": "—",
+                "LSI": "—",
+                "Corrosión LPR": "—",
+                "Salidas Activas": "—",
+                "Estado": "⚪ Sin datos",
+            })
+            continue
+
         u = df_s.iloc[-1]
         lsi_u = float(u["lsi"]) if pd.notna(u["lsi"]) else 0.0
         corr_u = float(u["corr_mpy"]) if pd.notna(u["corr_mpy"]) else 0.0
@@ -369,6 +385,32 @@ def render_hydro_dose_tab(db_module=None) -> None:
         f"Baliza: `{sis_sel['baliza_padre']}` • Hydro: `{sis_sel['hydro_id'] or 'N/A'}` • "
         f"Dose: `{sis_sel['dose_id'] or 'N/A'}` • Origen: **{origen}**"
     )
+
+    if df.empty:
+        empty_hd = [
+            ("pH / LSI", "—", "pH", "Sin datos recibidos aún", "#94a3b8"),
+            ("ORP (Biofilm/Algas)", "—", "mV", f"Mínimo: {p_cfg['orp_min']:.0f} mV", "#94a3b8"),
+            ("Conductividad / TDS", "—", "µS/cm", "Sin lecturas EC-Hydro", "#94a3b8"),
+            ("Corrosión LPR", "—", "mpy", "Sin lecturas EC-Dose", "#94a3b8"),
+            ("Dosis Hoy (CH1/CH2/CH3)", "—", "mL", "Sin datos recibidos aún", "#94a3b8"),
+        ]
+        cards_html_empty_hd = "".join(
+            f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+            f'border-radius:12px; padding:14px 14px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+            f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px; line-height:1.25;">{lbl}</div>'
+            f'<div style="color:#94a3b8; font-size:1.38rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+            f'{val} <span style="font-size:0.82rem; font-weight:600; color:#94a3b8;">{unit}</span></div>'
+            f'<div style="color:#64748b; font-size:0.75rem; font-weight:600; margin-top:6px; line-height:1.25;">{sub}</div>'
+            f'</div>'
+            for lbl, val, unit, sub, col in empty_hd
+        )
+        st.markdown(
+            f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); '
+            f'gap:12px; margin:8px 0 14px 0;">{cards_html_empty_hd}</div>',
+            unsafe_allow_html=True,
+        )
+        st.info(f"Sin datos recibidos aún para **{sis_sel['nombre']}**. Cuando sus nodos envíen tramas aparecerán aquí en vivo, o activa **Modo Simulación** para previsualizar.")
+        return
 
     ult = df.iloc[-1]
     ph_v = float(ult["ph"]) if pd.notna(ult["ph"]) else 7.0

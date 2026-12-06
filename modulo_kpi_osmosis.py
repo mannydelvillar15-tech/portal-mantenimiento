@@ -100,14 +100,16 @@ def generar_datos_demo_bwt(dias: int = 14) -> pd.DataFrame:
 # ============================================================================
 
 def cargar_datos_desde_db(db_module, dias: int, usar_demo: bool = False) -> tuple[pd.DataFrame, str]:
-    """Lee telemetría real usando db.get_telemetria_export() (compatible con app.py)."""
-    if usar_demo or db_module is None:
+    """Lee telemetría real usando db.get_telemetria_export(). Solo simula si usar_demo=True."""
+    if usar_demo:
         return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT"
+    if db_module is None:
+        return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin conexión)"
 
     try:
         rows = db_module.get_telemetria_export(baliza_id=None, limite=min(5000, dias * 200))
         if not rows:
-            return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT (sin tramas aún)"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin tramas recibidas aún)"
 
         parsed = []
         for t in rows:
@@ -145,17 +147,17 @@ def cargar_datos_desde_db(db_module, dias: int, usar_demo: bool = False) -> tupl
             })
 
         if not parsed:
-            return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT (sin nodos BWT registrados)"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin tramas de Ósmosis aún)"
 
         df = pd.DataFrame(parsed).dropna(subset=["ts_min"])
         if df.empty:
-            return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin tramas recibidas aún)"
 
         df["ts_min"] = df["ts_min"].dt.floor("min")
         desde = pd.Timestamp.now(tz=df["ts_min"].dt.tz) - pd.Timedelta(days=dias)
         df = df[df["ts_min"] >= desde]
         if df.empty:
-            return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT (sin datos en ventana)"
+            return pd.DataFrame(), "BASE DE DATOS EN VIVO (sin datos en esta ventana)"
 
         agg = df.groupby("ts_min", as_index=False).agg({
             "kw_skid": "max",
@@ -173,8 +175,8 @@ def cargar_datos_desde_db(db_module, dias: int, usar_demo: bool = False) -> tupl
         agg["dias_cip"] = agg["dias_cip"].fillna(99).astype(int)
         return agg, "BASE DE DATOS EN VIVO"
     except Exception as exc:
-        st.warning(f"No se pudo cargar telemetría real ({exc}). Mostrando simulación BWT.")
-        return generar_datos_demo_bwt(dias), "SIMULACIÓN BWT"
+        st.warning(f"No se pudo cargar telemetría real ({exc}).")
+        return pd.DataFrame(), "BASE DE DATOS EN VIVO (error de lectura)"
 
 
 # ============================================================================
@@ -198,7 +200,29 @@ def render_kpi_osmosis_tab(db_module=None) -> None:
     st.caption(f"Origen de datos: **{origen}** • Registros analizados: **{len(df)}**")
 
     if df.empty:
-        st.info("Sin registros de telemetría disponibles.")
+        empty_cards = [
+            ("Energía Específica", "—", "kWh/m³", "Sin datos recibidos aún", "#94a3b8"),
+            ("Recuperación (WCF)", "—", "%", "Objetivo BWT: 75–85 %", "#94a3b8"),
+            ("ΔP Normalizada (20 °C)", "—", "bar", "Sin lecturas EC-Diff", "#94a3b8"),
+            ("Fouling Rate", "—", "mbar/día", "Sin lecturas EC-Diff", "#94a3b8"),
+            ("Días Estimados a CIP", "—", "días", "Umbral CIP: 1.20 bar", "#94a3b8"),
+        ]
+        cards_html_empty = "".join(
+            f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+            f'border-radius:12px; padding:14px 14px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+            f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px; line-height:1.25;">{lbl}</div>'
+            f'<div style="color:#94a3b8; font-size:1.45rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+            f'{val} <span style="font-size:0.86rem; font-weight:600; color:#94a3b8;">{unit}</span></div>'
+            f'<div style="color:#64748b; font-size:0.75rem; font-weight:600; margin-top:6px; line-height:1.25;">{sub}</div>'
+            f'</div>'
+            for lbl, val, unit, sub, col in empty_cards
+        )
+        st.markdown(
+            f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); '
+            f'gap:12px; margin:8px 0 14px 0;">{cards_html_empty}</div>',
+            unsafe_allow_html=True,
+        )
+        st.info("Sin datos recibidos aún desde los equipos de Ósmosis BWT. Cuando una baliza o nodo envíe tramas aparecerán aquí automáticamente, o activa **Modo Simulación** para previsualizar el panel.")
         return
 
     df = df.copy()
