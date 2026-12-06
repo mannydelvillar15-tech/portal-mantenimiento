@@ -62,11 +62,12 @@ def calcular_horas_totales(mes_str, anio_str):
     return dias_mes * 24
 
 
-def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr=3.0):
+def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr=3.0, mejoras_realizadas=0):
     plan_sel = matriz.get(anio_plan, {}).get(mes_plan, [])
     pp = sum(item.get("prevProgramados", 0) for item in plan_sel)
     pr = sum(item.get("prevRealizados", 0) for item in plan_sel)
     cr = sum(item.get("corrRealizados", 0) for item in plan_sel)
+    mr = max(0, int(mejoras_realizadas or 0))
 
     fallas_visor = [f for f in historial_fallas if f.get("mes") == mes_plan and f.get("anio") == anio_plan]
     hp = sum(f.get("tiempo", 0.0) for f in fallas_visor)
@@ -81,9 +82,10 @@ def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr
     pmp = round((pr / pp) * 100, 1) if pp > 0 else 0.0
     backlog = max(0, pp - pr)
 
-    carga_total = pr + cr
+    carga_total = pr + cr + mr
     prev_pct = round((pr / carga_total) * 100) if carga_total > 0 else 0
     corr_pct = round((cr / carga_total) * 100) if carga_total > 0 else 0
+    mej_pct = max(0, 100 - prev_pct - corr_pct) if (carga_total > 0 and mr > 0) else (round((mr / carga_total) * 100) if carga_total > 0 else 0)
 
     meta_mttr_num = float(meta_mttr) if meta_mttr and meta_mttr > 0 else 1.0
     score_prev = min(100, round((pr / pp) * 100)) if pp > 0 else 0
@@ -91,7 +93,7 @@ def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr
     desempeno_general = round((score_prev + score_mttr) / 2)
 
     return {
-        "pp": pp, "pr": pr, "cr": cr,
+        "pp": pp, "pr": pr, "cr": cr, "mr": mr,
         "ht": ht, "hp": hp, "na": na,
         "disponibilidad": disp,
         "mtbf": mtbf,
@@ -101,6 +103,7 @@ def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr
         "backlog": backlog,
         "prev_pct": prev_pct,
         "corr_pct": corr_pct,
+        "mej_pct": mej_pct,
         "score_prev": score_prev,
         "score_mttr": score_mttr,
         "desempeno_general": desempeno_general

@@ -647,6 +647,9 @@ ESPECIALIDADES_TECNICOS = [
     "Multidisciplinario",
 ]
 
+PRIORIDADES_TICKET = ["Crítica", "Alta", "Media", "Baja"]
+PRIORIDAD_ORDEN = {"Crítica": 0, "Alta": 1, "Media": 2, "Baja": 3}
+
 ESTADOS_HANDOVER = [
     "Programado",
     "Entregado por Producción",
@@ -1047,6 +1050,27 @@ def _migrar_columnas_tecnicos(c, db_type):
             c.execute(f"ALTER TABLE tecnicos_planta ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
 
 
+def _migrar_columnas_tickets(c, db_type):
+    """Agrega campos prioridad y tecnico_asignado a la tabla tickets si no existen."""
+    nuevas_cols = [
+        ("prioridad", "TEXT", "'Media'"),
+        ("tecnico_asignado", "TEXT", "''"),
+    ]
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'tickets'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(tickets)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
+
+
 def init_db():
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -1118,9 +1142,12 @@ def init_db():
             accion_tomada TEXT,
             hora_inicio TEXT,
             hora_fin TEXT,
-            tiempo_total TEXT
+            tiempo_total TEXT,
+            prioridad TEXT DEFAULT 'Media',
+            tecnico_asignado TEXT DEFAULT ''
         )
     """)
+    _migrar_columnas_tickets(c, db_type)
 
     c.execute(f"""
         CREATE TABLE IF NOT EXISTS historial_fallas (
@@ -1789,19 +1816,35 @@ def create_ticket(ticket_data):
         conn.close()
         return False, "Este código de ticket ya está en uso."
 
+    prio_raw = (ticket_data.get("prioridad") or "Media").strip()
+    prio_clean = prio_raw if prio_raw in PRIORIDADES_TICKET else "Media"
+    tec_asig = (ticket_data.get("tecnicoAsignado") or ticket_data.get("tecnico_asignado") or "").strip()
+    auto_asig_flag = False
+    if not tec_asig or tec_asig.upper() == "AUTO":
+        sug = sugerir_tecnico_ot(
+            area=ticket_data.get("area", ""),
+            equipo=ticket_data.get("equipo", ""),
+            sala=ticket_data.get("sala", ""),
+            tipo_falla=ticket_data.get("tipoTarea", ""),
+            descripcion=ticket_data.get("descripcion", ""),
+        )
+        tec_asig = sug.get("tecnico", "")
+        auto_asig_flag = bool(tec_asig)
+
     c.execute(f"""
         INSERT INTO tickets (
             codigo, estado, anio, mes, fecha_visual, hora_visual,
             area, sala, equipo, codigo_equipo, solicitante, codigo_empleado,
-            origen, tipo_tarea, descripcion
-        ) VALUES ({ph}, 'Abierto', {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            origen, tipo_tarea, descripcion, prioridad, tecnico_asignado
+        ) VALUES ({ph}, 'Abierto', {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
     """, (
         ticket_data["codigo"], ticket_data["anio"], ticket_data["mes"],
         ticket_data["fechaVisual"], ticket_data["horaVisual"],
         ticket_data["area"], ticket_data["sala"], ticket_data["equipo"],
         ticket_data["codigoEquipo"], ticket_data["solicitante"],
         ticket_data["codigoEmpleado"], ticket_data["origen"],
-        ticket_data["tipoTarea"], ticket_data["descripcion"]
+        ticket_data["tipoTarea"], ticket_data["descripcion"],
+        prio_clean, tec_asig
     ))
 
     c.execute(f"""
@@ -1822,7 +1865,10 @@ def create_ticket(ticket_data):
 
     conn.commit()
     conn.close()
-    return True, "Solicitud registrada exitosamente."
+    if tec_asig:
+        tag_a = "auto-asignado a" if auto_asig_flag else "asignado a"
+        return True, f"Solicitud registrada exitosamente ({tag_a} {tec_asig} • Prioridad {prio_clean})."
+    return True, f"Solicitud registrada exitosamente (Prioridad {prio_clean})."
 
 
 def get_tickets(estado="Abierto"):
@@ -8472,6 +8518,8 @@ def verificar_y_crear_ot_automatica_iot(item_tel, cfg_notif=None):
         "origen": "Mantenimiento",
         "tipoTarea": disparo_tipo,
         "descripcion": motivo,
+        "prioridad": "Crítica" if disparo_tipo == "Correctivo" else "Media",
+        "tecnicoAsignado": "AUTO",
     })
     if ok:
         registrar_alerta_automatica(
@@ -8708,6 +8756,338 @@ def get_hoja_vida_equipo(area, equipo, codigo_equipo=""):
         "horas_parada": round(sum(float(f.get("tiempo") or 0.0) for f in fallas), 2),
     }
 # ==============================================================================
+# MOTOR INTELIGENTE DE AUTO-ASIGNACIÓN DE OTs (4 FILTROS EN CASCADA)
+# + REASIGNACIÓN RÁPIDA + URGENCIAS + CARGA ABIERTA + SALUD PLAN + PRÓXIMOS 7 DÍAS
+# ==============================================================================
+
+def _turno_compatible_ahora(turno_str, ahora_dt=None):
+    """Retorna 0 si el turno coincide con el día/hora actual, 1 si es otro turno."""
+    dt = ahora_dt or datetime.now()
+    t = _norm_txt_plan(turno_str)
+    es_fds = dt.weekday() >= 5
+    hora = dt.hour
+
+    if es_fds:
+        return 0 if ("fin de semana" in t or "mixto" in t) else 1
+    if hora >= 21 or hora < 6:
+        return 0 if ("nocturno" in t or "mixto" in t) else 1
+    if 6 <= hora < 18:
+        return 0 if ("diurno" in t or "mixto" in t or not t) else 1
+    return 0 if ("mixto" in t or "nocturno" in t) else 1
+
+
+def sugerir_tecnico_ot(area="", equipo="", sala="", tipo_falla="", descripcion="", fecha_iso=None):
+    """
+    Motor inteligente de asignación de OTs (4 filtros en cascada):
+      1. Disponibilidad hoy (activos y sin ausencia/vacaciones en la fecha).
+      2. Especialidad compatible (inferida por equipo/área/sala/falla/descripción > Multidisciplinario > Apoyo).
+      3. Turno vigente (Diurno / Mixto / Fin de Semana / Nocturno según día y hora).
+      4. Menor carga actual (OTs abiertas asignadas + PMs pendientes agendados para hoy).
+    """
+    hoy_dt = datetime.now()
+    hoy_s = (fecha_iso or hoy_dt.strftime("%Y-%m-%d"))[:10]
+
+    tecs_activos = get_tecnicos_planta(solo_activos=True)
+    if not tecs_activos:
+        return {"tecnico": "", "especialidad": "", "carga": 0, "motivo": "Sin técnicos activos en plantilla"}
+
+    # Filtro 1: Disponibilidad hoy (descartar ausentes/vacaciones)
+    disponibles = [t for t in tecs_activos if not _tecnico_esta_ausente(t, hoy_s)]
+    if not disponibles:
+        disponibles = list(tecs_activos)
+        nota_disp = "Todos con ausencia hoy (respaldo)"
+    else:
+        nota_disp = "Disponible hoy"
+
+    # Filtro 2: Especialidad requerida
+    esp_req = inferir_especialidad_equipo({
+        "area": area,
+        "equipo": equipo,
+        "sala": sala,
+        "disciplina": f"{tipo_falla} {descripcion}",
+    })
+
+    # Carga actual: OTs abiertas + PMs pendientes hoy
+    abiertos = get_tickets_abiertos_live()
+    pms_anio = get_plan_items(str(hoy_dt.year))
+    pms_hoy = [
+        it for it in pms_anio
+        if it.get("estado") != "Ejecutado" and (it.get("fecha_programada") or "").strip()[:10] == hoy_s
+    ]
+
+    candidatos = []
+    for t in disponibles:
+        tnom = t["nombre"]
+        tnom_l = _norm_txt_plan(tnom)
+        esp_t = t.get("especialidad") or "Multidisciplinario"
+
+        if esp_t == esp_req:
+            pen_esp = 0
+        elif esp_t == "Multidisciplinario" or esp_req == "Multidisciplinario":
+            pen_esp = 1
+        else:
+            pen_esp = 2
+
+        pen_turno = _turno_compatible_ahora(t.get("turno", ""), hoy_dt)
+
+        cnt_tkts = sum(
+            1 for tk in abiertos
+            if _norm_txt_plan(tk.get("tecnico_asignado") or "") == tnom_l
+        )
+        cnt_pms = sum(
+            1 for pm in pms_hoy
+            if tnom_l and (tnom_l in _norm_txt_plan(pm.get("tecnico_slot") or ""))
+        )
+        carga = cnt_tkts + cnt_pms
+        candidatos.append((pen_esp, pen_turno, carga, t["id"], t, cnt_tkts, cnt_pms))
+
+    candidatos.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    pen_esp, pen_turno, carga, _, best_t, c_tk, c_pm = candidatos[0]
+
+    esp_lbl = f"Especialidad {best_t['especialidad']}" if pen_esp == 0 else f"Apoyo {best_t['especialidad']} (req. {esp_req})"
+    turno_lbl = "Turno vigente" if pen_turno == 0 else f"Turno {best_t.get('turno', '')}"
+    motivo = f"{nota_disp} • {esp_lbl} • {turno_lbl} • Carga: {c_tk} OT(s) + {c_pm} PM hoy"
+    return {
+        "tecnico": best_t["nombre"],
+        "especialidad": best_t["especialidad"],
+        "carga": carga,
+        "motivo": motivo,
+    }
+
+
+def update_ticket_asignacion(codigo, tecnico_asignado=None, prioridad=None):
+    """Permite al supervisor de Mantenimiento reasignar técnico o prioridad en 1 clic sin cerrar ni recrear el ticket."""
+    cod = (codigo or "").strip()
+    if not cod:
+        return False, "Código de ticket inválido."
+    sets, params = [], []
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    if tecnico_asignado is not None:
+        sets.append(f"tecnico_asignado = {ph}")
+        params.append(str(tecnico_asignado).strip())
+    if prioridad is not None and str(prioridad).strip() in PRIORIDADES_TICKET:
+        sets.append(f"prioridad = {ph}")
+        params.append(str(prioridad).strip())
+    if not sets:
+        conn.close()
+        return False, "No se indicaron cambios."
+
+    params.append(cod)
+    c.execute(f"UPDATE tickets SET {', '.join(sets)} WHERE LOWER(codigo) = LOWER({ph}) AND estado = 'Abierto'", tuple(params))
+    upd = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    if upd == 0:
+        return False, f"No se encontró el ticket abierto '{cod}'."
+    return True, f"Ticket {cod} actualizado correctamente."
+
+
+def _horas_abierto_ticket(t, ahora_dt=None):
+    ahora = ahora_dt or datetime.now()
+    f_v = (t.get("fecha_visual") or "").strip()
+    h_v = (t.get("hora_visual") or "").strip()
+    if f_v and h_v:
+        for fmt in ("%d/%m/%Y %I:%M %p", "%d/%m/%Y %H:%M"):
+            try:
+                dt_c = datetime.strptime(f"{f_v} {h_v}", fmt)
+                return round(max(0.0, (ahora - dt_c).total_seconds() / 3600.0), 1)
+            except Exception:
+                continue
+    return 0.0
+
+
+def get_solicitudes_urgentes(limite=12, anio=None, mes=None):
+    """Retorna solicitudes abiertas ordenadas por Prioridad (Crítica > Alta > Media > Baja) y mayor tiempo abierto."""
+    abiertos = get_tickets("Abierto")
+    ahora = datetime.now()
+    res = []
+    for t in abiertos:
+        if anio and str(t.get("anio")) != str(anio):
+            continue
+        if mes and mes != "Todos" and t.get("mes") != mes:
+            continue
+        prio = (t.get("prioridad") or "Media").strip()
+        if prio not in PRIORIDAD_ORDEN:
+            prio = "Media"
+        hrs = _horas_abierto_ticket(t, ahora)
+        meta_mttr = get_meta_mttr("GLOBAL")
+        est_urg = "🔴 Vencida (>MTTR)" if hrs >= meta_mttr else ("🟡 En atención" if (t.get("tecnico_asignado") or "").strip() else "⚪ Sin asignar")
+        res.append({
+            "codigo": t.get("codigo", ""),
+            "activo": t.get("equipo") or t.get("sala") or "Sin especificar",
+            "area": t.get("area", ""),
+            "tecnico": (t.get("tecnico_asignado") or "").strip() or "Sin asignar",
+            "prioridad": prio,
+            "prio_rank": PRIORIDAD_ORDEN[prio],
+            "estado": est_urg,
+            "horas_abierto": hrs,
+            "fecha_visual": t.get("fecha_visual", ""),
+            "hora_visual": t.get("hora_visual", ""),
+            "descripcion": t.get("descripcion", ""),
+        })
+    res.sort(key=lambda x: (x["prio_rank"], -x["horas_abierto"], x["codigo"]))
+    return res[:int(limite)]
+
+
+def get_ots_abiertas_por_tecnico(anio=None, mes=None):
+    """Agrupa OTs sin cerrar (tickets abiertos + PMs pendientes) por técnico responsable."""
+    abiertos = get_tickets("Abierto")
+    cur_y = str(anio or datetime.now().year)
+    pms_all = get_plan_items(cur_y)
+    tecs = get_tecnicos_planta(solo_activos=True)
+
+    mapa = {}
+    for t in tecs:
+        mapa[t["nombre"]] = {"Técnico": t["nombre"], "Tickets Abiertos": 0, "PMs Pendientes": 0}
+
+    def _find_key(raw_name):
+        rn = _norm_txt_plan(raw_name)
+        if not rn:
+            return "Sin asignar"
+        for k in mapa.keys():
+            kl = _norm_txt_plan(k)
+            if rn == kl or (kl and kl in rn) or (rn in kl):
+                return k
+        return raw_name.strip()
+
+    for tk in abiertos:
+        if anio and str(tk.get("anio")) != str(anio):
+            continue
+        if mes and mes != "Todos" and tk.get("mes") != mes:
+            continue
+        k = _find_key(tk.get("tecnico_asignado") or "")
+        mapa.setdefault(k, {"Técnico": k, "Tickets Abiertos": 0, "PMs Pendientes": 0})
+        mapa[k]["Tickets Abiertos"] += 1
+
+    for pm in pms_all:
+        if pm.get("estado") == "Ejecutado":
+            continue
+        if mes and mes != "Todos" and pm.get("mes") != mes:
+            continue
+        k = _find_key(pm.get("tecnico_slot") or "")
+        mapa.setdefault(k, {"Técnico": k, "Tickets Abiertos": 0, "PMs Pendientes": 0})
+        mapa[k]["PMs Pendientes"] += 1
+
+    out = []
+    for rec in mapa.values():
+        rec["Total Sin Cerrar"] = rec["Tickets Abiertos"] + rec["PMs Pendientes"]
+        out.append(rec)
+    out.sort(key=lambda x: (-x["Total Sin Cerrar"], -x["Tickets Abiertos"], x["Técnico"]))
+    return out
+
+
+def calcular_salud_plan_vencimiento(items, hoy=None):
+    """
+    Separa las tareas del plan preventivo en:
+      - Ejecutadas
+      - Pendientes Sin Vencer (fecha_programada >= hoy, o mes actual/futuro si no tiene fecha exacta)
+      - Pendientes Vencidas (fecha_programada < hoy, o mes/año pasado sin ejecutar)
+    Retorna conteos y porcentajes sobre pendientes y sobre total.
+    """
+    hoy_d = hoy or date.today()
+    hoy_iso = hoy_d.strftime("%Y-%m-%d")
+    total = len(items or [])
+    ejecutados = 0
+    sin_vencer = 0
+    vencidos = 0
+
+    for it in (items or []):
+        if (it.get("estado") or "").strip() == "Ejecutado":
+            ejecutados += 1
+            continue
+        f_prog = (it.get("fecha_programada") or "").strip()[:10]
+        if f_prog and len(f_prog) == 10:
+            if f_prog < hoy_iso:
+                vencidos += 1
+            else:
+                sin_vencer += 1
+        else:
+            try:
+                y_it = int(str(it.get("anio") or hoy_d.year))
+                m_it = mes_a_numero(it.get("mes") or "Ene")
+                if (y_it < hoy_d.year) or (y_it == hoy_d.year and m_it < hoy_d.month):
+                    vencidos += 1
+                else:
+                    sin_vencer += 1
+            except Exception:
+                sin_vencer += 1
+
+    pendientes = sin_vencer + vencidos
+    pct_sin_vencer_pend = round((sin_vencer / pendientes) * 100.0, 1) if pendientes > 0 else 100.0
+    pct_vencido_pend = round((vencidos / pendientes) * 100.0, 1) if pendientes > 0 else 0.0
+    pct_sin_vencer_tot = round((sin_vencer / total) * 100.0, 1) if total > 0 else 0.0
+    pct_vencido_tot = round((vencidos / total) * 100.0, 1) if total > 0 else 0.0
+    pct_ejecutado_tot = round((ejecutados / total) * 100.0, 1) if total > 0 else 0.0
+
+    return {
+        "total": total,
+        "ejecutados": ejecutados,
+        "pendientes": pendientes,
+        "sin_vencer": sin_vencer,
+        "vencidos": vencidos,
+        "pct_sin_vencer": pct_sin_vencer_pend,
+        "pct_vencido": pct_vencido_pend,
+        "pct_sin_vencer_tot": pct_sin_vencer_tot,
+        "pct_vencido_tot": pct_vencido_tot,
+        "pct_ejecutado_tot": pct_ejecutado_tot,
+    }
+
+
+def get_proximos_mantenimientos_semana(dias=7, hoy=None):
+    """
+    Retorna los mantenimientos preventivos agendados en los próximos N días (por defecto 7 días),
+    con fecha, horario, equipo, actividad (tipo PM), técnico y estado visual.
+    """
+    hoy_d = hoy or date.today()
+    fin_d = hoy_d + timedelta(days=int(dias))
+    anios_buscar = sorted({str(hoy_d.year), str(fin_d.year)})
+    items = []
+    for a_b in anios_buscar:
+        items.extend(get_plan_items(a_b))
+
+    proximos = []
+    for it in items:
+        f_p = (it.get("fecha_programada") or "").strip()[:10]
+        if not f_p or len(f_p) != 10:
+            continue
+        try:
+            dt_f = datetime.strptime(f_p, "%Y-%m-%d").date()
+        except Exception:
+            continue
+        if hoy_d <= dt_f <= fin_d:
+            est_raw = (it.get("estado") or "Pendiente").strip()
+            hand = (it.get("estado_handover") or "Programado").strip()
+            if est_raw == "Ejecutado":
+                est_vis = "✅ Ejecutado"
+            elif hand in ("Entregado por Producción", "LOTO / En intervención"):
+                est_vis = "🔧 En curso"
+            elif dt_f == hoy_d:
+                est_vis = "🟡 Hoy (Pendiente)"
+            else:
+                est_vis = "⏳ Pendiente"
+
+            h_ini = (it.get("hora_inicio") or "08:00")[:5]
+            h_fin = (it.get("hora_fin") or "10:00")[:5]
+            proximos.append({
+                "id": it["id"],
+                "fecha_iso": f_p,
+                "Fecha": formatear_fecha_corta_es(f_p),
+                "Horario": f"{h_ini}–{h_fin}",
+                "Área": it.get("area", ""),
+                "Equipo": f"{it.get('equipo', '')} ({it['codigo_equipo']})" if it.get("codigo_equipo") else it.get("equipo", ""),
+                "Actividad": f"PM {it.get('tipo_pm', 'Mensual')}",
+                "Técnico": (it.get("tecnico_slot") or "").strip() or "Por asignar",
+                "Estado": est_vis,
+            })
+
+    proximos.sort(key=lambda x: (x["fecha_iso"], x["Horario"], x["Equipo"]))
+    return proximos
+
+
+# ==============================================================================
 # CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
 # ==============================================================================
 import functools as _functools
@@ -8752,7 +9132,7 @@ _READ_CACHE_TTL = {
 _WRITE_FUNCS_INVALIDATE = (
     "save_config", "register_user", "create_admin_interno", "update_user_role",
     "reset_user_password", "delete_user", "log_login",
-    "create_ticket", "close_ticket", "update_prev_programados", "add_area_to_matriz", "set_meta_mttr",
+    "create_ticket", "close_ticket", "update_ticket_asignacion", "update_prev_programados", "add_area_to_matriz", "set_meta_mttr",
     "save_perfil_config", "delete_perfil_config", "restaurar_perfiles_base",
     "save_baliza_config", "delete_baliza_config", "cargar_balizas_demo", "vaciar_balizas_demo", "limpiar_telemetria",
     "ensure_anio_en_matriz", "importar_plan_anual_items", "add_plan_item", "delete_plan_item",

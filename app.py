@@ -3249,8 +3249,8 @@ def modal_exportar_excel():
     balizas_map = {str(b["baliza_id"]).strip().upper(): b for b in balizas_all}
 
     # Preparar datasets reutilizables entre las pestañas y el Respaldo Completo
-    h1 = ['Código Ticket', 'Fecha Ingreso', 'Hora Ingreso', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Departamento', 'Solicitante', 'Descripción']
-    r1 = [[t['codigo'], t['fecha_visual'], t['hora_visual'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['origen'], t['solicitante'], t['descripcion']] for t in t_activos]
+    h1 = ['Código Ticket', 'Prioridad', 'Técnico Asignado', 'Fecha Ingreso', 'Hora Ingreso', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Departamento', 'Solicitante', 'Descripción']
+    r1 = [[t['codigo'], t.get('prioridad', 'Media'), t.get('tecnico_asignado', '') or 'Sin asignar', t['fecha_visual'], t['hora_visual'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['origen'], t['solicitante'], t['descripcion']] for t in t_activos]
 
     h2 = ['Código Ticket', 'Mes', 'Año', 'Área', 'Sala', 'Equipo', 'Cód. Equipo', 'Tipo Tarea', 'Tipo Falla', 'Tiempo Total', 'Técnico', 'Acción Tomada']
     r2 = [[t['codigo'], t['mes'], t['anio'], t['area'], t['sala'], t['equipo'], t['codigo_equipo'], t['tipo_tarea'], t['tipo_falla'], t['tiempo_total'], t['tecnico'], t.get('accion_tomada', '')] for t in t_resueltos]
@@ -5502,6 +5502,113 @@ def _reproducir_voz_alerta_ticket(texto_voz, nonce_id):
     """, height=0, width=0)
 
 
+
+def _render_bloque_salud_plan_vencimiento(items, titulo_scope):
+    """Bloque 3: Porcentaje del plan sin vencer y vencido (sobre pendientes y total)."""
+    sal = db.calcular_salud_plan_vencimiento(items)
+    if sal["total"] == 0:
+        return
+    pct_sv = sal["pct_sin_vencer"]
+    pct_vn = sal["pct_vencido"]
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">'
+            f'<span style="font-size:1.0rem; font-weight:800; color:#0f294a;">📊 Estado de Vencimiento del Plan ({html.escape(str(titulo_scope))})</span>'
+            f'<span style="font-size:12px; font-weight:700; color:#475569;">Pendientes: {sal["pendientes"]} de {sal["total"]} tareas • Ejecutadas: {sal["ejecutados"]} ({sal["pct_ejecutado_tot"]:.1f}%)</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+        c1, c2, c3 = st.columns(3)
+        c1.metric("🟢 Plan Sin Vencer (A Tiempo)", f"{pct_sv:.1f}%", f"{sal['sin_vencer']} tarea(s) pendientes a tiempo")
+        c2.metric("🔴 Plan Vencido (Atrasado)", f"{pct_vn:.1f}%", f"{sal['vencidos']} tarea(s) vencidas", delta_color="inverse")
+        c3.metric("✅ Avance Ejecutado", f"{sal['pct_ejecutado_tot']:.1f}%", f"{sal['ejecutados']} / {sal['total']} completadas")
+
+        w_sv = max(0.0, min(100.0, pct_sv))
+        w_vn = max(0.0, min(100.0, pct_vn))
+        st.markdown(_html_compact(f"""
+        <div style="margin-top:4px;">
+            <div style="display:flex; width:100%; height:14px; border-radius:999px; overflow:hidden; background:#e2e8f0; border:1px solid #cbd5e1;">
+                <div style="width:{w_sv:.1f}%; background:linear-gradient(90deg, #10b981, #059669);" title="Sin vencer: {pct_sv:.1f}%"></div>
+                <div style="width:{w_vn:.1f}%; background:linear-gradient(90deg, #ef4444, #dc2626);" title="Vencido: {pct_vn:.1f}%"></div>
+            </div>
+            <div style="display:flex; justify-content:space-between; font-size:11.5px; font-weight:700; margin-top:5px;">
+                <span style="color:#059669;">🟢 Sin vencer: {pct_sv:.1f}% ({sal['sin_vencer']})</span>
+                <span style="color:#dc2626;">🔴 Vencido: {pct_vn:.1f}% ({sal['vencidos']})</span>
+            </div>
+        </div>
+        """), unsafe_allow_html=True)
+
+
+def _render_bloque_proximos_7_dias():
+    """Bloque 4: Próximos mantenimientos de la siguiente semana (7 días)."""
+    prox = db.get_proximos_mantenimientos_semana(dias=7)
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown(f"**📆 Próximos Mantenimientos — Siguientes 7 Días ({len(prox)} programados)**")
+        if prox:
+            df_px = pd.DataFrame(prox)[["Fecha", "Horario", "Equipo", "Área", "Actividad", "Técnico", "Estado"]]
+            _render_tabla_industrial(df_px, center_cols=["Fecha", "Horario", "Actividad", "Estado"], max_height=310)
+        else:
+            st.info("No hay mantenimientos preventivos agendados para los próximos 7 días. Puedes agendar fechas desde el Autoprogramador.")
+
+
+def _render_bloque_solicitudes_urgentes(anio=None, mes=None, can_reassign=False, key_prefix="urg"):
+    """Bloque 1: Solicitudes más urgentes (activo, técnico, prioridad, estado) + reasignación 1 clic."""
+    urgs = db.get_solicitudes_urgentes(limite=12, anio=anio, mes=mes)
+    prio_icon = {"Crítica": "🔴 Crítica", "Alta": "🟠 Alta", "Media": "🟡 Media", "Baja": "🟢 Baja"}
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown(f"**🔥 Solicitudes Más Urgentes ({len(urgs)} abiertas)**")
+        if urgs:
+            df_u = pd.DataFrame([
+                {
+                    "Código": u["codigo"],
+                    "Prioridad": prio_icon.get(u["prioridad"], u["prioridad"]),
+                    "Activo": u["activo"],
+                    "Técnico": u["tecnico"],
+                    "Estado": u["estado"],
+                    "Abierto (h)": f"{u['horas_abierto']:.1f} h",
+                }
+                for u in urgs
+            ])
+            _render_tabla_industrial(df_u, center_cols=["Código", "Prioridad", "Estado", "Abierto (h)"], max_height=310)
+
+            if can_reassign:
+                tecs_act_u = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+                with st.expander("🔄 Reasignar Técnico o Prioridad (1 clic)", expanded=False):
+                    rc1, rc2, rc3, rc4 = st.columns([1.1, 1.5, 1.0, 0.9], vertical_alignment="bottom")
+                    cods_u = [u["codigo"] for u in urgs]
+                    sel_cod_u = rc1.selectbox("Ticket", cods_u, key=f"{key_prefix}_cod")
+                    u_obj = next((x for x in urgs if x["codigo"] == sel_cod_u), urgs[0])
+                    opts_t_u = [""] + tecs_act_u
+                    if u_obj["tecnico"] != "Sin asignar" and u_obj["tecnico"] not in opts_t_u:
+                        opts_t_u.append(u_obj["tecnico"])
+                    cur_t_u = "" if u_obj["tecnico"] == "Sin asignar" else u_obj["tecnico"]
+                    sel_tec_u = rc2.selectbox(
+                        "Técnico Asignado",
+                        opts_t_u,
+                        index=opts_t_u.index(cur_t_u) if cur_t_u in opts_t_u else 0,
+                        format_func=lambda x: "Sin asignar" if x == "" else x,
+                        key=f"{key_prefix}_tec"
+                    )
+                    sel_pr_u = rc3.selectbox(
+                        "Prioridad",
+                        db.PRIORIDADES_TICKET,
+                        index=db.PRIORIDADES_TICKET.index(u_obj["prioridad"]) if u_obj["prioridad"] in db.PRIORIDADES_TICKET else 2,
+                        key=f"{key_prefix}_prio"
+                    )
+                    if rc4.button("💾 Aplicar", type="primary", use_container_width=True, key=f"{key_prefix}_btn"):
+                        ok_r, msg_r = db.update_ticket_asignacion(sel_cod_u, tecnico_asignado=sel_tec_u, prioridad=sel_pr_u)
+                        if ok_r:
+                            st.success(f"✅ {msg_r}")
+                            st.rerun()
+                        else:
+                            st.error(msg_r)
+        else:
+            st.success("✅ No hay solicitudes urgentes abiertas en este momento.")
+
+
 def render_dashboard():
     user = st.session_state.current_user
     user_role = get_user_role(user)
@@ -5726,21 +5833,25 @@ def render_dashboard():
                             "solicitante": nt.get("solicitante") or "Sistema",
                             "origen": nt.get("origen") or "Mantenimiento",
                             "tipo_tarea": nt.get("tipo_tarea") or "Solicitud",
+                            "prioridad": nt.get("prioridad") or "Media",
+                            "tecnico_asignado": nt.get("tecnico_asignado") or "",
                             "descripcion": nt.get("descripcion") or "",
                             "hora": nt.get("hora_visual") or datetime.now().strftime("%I:%M %p").lstrip("0"),
                             "es_iot": str(nt.get("codigo_empleado") or "").upper() in ("AUTO-IOT", "IOT-REV21"),
                         })
-                # Marcar para anuncio por voz una sola vez
+                # Marcar para anuncio por voz una sola vez (incluye técnico asignado si aplica)
                 t_top = nuevos[0]
+                tec_voz_s = f" Asignado a {t_top['tecnico_asignado']}." if (t_top.get("tecnico_asignado") or "").strip() else ""
                 st.session_state["mant_voz_pendiente"] = {
                     "nonce": f"{t_top['codigo']}_{len(nuevos)}",
                     "texto": (
                         f"Atención mantenimiento. Se ha generado un nuevo ticket, código {t_top['codigo'].replace('-', ' ')}, "
+                        f"prioridad {t_top.get('prioridad') or 'Media'}, "
                         f"para {t_top.get('equipo') or t_top.get('sala') or 'un equipo de planta'}, "
-                        f"en el área de {t_top.get('area') or 'planta'}."
+                        f"en el área de {t_top.get('area') or 'planta'}.{tec_voz_s}"
                         if len(nuevos) == 1 else
                         f"Atención mantenimiento. Se han generado {len(nuevos)} nuevos tickets. "
-                        f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}."
+                        f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}.{tec_voz_s}"
                     ),
                 }
 
@@ -5766,6 +5877,8 @@ def render_dashboard():
                     f'<b>Área:</b> {html.escape(al["area"])}'
                     f'{(" • <b>Sala:</b> " + html.escape(al["sala"])) if al["sala"] else ""}'
                     f' • <b>Solicitante:</b> {html.escape(al["solicitante"])}'
+                    f'{(" • <b>Prioridad:</b> " + html.escape(al.get("prioridad", "Media")))}'
+                    f'{(" • <b>Técnico:</b> " + html.escape(al["tecnico_asignado"])) if al.get("tecnico_asignado") else ""}'
                     f'</div>'
                     f'<div style="font-size:12.2px; color:#475569; margin-top:3px;">{html.escape(desc_corta)}</div>'
                     f'</div>'
@@ -5837,6 +5950,9 @@ def render_dashboard():
             st.session_state["reg_solicitante"] = ""
             st.session_state["reg_origen"] = ""
             st.session_state["reg_tipo_tarea"] = ""
+            st.session_state["reg_prioridad"] = "Media"
+            st.session_state.pop("reg_tec_asig", None)
+            st.session_state.pop("reg_tec_auto_sig", None)
             st.session_state["reg_desc"] = ""
 
         if st.session_state.get("registro_ticket_msg"):
@@ -5892,6 +6008,48 @@ def render_dashboard():
             key="reg_tipo_tarea"
         )
 
+        # Prioridad + Técnico Asignado según rol (Motor inteligente 4 filtros en cascada)
+        if can_close_tickets:
+            tecs_act_reg = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+            sug_reg = db.sugerir_tecnico_ot(
+                area=sel_area, equipo=sel_equipo, sala=sel_sala, tipo_falla=tipo_tarea
+            )
+            sug_tec_nom = sug_reg.get("tecnico", "")
+            sig_ctx = f"{sel_area}|{sel_sala}|{sel_equipo}|{tipo_tarea}"
+            if st.session_state.get("reg_tec_auto_sig") != sig_ctx:
+                st.session_state["reg_tec_auto_sig"] = sig_ctx
+                if sug_tec_nom in tecs_act_reg:
+                    st.session_state["reg_tec_asig"] = sug_tec_nom
+            opts_tec_reg = ["AUTO"] + tecs_act_reg
+            if st.session_state.get("reg_tec_asig") not in opts_tec_reg:
+                st.session_state["reg_tec_asig"] = sug_tec_nom if sug_tec_nom in opts_tec_reg else "AUTO"
+
+            c_pr1, c_pr2 = st.columns([1.0, 2.0])
+            sel_prioridad = c_pr1.selectbox(
+                "Prioridad *",
+                db.PRIORIDADES_TICKET,
+                index=2,
+                key="reg_prioridad"
+            )
+            sel_tec_asig = c_pr2.selectbox(
+                "👷 Técnico Asignado (Sugerido automáticamente — editable)",
+                opts_tec_reg,
+                format_func=lambda x: f"🤖 Automático ({sug_tec_nom or 'Mejor disponible'})" if x == "AUTO" else x,
+                key="reg_tec_asig"
+            )
+            if sug_tec_nom:
+                st.caption(f"🤖 **Sugerencia inteligente:** `{sug_tec_nom}` — {sug_reg.get('motivo', '')}")
+        else:
+            c_pr1, c_pr2 = st.columns([1.1, 2.4], vertical_alignment="bottom")
+            sel_prioridad = c_pr1.selectbox(
+                "Prioridad *",
+                db.PRIORIDADES_TICKET,
+                index=2,
+                key="reg_prioridad"
+            )
+            c_pr2.info("🤖 **Asignación automática:** al registrar la solicitud, el sistema asignará al técnico disponible más adecuado (Mantenimiento podrá reasignarlo en 1 clic).")
+            sel_tec_asig = "AUTO"
+
         c_desc, c_btn = st.columns([4, 1], vertical_alignment="bottom")
         descripcion = c_desc.text_input("Descripción Breve *", placeholder="Ej. El motor principal se detuvo repentinamente...", key="reg_desc")
 
@@ -5915,6 +6073,8 @@ def render_dashboard():
                     "codigoEmpleado": cod_empleado.strip(),
                     "origen": origen,
                     "tipoTarea": "" if tarea_disabled else tipo_tarea,
+                    "prioridad": sel_prioridad,
+                    "tecnicoAsignado": sel_tec_asig,
                     "descripcion": descripcion.strip()
                 })
                 if ok:
@@ -5940,6 +6100,8 @@ def render_dashboard():
                     st.session_state["c_codeq"] = tkt["codigo_equipo"] if tkt else ""
                     tipo_pref = tkt["tipo_tarea"] if (tkt and tkt.get("tipo_tarea")) else ""
                     st.session_state["c_tipo"] = tipo_pref if tipo_pref in ["", "Preventivo", "Correctivo", "Mejora"] else ""
+                    if tkt and (tkt.get("tecnico_asignado") or "").strip():
+                        st.session_state["c_tecnico"] = tkt["tecnico_asignado"].strip()
 
                 def reset_horas_cierre():
                     for k in ["c_hi_h", "c_hi_m", "c_hi_ampm", "c_hf_h", "c_hf_m", "c_hf_ampm"]:
@@ -6131,11 +6293,57 @@ def render_dashboard():
             activos = db.get_tickets("Abierto")
             st.subheader(f"🔵 Solicitudes Activas (Pendientes de Cierre) — Total Abiertas: {len(activos)}")
             if activos:
-                df_act = pd.DataFrame(activos)[[
-                    "codigo", "fecha_visual", "hora_visual", "area", "sala", "equipo", "codigo_equipo", "origen", "solicitante", "descripcion"
-                ]]
-                df_act.columns = ["Código", "Fecha", "Hora", "Área", "Sala", "Equipo", "Cód. Equipo", "Departamento", "Solicitante", "Descripción"]
-                _render_tabla_industrial(df_act, center_cols=["Código", "Fecha", "Hora"], max_height=380)
+                prio_emo = {"Crítica": "🔴 Crítica", "Alta": "🟠 Alta", "Media": "🟡 Media", "Baja": "🟢 Baja"}
+                df_act = pd.DataFrame([
+                    {
+                        "Código": t["codigo"],
+                        "Prioridad": prio_emo.get(t.get("prioridad") or "Media", t.get("prioridad") or "Media"),
+                        "Técnico Asignado": (t.get("tecnico_asignado") or "").strip() or "Sin asignar",
+                        "Fecha": t["fecha_visual"],
+                        "Hora": t["hora_visual"],
+                        "Área": t["area"],
+                        "Sala": t["sala"],
+                        "Equipo": t["equipo"],
+                        "Departamento": t["origen"],
+                        "Solicitante": t["solicitante"],
+                        "Descripción": t["descripcion"],
+                    }
+                    for t in activos
+                ])
+                _render_tabla_industrial(df_act, center_cols=["Código", "Prioridad", "Fecha", "Hora"], max_height=380)
+
+                if can_close_tickets:
+                    tecs_act_r = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+                    with st.expander("🔄 Reasignación Rápida de Técnico / Prioridad (1 clic)", expanded=False):
+                        rr1, rr2, rr3, rr4 = st.columns([1.1, 1.6, 1.0, 0.9], vertical_alignment="bottom")
+                        cods_act = [t["codigo"] for t in activos]
+                        sel_cod_r = rr1.selectbox("Ticket Abierto", cods_act, key="reasig_act_cod")
+                        t_r_obj = next((x for x in activos if x["codigo"] == sel_cod_r), activos[0])
+                        cur_tr = (t_r_obj.get("tecnico_asignado") or "").strip()
+                        opts_tr = [""] + tecs_act_r
+                        if cur_tr and cur_tr not in opts_tr:
+                            opts_tr.append(cur_tr)
+                        sel_tec_r = rr2.selectbox(
+                            "Nuevo Técnico Asignado",
+                            opts_tr,
+                            index=opts_tr.index(cur_tr) if cur_tr in opts_tr else 0,
+                            format_func=lambda x: "Sin asignar" if x == "" else x,
+                            key="reasig_act_tec"
+                        )
+                        cur_pr_r = (t_r_obj.get("prioridad") or "Media").strip()
+                        sel_pr_r = rr3.selectbox(
+                            "Prioridad",
+                            db.PRIORIDADES_TICKET,
+                            index=db.PRIORIDADES_TICKET.index(cur_pr_r) if cur_pr_r in db.PRIORIDADES_TICKET else 2,
+                            key="reasig_act_prio"
+                        )
+                        if rr4.button("💾 Reasignar", type="primary", use_container_width=True, key="btn_reasig_act"):
+                            ok_ra, msg_ra = db.update_ticket_asignacion(sel_cod_r, tecnico_asignado=sel_tec_r, prioridad=sel_pr_r)
+                            if ok_ra:
+                                st.success(f"✅ {msg_ra}")
+                                st.rerun()
+                            else:
+                                st.error(msg_ra)
             else:
                 st.info("No hay solicitudes activas en este momento. Todas las solicitudes creadas han sido cerradas.")
 
@@ -6208,6 +6416,28 @@ def render_dashboard():
             _render_graf_mensual_vs()
         elif ver_vs_ga:
             _render_graf_area_vs()
+
+        # Bloques 1 y 2: Solicitudes Más Urgentes + Gráfico de OTs sin cerrar por técnico
+        u_col1, u_col2 = st.columns([1.25, 1.0])
+        with u_col1:
+            _render_bloque_solicitudes_urgentes(
+                anio=anio_visor, mes=mes_visor, can_reassign=can_close_tickets, key_prefix="vs_urg"
+            )
+        with u_col2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                ots_vs_data = db.get_ots_abiertas_por_tecnico(anio=anio_visor, mes=mes_visor)
+                df_ots_vs = pd.DataFrame(ots_vs_data) if ots_vs_data else pd.DataFrame()
+                if not df_ots_vs.empty and df_ots_vs["Total Sin Cerrar"].sum() > 0:
+                    fig_ots_vs = charts.plot_ots_abiertas_por_tecnico(
+                        df_ots_vs,
+                        titulo=f"📌 OTs sin Cerrar por Técnico ({mes_visor} {anio_visor})"
+                    )
+                    if fig_ots_vs is not None:
+                        st.plotly_chart(fig_ots_vs, use_container_width=True)
+                else:
+                    st.markdown("**📌 OTs sin Cerrar por Técnico**")
+                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes para **{mes_visor} {anio_visor}**.")
 
         if ver_vs_hist:
             st.subheader("🟢 Historial de Solicitudes Resueltas (Últimos Cierres)")
@@ -6988,6 +7218,10 @@ def render_dashboard():
             r2.metric("Preventivos Realizados", tot_pr, f"{mes_plan} {anio_plan}")
             r3.metric("Correctivos Realizados", tot_cr, f"{mes_plan} {anio_plan}")
             r4.metric("Cumplimiento del Mes", f"{pct_mes}%", "PMP Mensual")
+
+            # Bloque 3 y 4: Estado del Plan (Sin vencer vs Vencido) + Próximos 7 Días
+            _render_bloque_salud_plan_vencimiento(items_mes_plan, f"{mes_plan} {anio_plan}")
+            _render_bloque_proximos_7_dias()
 
             # Resumen visual por tipo de frecuencia en el mes
             cnt_frec = {"M": 0, "B": 0, "T": 0, "S": 0, "A": 0, "W": 0}
@@ -7799,6 +8033,9 @@ def render_dashboard():
         if not any([ver_pmp_g, ver_pmp_mc, ver_pmp_lin]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
+        # Bloque 3: Porcentaje del plan anual sin vencer vs vencido
+        _render_bloque_salud_plan_vencimiento(db.get_plan_items(anio_pmp), f"Plan Anual {anio_pmp}")
+
         if ver_pmp_g:
             pmp_rows = []
             for m in logic.NOMBRES_MESES:
@@ -7861,7 +8098,16 @@ def render_dashboard():
             key="res_mes"
         )
 
-        kpis = logic.calcular_kpis_visor(matriz, fallas_all, anio_res, mes_res, db.get_meta_mttr("GLOBAL"))
+        mejoras_mes_cnt = sum(
+            1 for t in db.get_tickets("Cerrado")
+            if str(t.get("anio")) == str(anio_res)
+            and t.get("mes") == mes_res
+            and (t.get("tipo_tarea") or "").strip() == "Mejora"
+        )
+        kpis = logic.calcular_kpis_visor(
+            matriz, fallas_all, anio_res, mes_res, db.get_meta_mttr("GLOBAL"),
+            mejoras_realizadas=mejoras_mes_cnt
+        )
 
         ver_r_conf = w_perm.get("res_kpis_conf", True)
         ver_r_gest = w_perm.get("res_kpis_gest", True)
@@ -7961,7 +8207,7 @@ def render_dashboard():
                     unsafe_allow_html=True
                 )
                 st.plotly_chart(
-                    charts.plot_donut_mantenimiento(kpis["prev_pct"], kpis["corr_pct"]),
+                    charts.plot_donut_mantenimiento(kpis["prev_pct"], kpis["corr_pct"], kpis.get("mej_pct", 0)),
                     use_container_width=True,
                     config={"displayModeBar": False}
                 )
@@ -7993,6 +8239,15 @@ def render_dashboard():
                 _render_res_donut()
             else:
                 _render_res_desempeno()
+
+        st.divider()
+        res_b1, res_b2 = st.columns([1.05, 1.15])
+        with res_b1:
+            _render_bloque_solicitudes_urgentes(
+                anio=anio_res, mes=mes_res, can_reassign=can_close_tickets, key_prefix="res_urg"
+            )
+        with res_b2:
+            _render_bloque_proximos_7_dias()
 
     # ==========================================================
     # PESTAÑA 7: MONITORIZACIÓN EN TIEMPO REAL (BALIZA UNIVERSAL REV. 2.1 — DINÁMICA)

@@ -124,14 +124,14 @@ def plot_solicitudes_area(df_area, titulo_periodo):
     return fig
 
 
-def plot_donut_mantenimiento(prev_pct, corr_pct):
-    has_data = (prev_pct + corr_pct) > 0
+def plot_donut_mantenimiento(prev_pct, corr_pct, mej_pct=0):
+    has_data = (prev_pct + corr_pct + mej_pct) > 0
     fig = go.Figure(data=[go.Pie(
-        labels=['Preventivos Realizados', 'Correctivos Realizados'],
-        values=[prev_pct, corr_pct] if has_data else [1, 0],
+        labels=['Preventivos Realizados', 'Correctivos Realizados', 'Mejoras de Proceso'],
+        values=[prev_pct, corr_pct, mej_pct] if has_data else [1, 0, 0],
         hole=0.66,
         marker=dict(
-            colors=['#0284c7', '#f97316'] if has_data else ['#cbd5e1', '#e2e8f0'],
+            colors=['#0284c7', '#f97316', '#10b981'] if has_data else ['#cbd5e1', '#e2e8f0', '#f1f5f9'],
             line=dict(color='#f8fafc', width=2.5)
         ),
         textinfo='none',
@@ -141,23 +141,90 @@ def plot_donut_mantenimiento(prev_pct, corr_pct):
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='rgba(0,0,0,0)',
         showlegend=True,
-        height=295,
-        margin=dict(l=12, r=12, t=12, b=46),
+        height=310,
+        margin=dict(l=12, r=12, t=12, b=54),
         legend=dict(
             orientation="h",
             yanchor="top",
             y=-0.04,
             xanchor="center",
             x=0.5,
-            font=dict(color='#0f294a', size=12),
+            font=dict(color='#0f294a', size=11.5),
             bgcolor='rgba(0,0,0,0)'
         ),
         annotations=[dict(
-            text=f"<b style='color:#0f294a; font-size:16px;'>{prev_pct}%</b> <span style='color:#0284c7;'>Prev</span><br><b style='color:#0f294a; font-size:16px;'>{corr_pct}%</b> <span style='color:#ea580c;'>Corr</span>",
+            text=(
+                f"<b style='color:#0f294a; font-size:14px;'>{prev_pct}%</b> <span style='color:#0284c7;'>Prev</span><br>"
+                f"<b style='color:#0f294a; font-size:14px;'>{corr_pct}%</b> <span style='color:#ea580c;'>Corr</span><br>"
+                f"<b style='color:#0f294a; font-size:14px;'>{mej_pct}%</b> <span style='color:#059669;'>Mejora</span>"
+            ),
             x=0.5, y=0.5,
-            font=dict(size=14, color='#0f294a'),
+            font=dict(size=13, color='#0f294a'),
             showarrow=False
         )]
+    )
+    return fig
+
+
+def plot_ots_abiertas_por_tecnico(df_ots, titulo="📌 OTs sin Cerrar por Técnico"):
+    """Gráfica de barras horizontales apiladas: Tickets Abiertos + PMs Pendientes por Técnico."""
+    if df_ots is None or df_ots.empty:
+        return None
+    df_p = df_ots.sort_values(["Total Sin Cerrar", "Tickets Abiertos"], ascending=[True, True]).tail(12)
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        name="Tickets Abiertos",
+        y=df_p["Técnico"],
+        x=df_p["Tickets Abiertos"],
+        orientation="h",
+        marker_color="#ef4444",
+        text=[str(v) if v > 0 else "" for v in df_p["Tickets Abiertos"]],
+        textposition="inside",
+        textfont=dict(color="#ffffff", size=11, family="Inter, sans-serif"),
+    ))
+    fig.add_trace(go.Bar(
+        name="PMs Pendientes",
+        y=df_p["Técnico"],
+        x=df_p["PMs Pendientes"],
+        orientation="h",
+        marker_color="#f59e0b",
+        text=[str(v) if v > 0 else "" for v in df_p["PMs Pendientes"]],
+        textposition="inside",
+        textfont=dict(color="#0f172a", size=11, family="Inter, sans-serif"),
+    ))
+    # Total al final de la barra
+    fig.add_trace(go.Scatter(
+        x=df_p["Total Sin Cerrar"],
+        y=df_p["Técnico"],
+        mode="text",
+        text=[f"  {t}" for t in df_p["Total Sin Cerrar"]],
+        textposition="middle right",
+        textfont=dict(color="#0f294a", size=11.5),
+        showlegend=False,
+        hoverinfo="skip",
+    ))
+    max_x = max(1, int(df_p["Total Sin Cerrar"].max()))
+    fig.update_layout(
+        title=dict(text=f"<b>{titulo}</b>", font=dict(color="#0f294a", size=14.5)),
+        barmode="stack",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#f8fafc",
+        height=max(290, min(460, 120 + len(df_p) * 32)),
+        margin=dict(l=20, r=42, t=54, b=32),
+        xaxis=dict(
+            range=[0, max_x * 1.18 + 0.5],
+            dtick=1 if max_x <= 10 else None,
+            title=dict(text="<b>Cantidad de OTs / PMs sin cerrar</b>", font=dict(color="#0f294a", size=11)),
+            showgrid=True,
+            gridcolor="#e2e8f0",
+            zeroline=True,
+            zerolinecolor="#cbd5e1",
+        ),
+        yaxis=dict(title="", tickfont=dict(color="#0f294a", size=11)),
+        legend=dict(
+            orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+            font=dict(color="#0f294a", size=11)
+        ),
     )
     return fig
 
@@ -1587,7 +1654,7 @@ def build_pdf_reporte_ejecutivo(
     pdf.rect(36, y, 523, 30, fill="#eff6ff", stroke="#93c5fd", lw=0.7)
     pdf.text(
         46, y + 19,
-        f"Relacion de carga: Preventivo {kpis.get('prev_pct', 0)}% vs Correctivo {kpis.get('corr_pct', 0)}%   |   "
+        f"Carga: Prev {kpis.get('prev_pct', 0)}% | Corr {kpis.get('corr_pct', 0)}% | Mejora {kpis.get('mej_pct', 0)}%   |   "
         f"Score PMP: {kpis.get('score_prev', 0)}%   |   Score MTTR: {kpis.get('score_mttr', 0)}%",
         size=9.2, bold=True, color="#0f294a"
     )

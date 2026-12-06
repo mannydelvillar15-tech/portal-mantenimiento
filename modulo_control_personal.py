@@ -253,7 +253,8 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
         t_pct_prev = round((t_prev / t_tot) * 100.0, 1) if t_tot > 0 else 0.0
         t_mttr = round(sum(_parse_horas_tiempo_total(tk.get("tiempo_total", "")) for tk in t_cerr if tk.get("tipo_tarea") == "Correctivo") / t_corr, 2) if t_corr > 0 else 0.0
 
-        # Trabajos pendientes / agendados hoy
+        # Trabajos pendientes / agendados hoy (Tickets abiertos asignados + PMs)
+        tkts_ab_t = [tk for tk in tkts_abiertos_all if _match_tecnico(tk.get("tecnico_asignado") or "", tnom)]
         pms_pend = [it for it in plan_items_anio if it.get("estado") != "Ejecutado" and _match_tecnico(it.get("tecnico_slot") or "", tnom)]
         pms_hoy = [it for it in pms_pend if (it.get("fecha_programada") or "").strip()[:10] == hoy_iso]
         aus_hoy = _esta_ausente_hoy(t, hoy_iso)
@@ -262,8 +263,13 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             disp_lbl = "⚪ INACTIVO"
         elif aus_hoy:
             disp_lbl = "🏖️ AUSENTE"
-        elif len(pms_hoy) > 0:
-            disp_lbl = f"🟡 OCUPADO ({len(pms_hoy)} PM hoy)"
+        elif len(tkts_ab_t) > 0 or len(pms_hoy) > 0:
+            partes_oc = []
+            if len(tkts_ab_t) > 0:
+                partes_oc.append(f"{len(tkts_ab_t)} OT")
+            if len(pms_hoy) > 0:
+                partes_oc.append(f"{len(pms_hoy)} PM hoy")
+            disp_lbl = f"🟡 OCUPADO ({' + '.join(partes_oc)})"
         else:
             disp_lbl = "🟢 LIBRE"
 
@@ -285,6 +291,7 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             "Horas-Hombre": t_hh,
             "% Preventivo": t_pct_prev,
             "MTTR (hrs)": t_mttr,
+            "OTs Abiertas": len(tkts_ab_t),
             "PMs Pendientes": len(pms_pend),
             "PMs Hoy": len(pms_hoy),
             "Disponibilidad": disp_lbl,
@@ -405,6 +412,25 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                 st.info("Sin técnicos activos registrados.")
 
     # =========================================================================
+    # 6B. GRÁFICO DE OTs SIN CERRAR POR TÉCNICO (TICKETS ABIERTOS + PMs PENDIENTES)
+    # =========================================================================
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        ots_ab_data = db_module.get_ots_abiertas_por_tecnico(anio=sel_anio, mes=sel_mes)
+        df_ots_ab = pd.DataFrame(ots_ab_data) if ots_ab_data else pd.DataFrame()
+        if not df_ots_ab.empty and df_ots_ab["Total Sin Cerrar"].sum() > 0:
+            if charts_module is not None and hasattr(charts_module, "plot_ots_abiertas_por_tecnico"):
+                fig_ots = charts_module.plot_ots_abiertas_por_tecnico(
+                    df_ots_ab,
+                    titulo=f"📌 OTs sin Cerrar por Técnico ({sel_mes} {sel_anio})"
+                )
+                if fig_ots is not None:
+                    st.plotly_chart(fig_ots, use_container_width=True)
+        else:
+            st.markdown("**📌 OTs sin Cerrar por Técnico**")
+            st.success(f"🎉 Sin OTs abiertas ni PMs pendientes acumulados para **{sel_mes} {sel_anio}**.")
+
+    # =========================================================================
     # 7. SEMÁFORO EN VIVO: "¿QUIÉN ESTÁ LIBRE?"
     # =========================================================================
     with st.container(border=True):
@@ -413,7 +439,7 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
         if not df_tecs.empty:
             cols_disp = [
                 "Técnico", "Especialidad", "Turno", "Disponibilidad",
-                "PMs Hoy", "PMs Pendientes", "OTs Cerradas", "Horas-Hombre",
+                "OTs Abiertas", "PMs Hoy", "PMs Pendientes", "OTs Cerradas", "Horas-Hombre",
                 "MTTR (hrs)", "Certificaciones PRL"
             ]
             st.dataframe(df_tecs[cols_disp], use_container_width=True, hide_index=True)
