@@ -11,6 +11,7 @@ import streamlit.components.v1 as components
 import database as db
 import logic
 import charts
+import modulo_kpi_osmosis
 import unicodedata
 import urllib.parse
 
@@ -462,6 +463,7 @@ SECCIONES_MENU = [
     "📡 Monitorización en Vivo",
     "🚨 Centro de Alarmas",
     "🤖 Centro de Autonomía",
+    "💧 KPIs Ósmosis BWT",
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -9115,6 +9117,13 @@ def render_dashboard():
                                 )
                                 st.session_state["auto_feedback_msg" if ok_tp else "auto_error_msg"] = msg_tp
                                 st.rerun()
+
+
+    # ==========================================================
+    # PESTAÑA 10: KPIs ÓSMOSIS BWT (kWh/m³, WCF Y FOULING RATE)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[9]:
+        modulo_kpi_osmosis.render_kpi_osmosis_tab(db)
 
 
 # Punto de entrada
