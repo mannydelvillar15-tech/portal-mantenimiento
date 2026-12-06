@@ -12,6 +12,7 @@ import database as db
 import logic
 import charts
 import modulo_kpi_osmosis
+import modulo_hydro_dose
 import unicodedata
 import urllib.parse
 
@@ -464,6 +465,7 @@ SECCIONES_MENU = [
     "🚨 Centro de Alarmas",
     "🤖 Centro de Autonomía",
     "💧 KPIs Ósmosis BWT",
+    "🧪 Control Químico (Hydro + Dose)",
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -9124,6 +9126,12 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[9]:
         modulo_kpi_osmosis.render_kpi_osmosis_tab(db)
+
+    # ==========================================================
+    # PESTAÑA 11: CONTROL QUÍMICO LAZO CERRADO (EC-HYDRO + EC-DOSE)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[10]:
+        modulo_hydro_dose.render_hydro_dose_tab(db)
 
 
 # Punto de entrada
