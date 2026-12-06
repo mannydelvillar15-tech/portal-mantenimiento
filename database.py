@@ -1023,6 +1023,30 @@ def _migrar_columnas_balizas(c, db_type):
             c.execute(f"ALTER TABLE balizas_config ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
 
 
+def _migrar_columnas_tecnicos(c, db_type):
+    """Agrega campos de ficha ampliada y certificaciones/PRL a tecnicos_planta."""
+    nuevas_cols = [
+        ("codigo_empleado", "TEXT", "''"),
+        ("telefono", "TEXT", "''"),
+        ("email", "TEXT", "''"),
+        ("fecha_ingreso", "TEXT", "''"),
+        ("certificaciones_json", "TEXT", "'[]'"),
+    ]
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'tecnicos_planta'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(tecnicos_planta)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(f"ALTER TABLE tecnicos_planta ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
+
+
 def init_db():
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -1393,9 +1417,15 @@ def init_db():
             especialidad TEXT NOT NULL DEFAULT 'Multidisciplinario',
             turno TEXT DEFAULT 'Diurno 08:00-17:00',
             activo INTEGER DEFAULT 1,
-            ausencias_json TEXT DEFAULT '[]'
+            ausencias_json TEXT DEFAULT '[]',
+            codigo_empleado TEXT DEFAULT '',
+            telefono TEXT DEFAULT '',
+            email TEXT DEFAULT '',
+            fecha_ingreso TEXT DEFAULT '',
+            certificaciones_json TEXT DEFAULT '[]'
         )
     """)
+    _migrar_columnas_tecnicos(c, db_type)
 
     c.execute("SELECT COUNT(*) FROM tecnicos_planta")
     if c.fetchone()[0] == 0:
@@ -6982,16 +7012,21 @@ def mover_plan_item_a_slot_disponible(
 def get_tecnicos_planta(solo_activos=False):
     conn, _ = get_connection()
     c = conn.cursor()
+    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json"
     if solo_activos:
-        c.execute("SELECT id, nombre, especialidad, turno, activo, ausencias_json FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
+        c.execute(f"SELECT {cols_q} FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
     else:
-        c.execute("SELECT id, nombre, especialidad, turno, activo, ausencias_json FROM tecnicos_planta ORDER BY activo DESC, id ASC")
+        c.execute(f"SELECT {cols_q} FROM tecnicos_planta ORDER BY activo DESC, id ASC")
     rows = []
     for r in c.fetchall():
         try:
             aus = json.loads(r[5] or "[]")
         except Exception:
             aus = []
+        try:
+            certs = json.loads(r[10] or "[]")
+        except Exception:
+            certs = []
         rows.append({
             "id": r[0],
             "nombre": r[1],
@@ -6999,12 +7034,29 @@ def get_tecnicos_planta(solo_activos=False):
             "turno": r[3] or "Diurno 08:00-17:00",
             "activo": int(r[4] if r[4] is not None else 1),
             "ausencias": aus if isinstance(aus, list) else [],
+            "codigo_empleado": (r[6] or "").strip(),
+            "telefono": (r[7] or "").strip(),
+            "email": (r[8] or "").strip(),
+            "fecha_ingreso": (r[9] or "").strip(),
+            "certificaciones": certs if isinstance(certs, list) else [],
         })
     conn.close()
     return rows
 
 
-def save_tecnico_planta(nombre, especialidad="Multidisciplinario", turno="Diurno 08:00-17:00", activo=1, ausencias=None, tecnico_id=None):
+def save_tecnico_planta(
+    nombre,
+    especialidad="Multidisciplinario",
+    turno="Diurno 08:00-17:00",
+    activo=1,
+    ausencias=None,
+    tecnico_id=None,
+    codigo_empleado=None,
+    telefono=None,
+    email=None,
+    fecha_ingreso=None,
+    certificaciones=None,
+):
     nom = (nombre or "").strip()
     if not nom:
         return False, "Ingresa el nombre del técnico."
@@ -7014,21 +7066,77 @@ def save_tecnico_planta(nombre, especialidad="Multidisciplinario", turno="Diurno
     c = conn.cursor()
     ph = _ph(db_type)
     if tecnico_id is not None:
+        # Preservar ficha ampliada existente si no se pasan explícitamente
+        c.execute(
+            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json FROM tecnicos_planta WHERE id = {ph}",
+            (int(tecnico_id),)
+        )
+        prev = c.fetchone() or ("", "", "", "", "[]")
+        cod_v = prev[0] if codigo_empleado is None else str(codigo_empleado).strip()
+        tel_v = prev[1] if telefono is None else str(telefono).strip()
+        mail_v = prev[2] if email is None else str(email).strip()
+        fing_v = prev[3] if fecha_ingreso is None else str(fecha_ingreso).strip()
+        cert_json = prev[4] if certificaciones is None else json.dumps(certificaciones or [], ensure_ascii=False)
         c.execute(f"""
             UPDATE tecnicos_planta
-            SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph}
+            SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph},
+                codigo_empleado = {ph}, telefono = {ph}, email = {ph}, fecha_ingreso = {ph}, certificaciones_json = {ph}
             WHERE id = {ph}
-        """, (nom, esp, turno, int(activo), aus_json, int(tecnico_id)))
+        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, int(tecnico_id)))
         msg = f"Técnico '{nom}' actualizado correctamente."
     else:
+        cert_json = json.dumps(certificaciones or [], ensure_ascii=False)
         c.execute(f"""
-            INSERT INTO tecnicos_planta (nombre, especialidad, turno, activo, ausencias_json)
-            VALUES ({ph}, {ph}, {ph}, {ph}, {ph})
-        """, (nom, esp, turno, int(activo), aus_json))
+            INSERT INTO tecnicos_planta (
+                nombre, especialidad, turno, activo, ausencias_json,
+                codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json
+            ) VALUES ({', '.join([ph]*10)})
+        """, (
+            nom, esp, turno, int(activo), aus_json,
+            str(codigo_empleado or "").strip(),
+            str(telefono or "").strip(),
+            str(email or "").strip(),
+            str(fecha_ingreso or "").strip(),
+            cert_json,
+        ))
         msg = f"Técnico '{nom}' ({esp}) agregado al equipo."
     conn.commit()
     conn.close()
     return True, msg
+
+
+def add_certificacion_tecnico(tecnico_id, nombre_cert, fecha_vencimiento, entidad=""):
+    nom_c = (nombre_cert or "").strip()
+    if not nom_c:
+        return False, "Ingresa el nombre de la certificación o curso PRL."
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_obj = next((t for t in tecs if int(t["id"]) == int(tecnico_id)), None)
+    if not t_obj:
+        return False, "No se encontró el técnico."
+    certs = list(t_obj.get("certificaciones") or [])
+    certs.append({
+        "nombre": nom_c,
+        "vencimiento": str(fecha_vencimiento)[:10],
+        "entidad": (entidad or "").strip(),
+    })
+    return save_tecnico_planta(
+        t_obj["nombre"], t_obj["especialidad"], t_obj["turno"], t_obj["activo"],
+        t_obj.get("ausencias") or [], tecnico_id=t_obj["id"], certificaciones=certs
+    )
+
+
+def delete_certificacion_tecnico(tecnico_id, idx_cert):
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_obj = next((t for t in tecs if int(t["id"]) == int(tecnico_id)), None)
+    if not t_obj:
+        return False, "No se encontró el técnico."
+    certs = list(t_obj.get("certificaciones") or [])
+    if 0 <= int(idx_cert) < len(certs):
+        certs.pop(int(idx_cert))
+    return save_tecnico_planta(
+        t_obj["nombre"], t_obj["especialidad"], t_obj["turno"], t_obj["activo"],
+        t_obj.get("ausencias") or [], tecnico_id=t_obj["id"], certificaciones=certs
+    )
 
 
 def add_ausencia_tecnico(tecnico_id, fecha_desde, fecha_hasta, motivo="Vacaciones / Permiso"):
@@ -8653,7 +8761,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "rename_area_cascada", "rename_departamento_cascada",
     "guardar_agenda_y_produccion", "update_plan_item_agenda_manual", "limpiar_agenda_mes",
     "mover_plan_item_a_slot_disponible",
-    "save_tecnico_planta", "add_ausencia_tecnico", "delete_ausencia_tecnico", "delete_tecnico_planta",
+    "save_tecnico_planta", "add_ausencia_tecnico", "delete_ausencia_tecnico", "delete_tecnico_planta", "add_certificacion_tecnico", "delete_certificacion_tecnico",
     "actualizar_handover_plan_item", "crear_solicitud_cambio_pm", "resolver_solicitud_cambio_pm",
     "save_checklist_plantilla", "generar_ots_preventivas_desde_agenda", "completar_checklist_pm",
     "save_repuesto_inventario", "delete_repuesto_inventario", "registrar_consumo_repuesto", "registrar_entrada_repuesto",

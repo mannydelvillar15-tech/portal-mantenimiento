@@ -1,0 +1,544 @@
+"""
+Energy & Control — Módulo Streamlit de Control de Personal de Mantenimiento (Técnicos)
+Archivo: modulo_control_personal.py
+
+Funcionalidades:
+  - Filtros dinámicos: Año, Mes, Técnico, Área y Tipo de Tarea.
+  - 4 Tarjetas KPI: Técnicos en Plantilla, Horas-Hombre (HH), OTs Cerradas y Calidad Media (% y ★).
+  - Gráfica Radar ("¿Cómo va tu equipo?"): % Preventivo, % OTs Cerradas, % Calidad y % Con Responsable.
+  - Comparativo de Técnicos: % Preventivo por técnico, Horas-Hombre / OTs cerradas, y Reparto por Turno y Especialidad.
+  - Semáforo en vivo ("¿Quién está libre?"): OTs abiertas, PMs hoy, MTTR promedio, estado (LIBRE / OCUPADO / AUSENTE) y alertas PRL.
+  - Ficha Ampliada del Técnico + Certificaciones / PRL con alertas de vencimiento (< 30 días / vencidas) + Historial individual descargable en Excel.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+
+def _parse_horas_tiempo_total(tiempo_str: str) -> float:
+    """Convierte '2h 30m', '1.5 hrs', '45m' -> horas decimales."""
+    s = str(tiempo_str or "").strip().lower()
+    if not s:
+        return 0.0
+    m_hm = re.search(r"(\d+(?:\.\d+)?)\s*h(?:rs?)?\s*(\d+)?\s*m?", s)
+    if m_hm:
+        hrs = float(m_hm.group(1))
+        mins = float(m_hm.group(2)) if m_hm.group(2) else 0.0
+        return round(hrs + mins / 60.0, 2)
+    m_m = re.search(r"(\d+(?:\.\d+)?)\s*m", s)
+    if m_m:
+        return round(float(m_m.group(1)) / 60.0, 2)
+    m_num = re.search(r"(\d+(?:\.\d+)?)", s)
+    return round(float(m_num.group(1)), 2) if m_num else 0.0
+
+
+def _norm_nombre(s: str) -> str:
+    return " ".join(str(s or "").strip().lower().split())
+
+
+def _match_tecnico(nombre_registro: str, nombre_tecnico: str) -> bool:
+    nr = _norm_nombre(nombre_registro)
+    nt = _norm_nombre(nombre_tecnico)
+    if not nr or not nt:
+        return False
+    return (nr == nt) or (nt in nr) or (nr in nt)
+
+
+def _estado_certificacion(venc_str: str, hoy: date) -> tuple[str, int | None]:
+    """Retorna (etiqueta_estado, dias_restantes)."""
+    s = str(venc_str or "").strip()[:10]
+    if not s:
+        return "⚪ Sin fecha", None
+    try:
+        dt = datetime.strptime(s, "%Y-%m-%d").date()
+        dias = (dt - hoy).days
+        if dias < 0:
+            return f"🔴 Vencida ({abs(dias)}d)", dias
+        if dias <= 30:
+            return f"🟡 Por vencer ({dias}d)", dias
+        return f"🟢 Vigente ({dias}d)", dias
+    except Exception:
+        return "⚪ Fecha inválida", None
+
+
+def _esta_ausente_hoy(tec_obj: dict, hoy_iso: str) -> bool:
+    for a in (tec_obj.get("ausencias") or []):
+        if isinstance(a, str) and a[:10] == hoy_iso:
+            return True
+        if isinstance(a, dict):
+            d1 = str(a.get("desde") or "")[:10]
+            d2 = str(a.get("hasta") or d1)[:10]
+            if d1 and d1 <= hoy_iso <= d2:
+                return True
+    return False
+
+
+def render_control_personal_tab(db_module, logic_module, charts_module=None, is_admin: bool = False, user: dict | None = None) -> None:
+    st.subheader("👷 Control de Personal de Mantenimiento")
+
+    hoy = date.today()
+    hoy_iso = hoy.strftime("%Y-%m-%d")
+
+    cfg = db_module.get_config()
+    matriz = db_module.get_matriz_solicitudes()
+    anios_disp = db_module.get_anios_disponibles(matriz)
+    base_areas = list((cfg.get("equiposPorArea") or {}).keys())
+    tecnicos_all = db_module.get_tecnicos_planta(solo_activos=False)
+    tecnicos_activos = [t for t in tecnicos_all if int(t.get("activo", 1)) == 1]
+
+    if st.session_state.get("cp_feedback_msg"):
+        st.success(st.session_state.pop("cp_feedback_msg"))
+    if st.session_state.get("cp_error_msg"):
+        st.error(st.session_state.pop("cp_error_msg"))
+
+    # =========================================================================
+    # 1. FILTROS DINÁMICOS SUPERIORES
+    # =========================================================================
+    cur_y = str(hoy.year)
+    idx_y = anios_disp.index(cur_y) if cur_y in anios_disp else max(0, len(anios_disp) - 1)
+    nombres_tecs = [t["nombre"] for t in tecnicos_all]
+
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        f1, f2, f3, f4, f5 = st.columns([0.85, 0.95, 1.4, 1.2, 1.1])
+        sel_anio = f1.selectbox("Año", anios_disp, index=idx_y, key="cp_anio")
+        sel_mes = f2.selectbox("Mes", ["Todos"] + logic_module.NOMBRES_MESES, key="cp_mes")
+        sel_tec = f3.selectbox("Técnico", ["Todos"] + nombres_tecs, key="cp_tec")
+        sel_area = f4.selectbox("Área", ["Todas"] + base_areas, key="cp_area")
+        sel_tipo = f5.selectbox("Tipo de Tarea", ["Todos", "Preventivo", "Correctivo", "Mejora"], key="cp_tipo")
+
+    # =========================================================================
+    # 2. CARGA Y FILTRADO DE DATOS OPERATIVOS (TICKETS, CHECKLISTS, PLAN)
+    # =========================================================================
+    tkts_abiertos_all = db_module.get_tickets("Abierto")
+    tkts_cerrados_all = db_module.get_tickets("Cerrado")
+    checklists_all = db_module.get_checklist_ejecuciones(limite=500)
+    plan_items_anio = db_module.get_plan_items(sel_anio)
+
+    def _match_tkt_filt(t: dict, aplicar_tec: bool = True) -> bool:
+        if str(t.get("anio")) != str(sel_anio):
+            return False
+        if sel_mes != "Todos" and t.get("mes") != sel_mes:
+            return False
+        if sel_area != "Todas" and t.get("area") != sel_area:
+            return False
+        if sel_tipo != "Todos" and (t.get("tipo_tarea") or "") != sel_tipo:
+            return False
+        if aplicar_tec and sel_tec != "Todos":
+            if not _match_tecnico(t.get("tecnico") or "", sel_tec):
+                return False
+        return True
+
+    tkts_cerr_filt = [t for t in tkts_cerrados_all if _match_tkt_filt(t, aplicar_tec=True)]
+    tkts_ab_filt = [t for t in tkts_abiertos_all if _match_tkt_filt(t, aplicar_tec=False)]
+
+    chks_filt = []
+    for x in checklists_all:
+        if str(x.get("anio")) != str(sel_anio):
+            continue
+        if sel_mes != "Todos" and x.get("mes") != sel_mes:
+            continue
+        if sel_area != "Todas" and x.get("area") != sel_area:
+            continue
+        if sel_tipo not in ("Todos", "Preventivo"):
+            continue
+        if sel_tec != "Todos" and not _match_tecnico(x.get("tecnico") or "", sel_tec):
+            continue
+        chks_filt.append(x)
+
+    # =========================================================================
+    # 3. CÁLCULO DE KPIs GLOBALES Y CALIDAD AUTOMÁTICA
+    # =========================================================================
+    ausentes_hoy = [t for t in tecnicos_activos if _esta_ausente_hoy(t, hoy_iso)]
+    n_plantilla = len(tecnicos_activos)
+
+    horas_tkts = sum(_parse_horas_tiempo_total(t.get("tiempo_total", "")) for t in tkts_cerr_filt)
+    # Sumar horas estimadas de checklists PM sin ticket asociado para no duplicar
+    horas_chks_extra = sum(2.0 for x in chks_filt if not (x.get("ticket_codigo") or "").strip())
+    total_hh = round(horas_tkts + horas_chks_extra, 1)
+
+    n_cerradas = len(tkts_cerr_filt)
+    n_abiertas = len(tkts_ab_filt) if sel_tec == "Todos" else sum(
+        1 for it in plan_items_anio
+        if it.get("estado") != "Ejecutado" and _match_tecnico(it.get("tecnico_slot") or "", sel_tec)
+    )
+    pct_cerradas = round((n_cerradas / (n_cerradas + n_abiertas)) * 100.0, 1) if (n_cerradas + n_abiertas) > 0 else 100.0
+
+    n_prev_cerr = sum(1 for t in tkts_cerr_filt if t.get("tipo_tarea") == "Preventivo") + sum(
+        1 for x in chks_filt if not (x.get("ticket_codigo") or "").strip()
+    )
+    tot_trabajos_cerr = n_cerradas + sum(1 for x in chks_filt if not (x.get("ticket_codigo") or "").strip())
+    pct_preventivo = round((n_prev_cerr / tot_trabajos_cerr) * 100.0, 1) if tot_trabajos_cerr > 0 else 0.0
+
+    # % Con Responsable asignado
+    con_resp = sum(1 for t in tkts_cerr_filt if (t.get("tecnico") or "").strip())
+    pct_con_resp = round((con_resp / n_cerradas) * 100.0, 1) if n_cerradas > 0 else 100.0
+
+    # Calidad automática: % Checklists "Conforme" + penalización leve si hay equipos con múltiples correctivos
+    if chks_filt:
+        conf_n = sum(1 for x in chks_filt if (x.get("resultado") or "Conforme") == "Conforme")
+        calidad_chk = (conf_n / len(chks_filt)) * 100.0
+    else:
+        calidad_chk = 92.0 if n_cerradas > 0 else 100.0
+
+    # Penalización por reincidencia de correctivos en el mismo equipo dentro del periodo
+    corr_por_eq: dict[str, int] = {}
+    for t in tkts_cerr_filt:
+        if t.get("tipo_tarea") == "Correctivo" and (t.get("equipo") or "").strip():
+            k_eq = _norm_nombre(t["equipo"])
+            corr_por_eq[k_eq] = corr_por_eq.get(k_eq, 0) + 1
+    reincidencias = sum(max(0, c - 1) for c in corr_por_eq.values())
+    penal_reinc = min(20.0, reincidencias * 3.5)
+    pct_calidad = round(max(50.0, min(100.0, calidad_chk - penal_reinc)), 1)
+    estrellas = round(1.0 + (pct_calidad / 100.0) * 4.0, 1)
+
+    # Contar certificaciones vencidas o por vencer (< 30 días)
+    certs_vencidas = 0
+    certs_por_vencer = 0
+    for t in tecnicos_activos:
+        for cert in (t.get("certificaciones") or []):
+            _, d_rem = _estado_certificacion(cert.get("vencimiento", ""), hoy)
+            if d_rem is not None:
+                if d_rem < 0:
+                    certs_vencidas += 1
+                elif d_rem <= 30:
+                    certs_por_vencer += 1
+
+    # 4 Tarjetas KPI responsivas
+    kpi_cards = [
+        ("👷 Técnicos en Plantilla", f"{n_plantilla}", "activos", f"{len(ausentes_hoy)} ausente(s) hoy • {len(tecnicos_all)} total", "#0f294a"),
+        ("⏱️ Horas-Hombre (HH)", f"{total_hh:,.1f}", "hrs", f"Periodo: {sel_mes} {sel_anio}", "#0284c7"),
+        ("✅ OTs Cerradas", f"{n_cerradas}", "OTs", f"Tasa de cierre: {pct_cerradas:.0f}%", "#16a34a"),
+        ("⭐ Calidad Media", f"{estrellas:.1f} / 5.0", f"({pct_calidad:.0f}%)", f"Reincidencias: {reincidencias} • Checklists: {len(chks_filt)}", "#d97706" if pct_calidad < 85 else "#059669"),
+    ]
+    cards_html = "".join(
+        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+        f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
+        f'<div style="color:#0f172a; font-size:1.45rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+        f'{val} <span style="font-size:0.84rem; font-weight:600; color:#475569;">{unit}</span></div>'
+        f'<div style="color:#059669; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
+        f'</div>'
+        for lbl, val, unit, sub, col in kpi_cards
+    )
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); '
+        f'gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
+        unsafe_allow_html=True,
+    )
+
+    if certs_vencidas > 0 or certs_por_vencer > 0:
+        st.warning(
+            f"⚠️ **Alerta de Certificaciones / PRL:** hay **{certs_vencidas} certificación(es) vencida(s)** "
+            f"y **{certs_por_vencer} por vencer en los próximos 30 días**. Revísalas en la sección **Directorio y Certificaciones** abajo."
+        )
+
+    # =========================================================================
+    # 4. MÉTRICAS POR TÉCNICO (PARA GRÁFICAS Y SEMÁFORO DE DISPONIBILIDAD)
+    # =========================================================================
+    stats_tecs = []
+    for t in tecnicos_all:
+        tnom = t["nombre"]
+        t_cerr = [tk for tk in tkts_cerrados_all if _match_tkt_filt(tk, aplicar_tec=False) and _match_tecnico(tk.get("tecnico") or "", tnom)]
+        t_chks = [ck for ck in checklists_all if str(ck.get("anio")) == str(sel_anio) and (sel_mes == "Todos" or ck.get("mes") == sel_mes) and _match_tecnico(ck.get("tecnico") or "", tnom)]
+        t_hh = round(sum(_parse_horas_tiempo_total(tk.get("tiempo_total", "")) for tk in t_cerr) + sum(2.0 for ck in t_chks if not (ck.get("ticket_codigo") or "").strip()), 1)
+        t_prev = sum(1 for tk in t_cerr if tk.get("tipo_tarea") == "Preventivo") + sum(1 for ck in t_chks if not (ck.get("ticket_codigo") or "").strip())
+        t_corr = sum(1 for tk in t_cerr if tk.get("tipo_tarea") == "Correctivo")
+        t_tot = len(t_cerr) + sum(1 for ck in t_chks if not (ck.get("ticket_codigo") or "").strip())
+        t_pct_prev = round((t_prev / t_tot) * 100.0, 1) if t_tot > 0 else 0.0
+        t_mttr = round(sum(_parse_horas_tiempo_total(tk.get("tiempo_total", "")) for tk in t_cerr if tk.get("tipo_tarea") == "Correctivo") / t_corr, 2) if t_corr > 0 else 0.0
+
+        # Trabajos pendientes / agendados hoy
+        pms_pend = [it for it in plan_items_anio if it.get("estado") != "Ejecutado" and _match_tecnico(it.get("tecnico_slot") or "", tnom)]
+        pms_hoy = [it for it in pms_pend if (it.get("fecha_programada") or "").strip()[:10] == hoy_iso]
+        aus_hoy = _esta_ausente_hoy(t, hoy_iso)
+
+        if not int(t.get("activo", 1)):
+            disp_lbl = "⚪ INACTIVO"
+        elif aus_hoy:
+            disp_lbl = "🏖️ AUSENTE"
+        elif len(pms_hoy) > 0:
+            disp_lbl = f"🟡 OCUPADO ({len(pms_hoy)} PM hoy)"
+        else:
+            disp_lbl = "🟢 LIBRE"
+
+        # Estado PRL
+        certs_t = t.get("certificaciones") or []
+        v_cnt = sum(1 for c in certs_t if (_estado_certificacion(c.get("vencimiento", ""), hoy)[1] or 999) < 0)
+        pv_cnt = sum(1 for c in certs_t if 0 <= (_estado_certificacion(c.get("vencimiento", ""), hoy)[1] or 999) <= 30)
+        prl_lbl = f"🔴 {v_cnt} vencida(s)" if v_cnt > 0 else (f"🟡 {pv_cnt} por vencer" if pv_cnt > 0 else (f"🟢 {len(certs_t)} al día" if certs_t else "⚪ Sin cargar"))
+
+        stats_tecs.append({
+            "id": t["id"],
+            "Técnico": tnom,
+            "Especialidad": t.get("especialidad", "Multidisciplinario"),
+            "Turno": t.get("turno", "Diurno 08:00-17:00"),
+            "Activo": bool(t.get("activo", 1)),
+            "OTs Cerradas": len(t_cerr),
+            "PMs / Checklists": t_prev,
+            "Correctivos": t_corr,
+            "Horas-Hombre": t_hh,
+            "% Preventivo": t_pct_prev,
+            "MTTR (hrs)": t_mttr,
+            "PMs Pendientes": len(pms_pend),
+            "PMs Hoy": len(pms_hoy),
+            "Disponibilidad": disp_lbl,
+            "Certificaciones PRL": prl_lbl,
+        })
+
+    df_tecs = pd.DataFrame(stats_tecs) if stats_tecs else pd.DataFrame()
+
+    # =========================================================================
+    # 5. GRÁFICA RADAR ("¿CÓMO VA TU EQUIPO?") + % PREVENTIVO POR TÉCNICO
+    # =========================================================================
+    c_g1, c_g2 = st.columns([1.0, 1.15])
+
+    with c_g1:
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            cats = ["% Preventivo", "% OTs Cerradas", "% Calidad", "% Con Responsable"]
+            vals = [pct_preventivo, pct_cerradas, pct_calidad, pct_con_resp]
+            fig_rad = go.Figure()
+            fig_rad.add_trace(go.Scatterpolar(
+                r=vals + [vals[0]],
+                theta=cats + [cats[0]],
+                fill="toself",
+                fillcolor="rgba(2, 132, 199, 0.22)",
+                line=dict(color="#0284c7", width=2.5),
+                marker=dict(size=7, color="#0f294a"),
+                name="Desempeño",
+            ))
+            fig_rad.update_layout(
+                title=dict(text="🎯 ¿Cómo va tu equipo? (Cuanto más lleno, mejor)", font=dict(color="#0f294a", size=14)),
+                polar=dict(
+                    bgcolor="#f8fafc",
+                    radialaxis=dict(visible=True, range=[0, 100], ticksuffix="%", gridcolor="#cbd5e1", tickfont=dict(size=10)),
+                    angularaxis=dict(gridcolor="#cbd5e1", tickfont=dict(size=11, color="#1e293b")),
+                ),
+                showlegend=False,
+                paper_bgcolor="#ffffff",
+                height=340,
+                margin=dict(l=45, r=45, t=55, b=30),
+            )
+            st.plotly_chart(fig_rad, use_container_width=True)
+
+    with c_g2:
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            if not df_tecs.empty:
+                df_prev_plot = df_tecs[df_tecs["Activo"]].sort_values("% Preventivo", ascending=True).tail(10)
+                fig_prev = go.Figure(go.Bar(
+                    x=df_prev_plot["% Preventivo"],
+                    y=df_prev_plot["Técnico"],
+                    orientation="h",
+                    marker_color="#0284c7",
+                    text=[f"{v:.0f}%" for v in df_prev_plot["% Preventivo"]],
+                    textposition="outside",
+                ))
+                fig_prev.update_layout(
+                    title=dict(text="📊 % Preventivo por Técnico (Top 10 activos)", font=dict(color="#0f294a", size=14)),
+                    xaxis=dict(range=[0, 115], title="% Preventivo", gridcolor="#e2e8f0"),
+                    yaxis=dict(title=""),
+                    plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
+                    font=dict(color="#334155"),
+                    height=340, margin=dict(l=20, r=35, t=55, b=35),
+                )
+                st.plotly_chart(fig_prev, use_container_width=True)
+            else:
+                st.info("Agrega técnicos en plantilla para ver el comparativo.")
+
+    # =========================================================================
+    # 6. CARGA DE HORAS-HOMBRE POR TÉCNICO + REPARTO POR TURNO Y ESPECIALIDAD
+    # =========================================================================
+    c_g3, c_g4 = st.columns([1.15, 1.0])
+
+    with c_g3:
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            if not df_tecs.empty:
+                df_hh_plot = df_tecs[df_tecs["Activo"]].sort_values("Horas-Hombre", ascending=True).tail(10)
+                fig_hh = go.Figure(go.Bar(
+                    x=df_hh_plot["Horas-Hombre"],
+                    y=df_hh_plot["Técnico"],
+                    orientation="h",
+                    marker_color="#0f294a",
+                    text=[f"{h:.1f} h ({o} OTs)" for h, o in zip(df_hh_plot["Horas-Hombre"], df_hh_plot["OTs Cerradas"])],
+                    textposition="outside",
+                ))
+                fig_hh.update_layout(
+                    title=dict(text="⚡ Comparativo de Carga: Horas-Hombre y OTs Cerradas", font=dict(color="#0f294a", size=14)),
+                    xaxis=dict(title="Horas-Hombre (HH)", gridcolor="#e2e8f0"),
+                    yaxis=dict(title=""),
+                    plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
+                    font=dict(color="#334155"),
+                    height=320, margin=dict(l=20, r=55, t=55, b=35),
+                )
+                st.plotly_chart(fig_hh, use_container_width=True)
+            else:
+                st.info("Sin datos de carga de horas-hombre todavía.")
+
+    with c_g4:
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            if not df_tecs.empty and not df_tecs[df_tecs["Activo"]].empty:
+                df_act_t = df_tecs[df_tecs["Activo"]]
+                cnt_esp = df_act_t["Especialidad"].value_counts()
+                fig_esp = go.Figure(go.Pie(
+                    labels=cnt_esp.index.tolist(),
+                    values=cnt_esp.values.tolist(),
+                    hole=0.52,
+                    marker=dict(colors=["#0f294a", "#0284c7", "#0ea5e9", "#10b981", "#f59e0b"]),
+                    textinfo="label+value",
+                ))
+                fig_esp.update_layout(
+                    title=dict(text="🧩 Reparto de Plantilla por Especialidad", font=dict(color="#0f294a", size=14)),
+                    paper_bgcolor="#ffffff", showlegend=False,
+                    height=320, margin=dict(l=15, r=15, t=55, b=15),
+                )
+                st.plotly_chart(fig_esp, use_container_width=True)
+            else:
+                st.info("Sin técnicos activos registrados.")
+
+    # =========================================================================
+    # 7. SEMÁFORO EN VIVO: "¿QUIÉN ESTÁ LIBRE?"
+    # =========================================================================
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown("**🚦 ¿Quién está libre hoy? — Disponibilidad, Carga y Estado PRL**")
+        if not df_tecs.empty:
+            cols_disp = [
+                "Técnico", "Especialidad", "Turno", "Disponibilidad",
+                "PMs Hoy", "PMs Pendientes", "OTs Cerradas", "Horas-Hombre",
+                "MTTR (hrs)", "Certificaciones PRL"
+            ]
+            st.dataframe(df_tecs[cols_disp], use_container_width=True, hide_index=True)
+        else:
+            st.info("No hay técnicos registrados en plantilla.")
+
+    # =========================================================================
+    # 8. DIRECTORIO, FICHA AMPLIADA, CERTIFICACIONES PRL E HISTORIAL INDIVIDUAL
+    # =========================================================================
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown("**🪪 Ficha Ampliada del Técnico, Certificaciones / PRL e Historial Individual**")
+
+        if not tecnicos_all:
+            st.info("Agrega técnicos en `➕ Activo/Área → 👷 Técnicos` para gestionar su ficha ampliada.")
+            return
+
+        tec_map = {t["id"]: t for t in tecnicos_all}
+        sel_tid = st.selectbox(
+            "Seleccionar técnico para ver / editar ficha",
+            [t["id"] for t in tecnicos_all],
+            format_func=lambda tid: f"👷 {tec_map[tid]['nombre']} — {tec_map[tid]['especialidad']} ({'Activo' if tec_map[tid]['activo'] else 'Inactivo'})",
+            key="cp_ficha_tid",
+        )
+        t_sel = tec_map[sel_tid]
+
+        tab_ficha, tab_prl, tab_hist = st.tabs([
+            "📋 Datos Personales y Turno",
+            "🛡️ Certificaciones y Cursos PRL",
+            "📜 Historial de OTs y Checklists",
+        ])
+
+        with tab_ficha:
+            fc1, fc2, fc3 = st.columns([1.4, 1.0, 1.1])
+            ed_nom = fc1.text_input("Nombre Completo", value=t_sel["nombre"], disabled=not is_admin, key=f"cp_nom_{sel_tid}")
+            ed_cod = fc2.text_input("Código Empleado", value=t_sel.get("codigo_empleado", ""), placeholder="Ej. TEC-01", disabled=not is_admin, key=f"cp_cod_{sel_tid}")
+            idx_e = db_module.ESPECIALIDADES_TECNICOS.index(t_sel["especialidad"]) if t_sel["especialidad"] in db_module.ESPECIALIDADES_TECNICOS else 0
+            ed_esp = fc3.selectbox("Especialidad", db_module.ESPECIALIDADES_TECNICOS, index=idx_e, disabled=not is_admin, key=f"cp_esp_{sel_tid}")
+
+            fc4, fc5, fc6, fc7 = st.columns([1.1, 1.3, 1.1, 0.9])
+            ed_tel = fc4.text_input("Teléfono / WhatsApp", value=t_sel.get("telefono", ""), placeholder="+34 600...", disabled=not is_admin, key=f"cp_tel_{sel_tid}")
+            ed_mail = fc5.text_input("Correo Electrónico", value=t_sel.get("email", ""), placeholder="tecnico@empresa.com", disabled=not is_admin, key=f"cp_mail_{sel_tid}")
+            turnos_opts = ["Diurno 08:00-17:00", "Mixto", "Fin de Semana", "Nocturno"]
+            if t_sel["turno"] not in turnos_opts:
+                turnos_opts.append(t_sel["turno"])
+            ed_tur = fc6.selectbox("Turno", turnos_opts, index=turnos_opts.index(t_sel["turno"]), disabled=not is_admin, key=f"cp_tur_{sel_tid}")
+            ed_fing = fc7.text_input("Fecha Ingreso", value=t_sel.get("fecha_ingreso", ""), placeholder="YYYY-MM-DD", disabled=not is_admin, key=f"cp_fing_{sel_tid}")
+
+            if is_admin:
+                ed_act = st.checkbox("Técnico Activo en Plantilla", value=bool(t_sel["activo"]), key=f"cp_act_{sel_tid}")
+                if st.button("💾 Guardar Ficha Ampliada", type="primary", key=f"cp_sv_ficha_{sel_tid}"):
+                    ok_f, msg_f = db_module.save_tecnico_planta(
+                        nombre=ed_nom, especialidad=ed_esp, turno=ed_tur, activo=1 if ed_act else 0,
+                        ausencias=t_sel.get("ausencias") or [], tecnico_id=sel_tid,
+                        codigo_empleado=ed_cod, telefono=ed_tel, email=ed_mail, fecha_ingreso=ed_fing,
+                        certificaciones=t_sel.get("certificaciones") or [],
+                    )
+                    if ok_f:
+                        st.session_state["cp_feedback_msg"] = f"✅ {msg_f}"
+                        st.rerun()
+                    else:
+                        st.session_state["cp_error_msg"] = msg_f
+                        st.rerun()
+
+        with tab_prl:
+            certs_list = t_sel.get("certificaciones") or []
+            if certs_list:
+                for idx_c, cert in enumerate(certs_list):
+                    est_c, _ = _estado_certificacion(cert.get("vencimiento", ""), hoy)
+                    cc1, cc2, cc3, cc4 = st.columns([2.2, 1.2, 1.2, 0.5], vertical_alignment="center")
+                    cc1.markdown(f"• **{cert.get('nombre', '')}**" + (f" — _{cert['entidad']}_" if cert.get("entidad") else ""))
+                    cc2.caption(f"Vence: `{cert.get('vencimiento', 'N/D')}`")
+                    cc3.markdown(f"**{est_c}**")
+                    if is_admin and cc4.button("✖️", key=f"cp_del_cert_{sel_tid}_{idx_c}", help="Eliminar certificación"):
+                        db_module.delete_certificacion_tecnico(sel_tid, idx_c)
+                        st.rerun()
+            else:
+                st.caption("Sin certificaciones ni cursos PRL registrados para este técnico.")
+
+            if is_admin:
+                st.divider()
+                ca1, ca2, ca3, ca4 = st.columns([1.8, 1.2, 1.1, 0.9], vertical_alignment="bottom")
+                new_cn = ca1.text_input("Certificación / Curso PRL *", placeholder="Ej. PRL 20h Riesgo Eléctrico / LOTO / Alturas", key=f"cp_new_cn_{sel_tid}")
+                new_ce = ca2.text_input("Entidad (opcional)", placeholder="Ej. FREMAP / Siemens", key=f"cp_new_ce_{sel_tid}")
+                new_cv = ca3.date_input("Fecha Vencimiento", value=date(hoy.year + 1, hoy.month, min(28, hoy.day)), key=f"cp_new_cv_{sel_tid}")
+                if ca4.button("➕ Añadir", type="primary", use_container_width=True, key=f"cp_add_cert_{sel_tid}"):
+                    ok_c, msg_c = db_module.add_certificacion_tecnico(sel_tid, new_cn, new_cv.strftime("%Y-%m-%d"), new_ce)
+                    if ok_c:
+                        st.session_state["cp_feedback_msg"] = f"✅ Certificación añadida a {t_sel['nombre']}."
+                        st.rerun()
+                    else:
+                        st.error(msg_c)
+
+        with tab_hist:
+            t_tkts_ind = [tk for tk in tkts_cerrados_all if _match_tecnico(tk.get("tecnico") or "", t_sel["nombre"])]
+            t_chks_ind = [ck for ck in checklists_all if _match_tecnico(ck.get("tecnico") or "", t_sel["nombre"])]
+
+            st.caption(f"Resumen histórico de **{t_sel['nombre']}**: `{len(t_tkts_ind)}` OTs cerradas • `{len(t_chks_ind)}` Checklists PM firmados.")
+            if t_tkts_ind:
+                df_ind = pd.DataFrame([
+                    {
+                        "Código": tk.get("codigo", ""),
+                        "Mes/Año": f"{tk.get('mes', '')} {tk.get('anio', '')}",
+                        "Área": tk.get("area", ""),
+                        "Equipo": tk.get("equipo", ""),
+                        "Tipo": tk.get("tipo_tarea", ""),
+                        "Falla": tk.get("tipo_falla", ""),
+                        "Tiempo": tk.get("tiempo_total", ""),
+                        "Acción Tomada": tk.get("accion_tomada", ""),
+                    }
+                    for tk in t_tkts_ind
+                ])
+                st.dataframe(df_ind, use_container_width=True, hide_index=True)
+
+                if charts_module is not None:
+                    h_exp = list(df_ind.columns)
+                    r_exp = df_ind.values.tolist()
+                    slug_t = re.sub(r"[^A-Za-z0-9]+", "_", t_sel["nombre"]).strip("_")
+                    st.download_button(
+                        f"📥 Descargar Historial de {t_sel['nombre']} (.xlsx)",
+                        data=charts_module.build_excel_buffer(h_exp, r_exp, "Historial_Tecnico"),
+                        file_name=f"Historial_Tecnico_{slug_t}_{sel_anio}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key=f"cp_dl_hist_{sel_tid}",
+                    )
+            else:
+                st.info(f"Aún no hay OTs cerradas registradas a nombre de **{t_sel['nombre']}**.")

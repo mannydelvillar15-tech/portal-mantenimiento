@@ -13,6 +13,7 @@ import logic
 import charts
 import modulo_kpi_osmosis
 import modulo_hydro_dose
+import modulo_control_personal
 import unicodedata
 import urllib.parse
 
@@ -466,6 +467,7 @@ SECCIONES_MENU = [
     "🤖 Centro de Autonomía",
     "💧 KPIs Ósmosis BWT",
     "🧪 Control Químico (Hydro + Dose)",
+    "👷 Control de Personal",
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -3574,10 +3576,15 @@ def modal_exportar_excel():
                 r_eq.append([area_k, e.get("sala", ""), e.get("nombre", ""), e.get("codigo", ""), e.get("perfil", "motor")])
 
         tecs_all = db.get_tecnicos_planta(solo_activos=False)
-        h_tec = ["ID", "Nombre", "Especialidad", "Turno", "Estado", "Ausencias Programadas"]
+        h_tec = [
+            "ID", "Código Emp.", "Nombre", "Especialidad", "Turno", "Estado",
+            "Teléfono", "Email", "Fecha Ingreso", "Certificaciones PRL", "Ausencias Programadas"
+        ]
         r_tec = [[
-            t["id"], t["nombre"], t["especialidad"], t["turno"],
+            t["id"], t.get("codigo_empleado", ""), t["nombre"], t["especialidad"], t["turno"],
             "Activo" if t["activo"] else "Inactivo",
+            t.get("telefono", ""), t.get("email", ""), t.get("fecha_ingreso", ""),
+            " | ".join(f"{c.get('nombre','')} (vence {c.get('vencimiento','')})" for c in (t.get("certificaciones") or [])),
             " | ".join(f"{a.get('desde','')} a {a.get('hasta','')} ({a.get('motivo','')})" for a in (t.get("ausencias") or []))
         ] for t in tecs_all]
 
@@ -9355,6 +9362,14 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[10]:
         modulo_hydro_dose.render_hydro_dose_tab(db)
+
+    # ==========================================================
+    # PESTAÑA 12: CONTROL DE PERSONAL DE MANTENIMIENTO (TÉCNICOS)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[11]:
+        modulo_control_personal.render_control_personal_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, user=user
+        )
 
 
 # Punto de entrada
