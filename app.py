@@ -1263,20 +1263,25 @@ def modal_gestion_activos():
                     st.session_state["blz_modo_hw"] = "ec_air"
                 elif p_sel == "ec_hydro" and hab_hydro_cfg:
                     st.session_state["blz_modo_hw"] = "ec_hydro"
+                elif p_sel == "ec_dose" and hab_dose_cfg:
+                    st.session_state["blz_modo_hw"] = "ec_dose"
+                elif p_sel == "ec_diff" and hab_diff_cfg:
+                    st.session_state["blz_modo_hw"] = "ec_diff"
                 for mk, mv in defs_m.items():
                     st.session_state[f"blz_mod_{mk}"] = mv
 
             perfil_keys_b = [
                 k for k in perfiles_all.keys()
-                if (k != "ec_air" or hab_air_cfg) and (k != "ec_hydro" or hab_hydro_cfg)
+                if (k != "ec_air" or hab_air_cfg)
+                and (k != "ec_hydro" or hab_hydro_cfg)
+                and (k != "ec_dose" or hab_dose_cfg)
+                and (k != "ec_diff" or hab_diff_cfg)
             ]
             if not perfil_keys_b:
                 perfil_keys_b = list(perfiles_all.keys())
             if st.session_state.get("blz_perfil") not in perfil_keys_b:
-                if b_modo_hw == "ec_air" and "ec_air" in perfil_keys_b:
-                    st.session_state["blz_perfil"] = "ec_air"
-                elif b_modo_hw == "ec_hydro" and "ec_hydro" in perfil_keys_b:
-                    st.session_state["blz_perfil"] = "ec_hydro"
+                if b_modo_hw in ("ec_air", "ec_hydro", "ec_dose", "ec_diff") and b_modo_hw in perfil_keys_b:
+                    st.session_state["blz_perfil"] = b_modo_hw
                 else:
                     st.session_state["blz_perfil"] = "motor" if "motor" in perfil_keys_b else perfil_keys_b[0]
             # Garantizar valores iniciales de checkboxes
@@ -3118,6 +3123,8 @@ def _preparar_filas_telemetria_excel(tel_rows, balizas_map):
         "PT100-1 / T. Motor-Agua (°C)", "PT100-2 / T. PCB (°C)",
         "Temp. Tablero (°C)", "Humedad Tablero (%)", "Punto Rocío (°C)",
         "pH", "ORP (mV)", "Conductividad (µS/cm)", "TDS (ppm)", "LSI", "RSI",
+        "Corrosión LPR (mpy)", "Picadura", "Dosis CH1/CH2/CH3 (mL)", "Salidas Activas", "Modo Control",
+        "ΔP (bar)", "Fouling (mbar/d)", "Días a CIP", "Diagnóstico EC-Diff",
         "VFD / Modbus / BLE", "Alertas"
     ]
     rows = []
@@ -3154,6 +3161,10 @@ def _preparar_filas_telemetria_excel(tel_rows, balizas_map):
             t.get("pt100_1", 0.0), t.get("pt100_2", 0.0),
             t.get("temp_tablero", 0.0), t.get("humedad_tablero", 0.0), t.get("punto_rocio", 0.0),
             ph_v, orp_v, ec_v, tds_v, lsi_v, rsi_v,
+            mb.get("Corrosion LPR (mpy)", ""), mb.get("Indice Picadura", ""),
+            mb.get("Dosis Hoy CH1/CH2/CH3 (mL)", ""), mb.get("Salidas Activas", ""), mb.get("Modo Control", ""),
+            mb.get("Delta P (bar)", ""), mb.get("Tasa Ensuciamiento (mbar/dia)", ""),
+            mb.get("Dias a CIP / Cambio", ""), mb.get("Diagnostico Edge", ""),
             mb_str, al_str
         ])
     return headers, rows
@@ -3365,21 +3376,82 @@ def modal_exportar_excel():
             "Baliza / Nodo ID", "Baliza Padre", "Equipo", "Cód. Equipo", "Área", "Sala",
             "Arquitectura Hardware", "Perfil", "Voltaje Nom. (V)", "CT Ratio",
             "Marca VFD", "Slave ID", "Dureza Ca²⁺ (mg/L)", "Alcalinidad (mg/L)",
+            "Config. EC-Dose / EC-Diff",
             "Intervalo PM (hrs)", "Horómetro Base", "Módulos Activos", "Demo"
         ]
         r_blz = []
         for b in balizas_all:
             mods_on = ", ".join(k for k, v in (b.get("modulos") or {}).items() if v)
+            dc_exp = b.get("dose_config") or {}
+            mh_exp = b.get("modo_hardware", "baliza_cableada")
+            if mh_exp == "ec_dose":
+                chs_on = [c_t for c_t, k_t in [("CH1", "ch1_activo"), ("CH2", "ch2_activo"), ("CH3", "ch3_activo")] if dc_exp.get(k_t, True)]
+                cfg_extra = f"Canales: {'+'.join(chs_on) or 'Ninguno'} | LPR: {'Sí' if dc_exp.get('lpr_activo', True) else 'No'}"
+            elif mh_exp == "ec_diff":
+                cfg_extra = f"{dc_exp.get('diff_variante', 'Tri-Clamp')} | CIP: {dc_exp.get('diff_cip_bar', 1.2):.2f} bar"
+            else:
+                cfg_extra = ""
             r_blz.append([
                 b["baliza_id"], b.get("baliza_padre_id") or "Independiente",
                 b["equipo"], b.get("codigo_equipo", ""), b["area"], b.get("sala", ""),
-                db.MODOS_HARDWARE_BALIZA.get(b.get("modo_hardware", "baliza_cableada"), {}).get("corto", b.get("modo_hardware", "")),
+                db.MODOS_HARDWARE_BALIZA.get(mh_exp, {}).get("corto", mh_exp),
                 b.get("perfil_equipo", ""), b.get("voltaje_nom", 480.0), b.get("ct_ratio", ""),
                 b.get("vfd_marca", "ninguno"), b.get("modbus_slave_id", 1),
                 b.get("agua_dureza_ca", 120.0), b.get("agua_alcalinidad", 110.0),
+                cfg_extra,
                 b.get("pm_intervalo_hrs", 2000.0), b.get("horometro_base", 0.0),
                 mods_on, "Sí" if b.get("es_demo", 0) == 1 else "No"
             ])
+
+        # Datasets dedicados para las nuevas pestañas: KPIs Ósmosis BWT (EC-Diff) y Control Químico (Hydro + Dose)
+        h_osm_exp = [
+            "Recibido (UTC)", "Nodo ID", "Estado", "Potencia (kW)", "Temp. Agua (°C)",
+            "ΔP Medida (bar)", "ΔP Norm. 20 °C (bar)", "Presión HP (bar)", "Presión LP (bar)",
+            "Fouling Rate (mbar/d)", "Días a CIP", "Caudal Permeado (L/h)", "Caudal Alim. (L/h)",
+            "Recuperación WCF (%)", "SEC (kWh/m³)", "Diagnóstico Edge"
+        ]
+        r_osm_exp = []
+        h_hd_exp = [
+            "Recibido (UTC)", "Nodo ID", "Perfil", "Estado", "Temp. Agua (°C)",
+            "pH", "ORP (mV)", "Conductividad (µS/cm)", "TDS (ppm)", "LSI",
+            "Corrosión LPR (mpy)", "Picadura", "Dosis CH1/CH2/CH3 (mL)",
+            "Salidas Activas", "Modo Control", "Flujo OK", "Tanques OK (1/2/3)"
+        ]
+        r_hd_exp = []
+        for t in tel_rows:
+            bid_u = str(t.get("baliza_id") or "").strip().upper()
+            perf_l = str(t.get("perfil_equipo") or "").strip().lower()
+            mb = t.get("modbus_data") or {}
+            if not isinstance(mb, dict):
+                mb = {}
+            if bid_u.startswith(("EC-DIFF", "EC-FLOW")) or perf_l in ("ec_diff", "ec_flow", "osmosis"):
+                dp_v = modulo_kpi_osmosis._to_float(mb.get("Delta P (bar)"))
+                tc_v = modulo_kpi_osmosis._to_float(t.get("pt100_1"))
+                dp_n = modulo_kpi_osmosis.normalize_dp_20c(dp_v, tc_v)
+                qp_v = modulo_kpi_osmosis._to_float(mb.get("Caudal Permeado (L/h)") or mb.get("Caudal (L/h)"))
+                qf_v = modulo_kpi_osmosis._to_float(mb.get("Caudal Alimentacion (L/h)"))
+                kw_v = modulo_kpi_osmosis._to_float(t.get("potencia_kw"))
+                wcf_v = round((qp_v / qf_v) * 100.0, 1) if (pd.notna(qp_v) and pd.notna(qf_v) and qf_v > 0) else ""
+                sec_v = round(kw_v / (qp_v / 1000.0), 2) if (pd.notna(kw_v) and pd.notna(qp_v) and qp_v > 50) else ""
+                r_osm_exp.append([
+                    t.get("recibido_en", ""), bid_u, t.get("estado", ""), t.get("potencia_kw", ""),
+                    t.get("pt100_1", ""), mb.get("Delta P (bar)", ""),
+                    round(dp_n, 3) if pd.notna(dp_n) else "",
+                    mb.get("Presion Entrada HP (bar)", ""), mb.get("Presion Salida LP (bar)", ""),
+                    mb.get("Tasa Ensuciamiento (mbar/dia)", ""), mb.get("Dias a CIP / Cambio", ""),
+                    mb.get("Caudal Permeado (L/h)", ""), mb.get("Caudal Alimentacion (L/h)", ""),
+                    wcf_v, sec_v, mb.get("Diagnostico Edge", "")
+                ])
+            if bid_u.startswith(("EC-HYDRO", "EC-DOSE")) or perf_l in ("ec_hydro", "ec_dose"):
+                r_hd_exp.append([
+                    t.get("recibido_en", ""), bid_u, perf_l, t.get("estado", ""), t.get("pt100_1", ""),
+                    mb.get("pH", mb.get("pH Agua", "")), mb.get("ORP (mV)", mb.get("ORP (Redox)", "")),
+                    mb.get("Conductividad (uS/cm)", mb.get("Conductividad", "")),
+                    mb.get("TDS (ppm)", mb.get("TDS", "")), mb.get("LSI", ""),
+                    mb.get("Corrosion LPR (mpy)", ""), mb.get("Indice Picadura", ""),
+                    mb.get("Dosis Hoy CH1/CH2/CH3 (mL)", ""), mb.get("Salidas Activas", ""),
+                    mb.get("Modo Control", ""), mb.get("Flujo OK", ""), mb.get("Tanques OK (1/2/3)", "")
+                ])
 
         # Centro de Alarmas filtrado por Año y Mes
         alertas_exp = [
@@ -3409,11 +3481,26 @@ def modal_exportar_excel():
             key="exp_dl_al"
         )
         st.download_button(
-            f"📥 12. Catálogo de Balizas, EC-Air y EC-Hydro ({len(r_blz)} dispositivos)",
+            f"📥 12. Catálogo de Balizas, EC-Air, EC-Hydro, EC-Dose y EC-Diff ({len(r_blz)} dispositivos)",
             charts.build_excel_buffer(h_blz, r_blz, "Balizas_IoT"),
             "Catalogo_Balizas_IoT.xlsx",
             use_container_width=True,
             key="exp_dl_blz"
+        )
+        it3, it4 = st.columns(2)
+        it3.download_button(
+            f"💧 13. KPIs Ósmosis BWT / EC-Diff ({len(r_osm_exp)} lecturas)",
+            charts.build_excel_buffer(h_osm_exp, r_osm_exp, "KPIs_Osmosis_BWT"),
+            f"KPIs_Osmosis_BWT_{periodo_tag}.xlsx",
+            use_container_width=True,
+            key="exp_dl_osm"
+        )
+        it4.download_button(
+            f"🧪 14. Control Químico Hydro + Dose ({len(r_hd_exp)} lecturas)",
+            charts.build_excel_buffer(h_hd_exp, r_hd_exp, "Control_Quimico_HD"),
+            f"Control_Quimico_Hydro_Dose_{periodo_tag}.xlsx",
+            use_container_width=True,
+            key="exp_dl_hd"
         )
 
     # ------------------------------------------------------------------
@@ -3520,8 +3607,8 @@ def modal_exportar_excel():
         st.divider()
         st.markdown(f"#### 🌟 Respaldo Consolidado Completo ({periodo_lbl} en 1 Solo Excel)")
         st.caption(
-            f"Genera un único archivo `.xlsx` con **16 pestañas** estilizadas que reúne toda la información de **{periodo_lbl}** "
-            "(Tickets, Matriz KPI, Averías, Plan Preventivo, Telemetría IoT, Balizas, Alarmas, Repuestos, Movimientos, Checklists, RCA, Bloqueos, Equipos y Auditoría)."
+            f"Genera un único archivo `.xlsx` con **18 pestañas** estilizadas que reúne toda la información de **{periodo_lbl}** "
+            "(Tickets, Matriz KPI, Averías, Plan Preventivo, Telemetría IoT, Ósmosis BWT, Control Químico Hydro+Dose, Balizas, Alarmas, Repuestos, Movimientos, Checklists, RCA, Bloqueos, Equipos y Auditoría)."
         )
         if st.button(f"⚡ Generar Libro Consolidado Completo ({periodo_lbl})", type="primary", use_container_width=True, key="btn_gen_full_backup_xlsx"):
             h_pl_raw = ["Año", "Mes", "Área", "Sala", "Cód. Equipo", "Equipo", "Tipo PM", "Frecuencia", "Estado", "Fecha Prog.", "Hora Ini", "Hora Fin", "Técnico", "Handover", "Origen", "Observaciones"]
@@ -3543,6 +3630,8 @@ def modal_exportar_excel():
                 (f"PMP_{periodo_tag}", h5, r5),
                 (f"Plan_{periodo_tag}", h_pl_raw, r_pl_raw),
                 ("Telemetria_IoT", h_tf, r_tf),
+                ("KPIs_Osmosis_BWT", h_osm_exp, r_osm_exp),
+                ("Control_Quimico_HD", h_hd_exp, r_hd_exp),
                 ("Balizas_IoT", h_blz, r_blz),
                 ("Centro_Alarmas", h_al, r_al),
                 ("Repuestos_Stock", h_rep, r_rep),
