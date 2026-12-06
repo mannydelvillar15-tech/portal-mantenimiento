@@ -581,6 +581,8 @@ def get_permisos_portal(cfg=None):
         "ocultar_iot_en_maestros": bool(raw.get("ocultar_iot_en_maestros", True)),
         "habilitar_ec_air": bool(raw.get("habilitar_ec_air", True)),
         "habilitar_ec_hydro": bool(raw.get("habilitar_ec_hydro", True)),
+        "habilitar_ec_dose": bool(raw.get("habilitar_ec_dose", True)),
+        "habilitar_ec_diff": bool(raw.get("habilitar_ec_diff", True)),
         "tabs": tabs,
         "widgets": widgets,
     }
@@ -1026,7 +1028,8 @@ def modal_gestion_activos():
             st.session_state["edit_baliza_id"] = None
             for k_clr in ["blz_area", "blz_sala", "blz_equipo", "blz_id", "blz_cod_eq", "blz_perfil", "blz_volt", "blz_ct", "blz_pm", "blz_horo",
                           "blz_vfd_marca", "blz_slave_id", "blz_modo_hw", "blz_ec_air_id", "blz_dureza_ca", "blz_alcalinidad", "blz_padre_id",
-                          "blz_mod_electrico", "blz_mod_analogico", "blz_mod_tanque", "blz_mod_rtd", "blz_mod_vibracion", "blz_mod_digital", "blz_mod_modbus"]:
+                          "blz_mod_electrico", "blz_mod_analogico", "blz_mod_tanque", "blz_mod_rtd", "blz_mod_vibracion", "blz_mod_digital", "blz_mod_modbus",
+                          "blz_dose_ch1_on", "blz_dose_ch1_fn", "blz_dose_ch2_on", "blz_dose_ch2_fn", "blz_dose_ch3_on", "blz_dose_ch3_fn", "blz_dose_lpr", "blz_dose_flow", "blz_diff_var", "blz_diff_cip"]:
                 st.session_state.pop(k_clr, None)
 
         payload_edit = st.session_state.pop("blz_load_payload", None)
@@ -1054,6 +1057,17 @@ def modal_gestion_activos():
             mods_ed = payload_edit.get("modulos") or db.get_default_modulos(payload_edit.get("perfil_equipo", "motor"))
             for mk in ["electrico", "analogico", "tanque", "rtd", "vibracion", "digital", "modbus"]:
                 st.session_state[f"blz_mod_{mk}"] = bool(mods_ed.get(mk, False))
+            dcfg_ed = payload_edit.get("dose_config") or db.DEFAULT_DOSE_CONFIG
+            st.session_state["blz_dose_ch1_on"] = bool(dcfg_ed.get("ch1_activo", True))
+            st.session_state["blz_dose_ch1_fn"] = dcfg_ed.get("ch1_funcion", db.DEFAULT_DOSE_CONFIG["ch1_funcion"])
+            st.session_state["blz_dose_ch2_on"] = bool(dcfg_ed.get("ch2_activo", True))
+            st.session_state["blz_dose_ch2_fn"] = dcfg_ed.get("ch2_funcion", db.DEFAULT_DOSE_CONFIG["ch2_funcion"])
+            st.session_state["blz_dose_ch3_on"] = bool(dcfg_ed.get("ch3_activo", True))
+            st.session_state["blz_dose_ch3_fn"] = dcfg_ed.get("ch3_funcion", db.DEFAULT_DOSE_CONFIG["ch3_funcion"])
+            st.session_state["blz_dose_lpr"] = bool(dcfg_ed.get("lpr_activo", True))
+            st.session_state["blz_dose_flow"] = bool(dcfg_ed.get("flow_switch", True))
+            st.session_state["blz_diff_var"] = dcfg_ed.get("diff_variante", "Sanitario Tri-Clamp (85 °C)")
+            st.session_state["blz_diff_cip"] = float(dcfg_ed.get("diff_cip_bar", 1.20))
 
         if st.session_state.get("blz_feedback_msg"):
             st.success(st.session_state.pop("blz_feedback_msg"))
@@ -1131,11 +1145,17 @@ def modal_gestion_activos():
             # Método / Arquitectura de Sensado (filtrado según switches de Superadmin en 🛡️ Admin -> Control de Módulos)
             hab_air_cfg = permisos_act.get("habilitar_ec_air", True)
             hab_hydro_cfg = permisos_act.get("habilitar_ec_hydro", True)
+            hab_dose_cfg = permisos_act.get("habilitar_ec_dose", True)
+            hab_diff_cfg = permisos_act.get("habilitar_ec_diff", True)
             modos_hw_keys = ["baliza_cableada"]
             if hab_air_cfg:
                 modos_hw_keys.append("ec_air")
             if hab_hydro_cfg:
                 modos_hw_keys.append("ec_hydro")
+            if hab_dose_cfg:
+                modos_hw_keys.append("ec_dose")
+            if hab_diff_cfg:
+                modos_hw_keys.append("ec_diff")
             if st.session_state.get("blz_modo_hw") not in modos_hw_keys:
                 st.session_state["blz_modo_hw"] = "baliza_cableada"
 
@@ -1143,19 +1163,34 @@ def modal_gestion_activos():
                 mh = st.session_state.get("blz_modo_hw", "baliza_cableada")
                 cur_id = str(st.session_state.get("blz_id") or "")
                 slug_now = re.sub(r"[^A-Z0-9]", "", (cod_sug or b_equipo or "EQ01").upper())[:10] or "EQ01"
+                prefijos_auto = ("B3P-UNI-", "EC-AIR-", "EC-HYDRO-", "EC-DOSE-", "EC-DIFF-")
                 if mh == "ec_air":
                     if "ec_air" in perfiles_all:
                         st.session_state["blz_perfil"] = "ec_air"
-                    if not edit_id and (not cur_id or cur_id.startswith(("B3P-UNI-", "EC-HYDRO-"))):
+                    if not edit_id and (not cur_id or cur_id.startswith(prefijos_auto)):
                         st.session_state["blz_id"] = f"EC-AIR-{slug_now}"
                     for mk, mv in db.get_default_modulos("ec_air").items():
                         st.session_state[f"blz_mod_{mk}"] = mv
                 elif mh == "ec_hydro":
                     if "ec_hydro" in perfiles_all:
                         st.session_state["blz_perfil"] = "ec_hydro"
-                    if not edit_id and (not cur_id or cur_id.startswith(("B3P-UNI-", "EC-AIR-"))):
+                    if not edit_id and (not cur_id or cur_id.startswith(prefijos_auto)):
                         st.session_state["blz_id"] = f"EC-HYDRO-{slug_now}"
                     for mk, mv in db.get_default_modulos("ec_hydro").items():
+                        st.session_state[f"blz_mod_{mk}"] = mv
+                elif mh == "ec_dose":
+                    if "ec_dose" in perfiles_all:
+                        st.session_state["blz_perfil"] = "ec_dose"
+                    if not edit_id and (not cur_id or cur_id.startswith(prefijos_auto)):
+                        st.session_state["blz_id"] = f"EC-DOSE-{slug_now}"
+                    for mk, mv in db.get_default_modulos("ec_dose").items():
+                        st.session_state[f"blz_mod_{mk}"] = mv
+                elif mh == "ec_diff":
+                    if "ec_diff" in perfiles_all:
+                        st.session_state["blz_perfil"] = "ec_diff"
+                    if not edit_id and (not cur_id or cur_id.startswith(prefijos_auto)):
+                        st.session_state["blz_id"] = f"EC-DIFF-{slug_now}"
+                    for mk, mv in db.get_default_modulos("ec_diff").items():
                         st.session_state[f"blz_mod_{mk}"] = mv
                 elif mh == "hibrido":
                     if st.session_state.get("blz_perfil") in ("ec_air", "ec_hydro"):
@@ -1194,6 +1229,10 @@ def modal_gestion_activos():
                     id_default = f"EC-AIR-{slug_id}"
                 elif b_modo_hw == "ec_hydro":
                     id_default = f"EC-HYDRO-{slug_id}"
+                elif b_modo_hw == "ec_dose":
+                    id_default = f"EC-DOSE-{slug_id}"
+                elif b_modo_hw == "ec_diff":
+                    id_default = f"EC-DIFF-{slug_id}"
                 else:
                     id_default = f"B3P-UNI-{slug_id}"
                 if "blz_id" not in st.session_state or not st.session_state["blz_id"]:
@@ -1245,8 +1284,18 @@ def modal_gestion_activos():
                 st.session_state.setdefault(f"blz_mod_{mk}", mv)
 
             br2_1, br2_2, br2_3 = st.columns([1.25, 1.0, 1.45])
-            lbl_id_hw = "ID Nodo EC-Hydro *" if b_modo_hw == "ec_hydro" else ("ID Nodo EC-Air *" if b_modo_hw == "ec_air" else "ID Baliza Hardware *")
-            ph_id_hw = "Ej. EC-HYDRO-001" if b_modo_hw == "ec_hydro" else ("Ej. EC-AIR-001" if b_modo_hw == "ec_air" else "Ej. B3P-UNI-EMP01")
+            lbl_id_hw = {
+                "ec_hydro": "ID Nodo EC-Hydro *",
+                "ec_dose":  "ID Nodo EC-Dose *",
+                "ec_diff":  "ID Nodo EC-Diff *",
+                "ec_air":   "ID Nodo EC-Air *",
+            }.get(b_modo_hw, "ID Baliza Hardware *")
+            ph_id_hw = {
+                "ec_hydro": "Ej. EC-HYDRO-001",
+                "ec_dose":  "Ej. EC-DOSE-001",
+                "ec_diff":  "Ej. EC-DIFF-001",
+                "ec_air":   "Ej. EC-AIR-001",
+            }.get(b_modo_hw, "Ej. B3P-UNI-EMP01")
             b_id = br2_1.text_input(lbl_id_hw, placeholder=ph_id_hw, key="blz_id")
             b_cod_eq = br2_2.text_input("Código Equipo", placeholder="Ej. EMP-001", key="blz_cod_eq")
             b_perfil = br2_3.selectbox(
@@ -1272,7 +1321,19 @@ def modal_gestion_activos():
             st.session_state.setdefault("blz_dureza_ca", 120.0)
             st.session_state.setdefault("blz_alcalinidad", 110.0)
 
-            es_nodo_wireless = (b_modo_hw == "ec_hydro")
+            es_nodo_wireless = (b_modo_hw in ("ec_hydro", "ec_dose", "ec_diff"))
+            st.session_state.setdefault("blz_dose_ch1_on", True)
+            st.session_state.setdefault("blz_dose_ch1_fn", db.DEFAULT_DOSE_CONFIG["ch1_funcion"])
+            st.session_state.setdefault("blz_dose_ch2_on", True)
+            st.session_state.setdefault("blz_dose_ch2_fn", db.DEFAULT_DOSE_CONFIG["ch2_funcion"])
+            st.session_state.setdefault("blz_dose_ch3_on", True)
+            st.session_state.setdefault("blz_dose_ch3_fn", db.DEFAULT_DOSE_CONFIG["ch3_funcion"])
+            st.session_state.setdefault("blz_dose_lpr", True)
+            st.session_state.setdefault("blz_dose_flow", True)
+            st.session_state.setdefault("blz_diff_var", "Sanitario Tri-Clamp (85 °C)")
+            st.session_state.setdefault("blz_diff_cip", 1.20)
+
+            b_dose_cfg = dict(db.DEFAULT_DOSE_CONFIG)
             if b_modo_hw == "ec_hydro":
                 br3_1, br3_2, br3_3, br3_4 = st.columns(4)
                 b_volt = 480.0
@@ -1282,6 +1343,53 @@ def modal_gestion_activos():
                 b_alcalinidad = br3_2.number_input("Alcalinidad base (mg/L)", min_value=5.0, max_value=2000.0, step=10.0, key="blz_alcalinidad", help="Alcalinidad total base en mg/L CaCO₃ para el cálculo de LSI")
                 b_horo = br3_3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
                 b_pm = br3_4.number_input("Intervalo PM (hrs)", min_value=50.0, step=100.0, key="blz_pm")
+            elif b_modo_hw == "ec_dose":
+                b_volt = 24.0
+                b_ct = "24V DC (EC-Dose)"
+                b_ec_air_id = b_id.strip().upper()
+                b_dureza_ca = 120.0
+                b_alcalinidad = 110.0
+                b_horo = 0.0
+                b_pm = 2000.0
+                st.markdown("**🧪 Configuración de Canales y Seguridad de este EC-Dose** *(desmarca los canales que no se usen en este equipo)*")
+                fn_opts = list(db.DOSE_FUNCIONES_CANAL)
+                for fk in ("blz_dose_ch1_fn", "blz_dose_ch2_fn", "blz_dose_ch3_fn"):
+                    if st.session_state.get(fk) not in fn_opts:
+                        fn_opts.append(st.session_state[fk])
+                dc1_a, dc1_b = st.columns([0.85, 2.15], vertical_alignment="center")
+                d_ch1_on = dc1_a.checkbox("Canal 1 (CH1)", key="blz_dose_ch1_on")
+                d_ch1_fn = dc1_b.selectbox("Función CH1", fn_opts, disabled=not d_ch1_on, label_visibility="collapsed", key="blz_dose_ch1_fn")
+                dc2_a, dc2_b = st.columns([0.85, 2.15], vertical_alignment="center")
+                d_ch2_on = dc2_a.checkbox("Canal 2 (CH2)", key="blz_dose_ch2_on")
+                d_ch2_fn = dc2_b.selectbox("Función CH2", fn_opts, disabled=not d_ch2_on, label_visibility="collapsed", key="blz_dose_ch2_fn")
+                dc3_a, dc3_b = st.columns([0.85, 2.15], vertical_alignment="center")
+                d_ch3_on = dc3_a.checkbox("Canal 3 (CH3 / Purga)", key="blz_dose_ch3_on")
+                d_ch3_fn = dc3_b.selectbox("Función CH3", fn_opts, disabled=not d_ch3_on, label_visibility="collapsed", key="blz_dose_ch3_fn")
+                ds1, ds2 = st.columns(2)
+                d_lpr = ds1.checkbox("🔬 Sonda de Corrosión LPR (mpy / Pitting)", key="blz_dose_lpr")
+                d_flw = ds2.checkbox("💧 Enclavamiento Flow Switch obligatorio", key="blz_dose_flow")
+                b_dose_cfg = {
+                    "ch1_activo": bool(d_ch1_on), "ch1_funcion": d_ch1_fn,
+                    "ch2_activo": bool(d_ch2_on), "ch2_funcion": d_ch2_fn,
+                    "ch3_activo": bool(d_ch3_on), "ch3_funcion": d_ch3_fn,
+                    "lpr_activo": bool(d_lpr), "flow_switch": bool(d_flw),
+                }
+            elif b_modo_hw == "ec_diff":
+                b_volt = 3.6
+                b_ct = "AA 3.6V (EC-Diff)"
+                b_ec_air_id = b_id.strip().upper()
+                b_dureza_ca = 120.0
+                b_alcalinidad = 110.0
+                df1, df2, df3 = st.columns([1.6, 1.0, 1.0])
+                d_var = df1.selectbox(
+                    "Variante Mecánica EC-Diff",
+                    ["Sanitario Tri-Clamp (85 °C)", 'Industrial 1/4" NPT'],
+                    key="blz_diff_var"
+                )
+                d_cip = df2.number_input("Umbral CIP (bar)", min_value=0.3, max_value=4.5, step=0.1, key="blz_diff_cip")
+                b_horo = df3.number_input("Horómetro Inicial (hrs)", min_value=0.0, step=10.0, key="blz_horo")
+                b_pm = 2000.0
+                b_dose_cfg = {"diff_variante": d_var, "diff_cip_bar": float(d_cip)}
             elif b_modo_hw == "ec_air":
                 br3_1, br3_2, br3_3, br3_4 = st.columns(4)
                 b_volt = br3_1.selectbox("Tensión Nominal", volt_opts, format_func=lambda v: f"{int(v)} V 3Φ", key="blz_volt")
@@ -1314,10 +1422,10 @@ def modal_gestion_activos():
                 else:
                     b_ec_air_id = ""
 
-            if b_modo_hw in ("ec_air", "ec_hydro"):
+            if b_modo_hw in ("ec_air", "ec_hydro", "ec_dose", "ec_diff"):
                 padres_disp = [
                     bp for bp in balizas_reg
-                    if bp.get("modo_hardware") not in ("ec_air", "ec_hydro")
+                    if bp.get("modo_hardware") not in ("ec_air", "ec_hydro", "ec_dose", "ec_diff")
                     and (not edit_id or bp["baliza_id"].upper() != str(edit_id).strip().upper())
                 ]
                 padres_map_lbl = {"": "📡 Independiente (sin baliza padre asociada)"}
@@ -1411,6 +1519,7 @@ def modal_gestion_activos():
                     "agua_dureza_ca": float(b_dureza_ca),
                     "agua_alcalinidad": float(b_alcalinidad),
                     "baliza_padre_id": b_padre_id,
+                    "dose_config": b_dose_cfg,
                     "es_demo": 0 if not edit_id else (db.get_baliza_by_id(edit_id) or {}).get("es_demo", 0),
                     "activa": 1,
                 }, old_baliza_id=edit_id)
@@ -1454,6 +1563,14 @@ def modal_gestion_activos():
                 mh_meta = db.MODOS_HARDWARE_BALIZA.get(mh_b, db.MODOS_HARDWARE_BALIZA["baliza_cableada"])
                 if mh_b == "ec_hydro":
                     hw_line = f"{mh_meta['icono']} **EC-Hydro BLE 5.0** (Ca²⁺ {b_item.get('agua_dureza_ca', 120):.0f} • Alc. {b_item.get('agua_alcalinidad', 110):.0f} mg/L)"
+                elif mh_b == "ec_dose":
+                    dc_i = b_item.get("dose_config") or db.DEFAULT_DOSE_CONFIG
+                    n_ch = sum(1 for k_ch in ("ch1_activo", "ch2_activo", "ch3_activo") if dc_i.get(k_ch, True))
+                    lpr_t = " + LPR" if dc_i.get("lpr_activo", True) else ""
+                    hw_line = f"{mh_meta['icono']} **EC-Dose BLE 5.0** ({n_ch} canal(es) activo(s){lpr_t} • 24 V DC)"
+                elif mh_b == "ec_diff":
+                    dc_i = b_item.get("dose_config") or db.DEFAULT_DOSE_CONFIG
+                    hw_line = f"{mh_meta['icono']} **EC-Diff BLE 5.0** ({dc_i.get('diff_variante', 'Tri-Clamp 85 °C')} • CIP {dc_i.get('diff_cip_bar', 1.2):.2f} bar)"
                 elif mh_b == "ec_air":
                     hw_line = f"{mh_meta['icono']} **EC-Air BLE 5.0** (1/2 AA 3.6V){vfd_tag}"
                 elif mh_b == "hibrido":
@@ -1492,14 +1609,14 @@ def modal_gestion_activos():
             # Construir jerarquía Padre -> Hijos (EC-Air / EC-Hydro) + Independientes
             padres_ids_validos = {
                 b["baliza_id"].upper() for b in balizas_reg
-                if b.get("modo_hardware") not in ("ec_air", "ec_hydro")
+                if b.get("modo_hardware") not in ("ec_air", "ec_hydro", "ec_dose", "ec_diff")
             }
             hijos_por_padre = {}
             padres_list = []
             independientes_list = []
             for b in balizas_reg:
                 pid_b = (b.get("baliza_padre_id") or "").strip().upper()
-                if b.get("modo_hardware") in ("ec_air", "ec_hydro"):
+                if b.get("modo_hardware") in ("ec_air", "ec_hydro", "ec_dose", "ec_diff"):
                     if pid_b and pid_b in padres_ids_validos:
                         hijos_por_padre.setdefault(pid_b, []).append(b)
                     else:
@@ -2314,6 +2431,10 @@ def modal_historial_accesos():
             st.session_state["mod_cfg_ec_air"] = perm_cur["habilitar_ec_air"]
         if "mod_cfg_ec_hydro" not in st.session_state:
             st.session_state["mod_cfg_ec_hydro"] = perm_cur["habilitar_ec_hydro"]
+        if "mod_cfg_ec_dose" not in st.session_state:
+            st.session_state["mod_cfg_ec_dose"] = perm_cur["habilitar_ec_dose"]
+        if "mod_cfg_ec_diff" not in st.session_state:
+            st.session_state["mod_cfg_ec_diff"] = perm_cur["habilitar_ec_diff"]
         for idx_s, sec_n in enumerate(SECCIONES_MENU):
             st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
             st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
@@ -2390,14 +2511,25 @@ def modal_historial_accesos():
             st.markdown("**🛰️ Sensores Inalámbricos Habilitados para este Cliente** *(desmárcalos si el cliente usa solo Baliza cableada)*")
             hw_c1, hw_c2 = st.columns(2)
             hab_ec_air_chk = hw_c1.checkbox(
-                "📡 Mostrar / Habilitar Sensores Inalámbricos EC-Air (Vibración y Temp. BLE)",
+                "📡 Habilitar EC-Air (Vibración y Temp. BLE)",
                 key="mod_cfg_ec_air",
-                help="Si se desmarca, se ocultan los modos EC-Air e Híbrido y el cliente solo verá la Baliza cableada Rev. 2.1"
+                help="Si se desmarca, se ocultan los modos EC-Air e Híbrido"
             )
             hab_ec_hydro_chk = hw_c2.checkbox(
-                "💧 Mostrar / Habilitar Sensores de Calidad de Agua EC-Hydro (pH / ORP / EC / LSI)",
+                "💧 Habilitar EC-Hydro (Calidad de Agua pH/ORP/EC/LSI)",
                 key="mod_cfg_ec_hydro",
-                help="Si se desmarca, se oculta toda la sección y perfiles de calidad de agua EC-Hydro"
+                help="Si se desmarca, se oculta EC-Hydro en Balizas"
+            )
+            hw_c3, hw_c4 = st.columns(2)
+            hab_ec_dose_chk = hw_c3.checkbox(
+                "🧪 Habilitar EC-Dose (Dosificación 3-Ch + Corrosión LPR)",
+                key="mod_cfg_ec_dose",
+                help="Activa o desactiva EC-Dose según el plan contratado por el cliente"
+            )
+            hab_ec_diff_chk = hw_c4.checkbox(
+                "⚖️ Habilitar EC-Diff (Presión Diferencial ΔP + PT1000)",
+                key="mod_cfg_ec_diff",
+                help="Activa o desactiva EC-Diff (Industrial NPT / Sanitario Tri-Clamp)"
             )
 
             st.markdown("**1. Pestañas del Menú Lateral por Departamento**")
@@ -2447,6 +2579,8 @@ def modal_historial_accesos():
                         "ocultar_iot_en_maestros": bool(ocultar_iot_m),
                         "habilitar_ec_air": bool(hab_ec_air_chk),
                         "habilitar_ec_hydro": bool(hab_ec_hydro_chk),
+                        "habilitar_ec_dose": bool(hab_ec_dose_chk),
+                        "habilitar_ec_diff": bool(hab_ec_diff_chk),
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
                     }

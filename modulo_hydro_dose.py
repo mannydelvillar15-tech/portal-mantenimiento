@@ -142,6 +142,7 @@ def descubrir_sistemas_registrados(db_module) -> list[dict]:
             grupos[clave]["hydro_id"] = bid
         if es_dose:
             grupos[clave]["dose_id"] = bid
+            grupos[clave]["dose_config"] = b.get("dose_config") or {}
 
     return list(grupos.values())
 
@@ -523,14 +524,32 @@ def render_hydro_dose_tab(db_module=None) -> None:
             )
             st.plotly_chart(fig3, use_container_width=True)
 
-    # Tabla de Canales de Dosificación y Enclavamientos Fail-Safe del sistema seleccionado
+    # Tabla de Canales de Dosificación y Enclavamientos Fail-Safe (respeta canales configurados en EC-Dose)
+    dcfg = sis_sel.get("dose_config") or {}
     t_parts = tanks_str.split("/") if "/" in tanks_str else ["1", "1", "1"]
     t_ok = [p.strip() == "1" for p in t_parts] if len(t_parts) == 3 else [True, True, True]
-    df_canales = pd.DataFrame([
-        {"Canal": p_cfg["ch1"], "Estado": "🟢 ACTIVO" if "CH1" in salidas_act else "⚪ Reposo", "Dosis Hoy (mL)": ch1_v, "Tanque 100 L": "🟢 OK" if t_ok[0] else "🔴 Nivel Bajo"},
-        {"Canal": p_cfg["ch2"], "Estado": "🟢 ACTIVO" if "CH2" in salidas_act else "⚪ Reposo", "Dosis Hoy (mL)": ch2_v, "Tanque 100 L": "🟢 OK" if t_ok[1] else "🔴 Nivel Bajo"},
-        {"Canal": p_cfg["ch3"], "Estado": "🟢 ACTIVO" if "CH3" in salidas_act else "⚪ Reposo", "Dosis Hoy (mL)": ch3_v, "Tanque 100 L": "🟢 OK" if t_ok[2] else "🔴 Nivel Bajo"},
-    ])
+    canales_def = [
+        ("CH1", dcfg.get("ch1_activo", True), dcfg.get("ch1_funcion") or p_cfg["ch1"], ch1_v, t_ok[0]),
+        ("CH2", dcfg.get("ch2_activo", True), dcfg.get("ch2_funcion") or p_cfg["ch2"], ch2_v, t_ok[1]),
+        ("CH3", dcfg.get("ch3_activo", True), dcfg.get("ch3_funcion") or p_cfg["ch3"], ch3_v, t_ok[2]),
+    ]
+    filas_canales = []
+    for tag_c, activo_c, func_c, dosis_c, tank_c in canales_def:
+        if not activo_c:
+            filas_canales.append({
+                "Canal": f"{tag_c} — {func_c}",
+                "Estado": "⚫ Deshabilitado",
+                "Dosis Hoy (mL)": "—",
+                "Tanque 100 L": "No asignado",
+            })
+        else:
+            filas_canales.append({
+                "Canal": f"{tag_c} — {func_c}",
+                "Estado": "🟢 ACTIVO" if tag_c in salidas_act else "⚪ Reposo",
+                "Dosis Hoy (mL)": dosis_c,
+                "Tanque 100 L": "🟢 OK" if tank_c else "🔴 Nivel Bajo",
+            })
+    df_canales = pd.DataFrame(filas_canales)
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
         st.markdown(f"**⚙️ Salidas y Seguridad Fail-Safe — {sis_sel['nombre']}**")

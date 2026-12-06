@@ -300,6 +300,62 @@ PERFILES_BALIZA = {
         "modbus_label": "Transmisor Multiparamétrico EC-Hydro (BLE 5.0)",
         "modbus_meta": "Raytac MDBT50-512K (nRF52833) • 3 Islas Aisladas (pH/ORP/EC+PT1000) • LSI Automático",
     },
+    "ec_dose": {
+        "nombre": "Dosificación y Corrosión EC-Dose (3 Canales + LPR)",
+        "icono": "🧪",
+        "widget_tipo": "pressure",
+        "widget_titulo": "CORROSIÓN LPR",
+        "tank_high": 5.0,
+        "tank_low": 0.0,
+        "tank_low_label": "ÓPTIMO < 1 mpy",
+        "tank_high_label": "ALTA > 2 mpy",
+        "ai": {
+            "ai1": {"label": "Corrosión LPR", "unit": "mpy", "min": 0.0, "max": 10.0, "warn_high": 1.5, "alarm_high": 2.0},
+            "ai2": {"label": "Índice Picadura", "unit": "idx", "min": 0.0, "max": 255.0, "warn_high": 45.0, "alarm_high": 60.0},
+            "ai3": {"label": "Caudal Pulsos", "unit": "L/min", "min": 0.0, "max": 200.0},
+            "ai4": {"label": "Alimentación 24V", "unit": "V", "min": 0.0, "max": 30.0, "warn_low": 22.0, "alarm_low": 20.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Proceso", "unit": "°C", "max_scale": 100.0, "warn_high": 65.0, "alarm_high": 80.0},
+            "pt100_2": {"label": "Temp. Interna PCB", "unit": "°C", "max_scale": 90.0, "warn_high": 65.0, "alarm_high": 80.0},
+        },
+        "di": {
+            "di1": {"label": "Interruptor Flujo (Flow Switch)", "type": "alarm_off"},
+            "di2": {"label": "Nivel Bajo Tanque Químico", "type": "alarm_on"},
+            "di3": {"label": "Modo Fail-Safe Activo", "type": "alarm_on"},
+            "di4": {"label": "Lazo Cerrado EC-Hydro OK", "type": "info"},
+        },
+        "modbus_label": "Controlador Químico EC-Dose (BLE 5.0)",
+        "modbus_meta": "Raytac MDBT50-512K (nRF52833) • 3 Salidas Aisladas + LPR ±10 mV • 24 V DC",
+    },
+    "ec_diff": {
+        "nombre": "Presión Diferencial EC-Diff (ΔP 0–5 bar + PT1000)",
+        "icono": "⚖️",
+        "widget_tipo": "pressure",
+        "widget_titulo": "ΔP MEMBRANAS / FILTRO",
+        "tank_high": 1.2,
+        "tank_low": 0.1,
+        "tank_low_label": "BYPASS < 0.2",
+        "tank_high_label": "CIP 1.20 bar",
+        "ai": {
+            "ai1": {"label": "Presión Diferencial ΔP", "unit": "bar", "min": 0.0, "max": 5.0, "warn_high": 0.8, "alarm_high": 1.2},
+            "ai2": {"label": "Presión Entrada HP", "unit": "bar", "min": 0.0, "max": 25.0},
+            "ai3": {"label": "Presión Salida LP", "unit": "bar", "min": 0.0, "max": 25.0},
+            "ai4": {"label": "Fouling Rate", "unit": "mbar/d", "min": 0.0, "max": 100.0, "warn_high": 25.0, "alarm_high": 40.0},
+        },
+        "pt100": {
+            "pt100_1": {"label": "Temp. Fluido (PT1000)", "unit": "°C", "max_scale": 100.0, "warn_high": 75.0, "alarm_high": 88.0},
+            "pt100_2": {"label": "Temp. PCB (Barrera PEEK)", "unit": "°C", "max_scale": 90.0, "warn_high": 65.0, "alarm_high": 80.0},
+        },
+        "di": {
+            "di1": {"label": "Alarma ΔP / CIP Requerido", "type": "alarm_on"},
+            "di2": {"label": "Rotura Cartucho / Bypass", "type": "alarm_on"},
+            "di3": {"label": "Sanitización Térmica 85 °C", "type": "info"},
+            "di4": {"label": "Zero-Tare NFC OK", "type": "info"},
+        },
+        "modbus_label": "Transmisor Diferencial EC-Diff (BLE 5.0)",
+        "modbus_meta": "Raytac MDBT50-512K (nRF52833) • ADS1220 24-bit • Wet/Wet 316L + PT1000",
+    },
 }
 
 DEFAULT_MODULOS_POR_PERFIL = {
@@ -312,7 +368,9 @@ DEFAULT_MODULOS_POR_PERFIL = {
     "motor":        {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": False},
     "motor_vfd":    {"electrico": True, "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True, "modbus": True},
     "ec_air":       {"electrico": True,  "analogico": False, "tanque": False, "rtd": True, "vibracion": True, "digital": True,  "modbus": True},
-    "ec_hydro":     {"electrico": False, "analogico": False, "tanque": False, "rtd": True, "vibracion": False, "digital": False, "modbus": True},
+    "ec_hydro":     {"electrico": False, "analogico": False, "tanque": False, "rtd": True,  "vibracion": False, "digital": False, "modbus": True},
+    "ec_dose":      {"electrico": False, "analogico": False, "tanque": False, "rtd": False, "vibracion": False, "digital": True,  "modbus": True},
+    "ec_diff":      {"electrico": False, "analogico": False, "tanque": False, "rtd": True,  "vibracion": False, "digital": False, "modbus": True},
 }
 
 # Catálogo oficial de arquitecturas / métodos de sensado seleccionables por equipo en el portal
@@ -345,7 +403,47 @@ MODOS_HARDWARE_BALIZA = {
         "offline_default_seg": 1800,
         "descripcion": "Transmisor IP67 aislado (2× AA batería sin cables o 24 V DC opcional) con 3 sondas separadas en bypass (pH, ORP, Conductividad + PT1000) y cálculo LSI anti-corrosión/sarro.",
     },
+    "ec_dose": {
+        "nombre": "Controlador Dosificación y Corrosión EC-Dose (BLE 5.0 — 3 Canales + LPR)",
+        "corto": "EC-DOSE BLE 5.0",
+        "icono": "🧪",
+        "offline_default_seg": 300,
+        "descripcion": "Controlador 24 V DC IP67 en lazo cerrado con EC-Hydro: hasta 3 canales aislados configurables (bombas dosificadoras y/o válvula de purga), sonda de corrosión LPR (mpy) y enclavamientos Fail-Safe.",
+    },
+    "ec_diff": {
+        "nombre": "Sensor Presión Diferencial EC-Diff (BLE 5.0 — ΔP 0–5 bar + PT1000)",
+        "corto": "EC-DIFF BLE 5.0",
+        "icono": "⚖️",
+        "offline_default_seg": 1800,
+        "descripcion": "Transmisor diferencial Wet/Wet 316L (Industrial 1/4\" NPT o Sanitario Tri-Clamp 85 °C) con PT1000 integrado, normalización de viscosidad a 20 °C, Fouling Rate y predicción de días a CIP.",
+    },
 }
+
+DEFAULT_DOSE_CONFIG = {
+    "ch1_activo": True,
+    "ch1_funcion": "Biocida (Control ORP / Biofilm)",
+    "ch2_activo": True,
+    "ch2_funcion": "Inhibidor Corrosión / Antiincrustante (LPR + LSI)",
+    "ch3_activo": True,
+    "ch3_funcion": "Válvula de Purga (Conductividad)",
+    "lpr_activo": True,
+    "flow_switch": True,
+    "diff_variante": "Sanitario Tri-Clamp (85 °C)",
+    "diff_cip_bar": 1.20,
+}
+
+DOSE_FUNCIONES_CANAL = [
+    "Biocida (Control ORP / Biofilm)",
+    "Inhibidor Corrosión / Antiincrustante (LPR + LSI)",
+    "Válvula de Purga (Conductividad)",
+    "Alcalinizante / Secuestrante (Control pH)",
+    "Aminas Filmantes / Inhibidor Caldera",
+    "Hipoclorito / Cloración (Cisterna Cruda)",
+    "Bisulfito / Decloración (Control ORP)",
+    "Antiincrustante Sílice (Proporcional a Caudal)",
+    "Ajuste de pH (Ácido / Sosa)",
+    "Producto Químico Auxiliar",
+]
 
 # Catálogo oficial de marcas de Variadores de Frecuencia (VFD) soportadas por RS-485 Modbus RTU
 VFD_MARCAS_MODBUS = {
@@ -908,6 +1006,7 @@ def _migrar_columnas_balizas(c, db_type):
         ("agua_dureza_ca", "REAL", "120.0"),
         ("agua_alcalinidad", "REAL", "110.0"),
         ("baliza_padre_id", "TEXT", "''"),
+        ("dose_config_json", "TEXT", "'{}'"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -1134,7 +1233,7 @@ def init_db():
             )
 
     # Garantizar que los perfiles nativos 'motor_vfd' y 'ec_air' existan también en bases de datos creadas previamente
-    for _pk_native in ("motor_vfd", "ec_air", "ec_hydro"):
+    for _pk_native in ("motor_vfd", "ec_air", "ec_hydro", "ec_dose", "ec_diff"):
         c.execute(f"SELECT COUNT(*) FROM perfiles_baliza WHERE perfil_key = {ph}", (_pk_native,))
         if c.fetchone()[0] == 0 and _pk_native in PERFILES_BALIZA:
             c.execute(
@@ -1171,7 +1270,8 @@ def init_db():
             ec_air_node_id TEXT DEFAULT '',
             agua_dureza_ca REAL DEFAULT 120.0,
             agua_alcalinidad REAL DEFAULT 110.0,
-            baliza_padre_id TEXT DEFAULT ''
+            baliza_padre_id TEXT DEFAULT '',
+            dose_config_json TEXT DEFAULT '{}'
         )
     """)
     _migrar_columnas_balizas(c, db_type)
@@ -2272,22 +2372,52 @@ def _normalizar_modulos(modulos_raw, perfil_key="motor"):
 
 
 def normalizar_modo_hardware(modo_raw, baliza_id="", perfil_equipo=""):
-    """Normaliza el modo de adquisición hardware: 'baliza_cableada', 'ec_air', 'hibrido' o 'ec_hydro'."""
+    """Normaliza el modo de adquisición hardware: 'baliza_cableada', 'ec_air', 'hibrido', 'ec_hydro', 'ec_dose' o 'ec_diff'."""
     m = (modo_raw or "").strip().lower()
     bid_up = (baliza_id or "").strip().upper()
     pf_lo = (perfil_equipo or "").strip().lower()
     if m in MODOS_HARDWARE_BALIZA:
         if m == "baliza_cableada" and not modo_raw:
+            if pf_lo == "ec_dose" or bid_up.startswith("EC-DOSE"):
+                return "ec_dose"
+            if pf_lo == "ec_diff" or bid_up.startswith("EC-DIFF"):
+                return "ec_diff"
             if pf_lo == "ec_hydro" or bid_up.startswith("EC-HYDRO"):
                 return "ec_hydro"
             if pf_lo == "ec_air" or bid_up.startswith("EC-AIR"):
                 return "ec_air"
         return m
+    if pf_lo == "ec_dose" or bid_up.startswith("EC-DOSE"):
+        return "ec_dose"
+    if pf_lo == "ec_diff" or bid_up.startswith("EC-DIFF"):
+        return "ec_diff"
     if pf_lo == "ec_hydro" or bid_up.startswith("EC-HYDRO"):
         return "ec_hydro"
     if pf_lo == "ec_air" or bid_up.startswith("EC-AIR"):
         return "ec_air"
     return "baliza_cableada"
+
+
+def _normalizar_dose_config(raw_cfg):
+    res = dict(DEFAULT_DOSE_CONFIG)
+    if isinstance(raw_cfg, str):
+        try:
+            raw_cfg = json.loads(raw_cfg)
+        except Exception:
+            raw_cfg = {}
+    if isinstance(raw_cfg, dict):
+        for k, dv in DEFAULT_DOSE_CONFIG.items():
+            if k in raw_cfg and raw_cfg[k] is not None:
+                if isinstance(dv, bool):
+                    res[k] = bool(raw_cfg[k])
+                elif isinstance(dv, float):
+                    try:
+                        res[k] = float(raw_cfg[k])
+                    except Exception:
+                        res[k] = dv
+                else:
+                    res[k] = str(raw_cfg[k]).strip() or dv
+    return res
 
 
 def calcular_indice_langelier(ph, ec_us_cm, temp_c, dureza_ca_ppm=120.0, alcalinidad_ppm=110.0, tds_factor=0.65):
@@ -2530,6 +2660,7 @@ def get_balizas_config(solo_activas=True):
         d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
         d["baliza_padre_id"] = (d.get("baliza_padre_id") or "").strip().upper()
         d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
+        d["dose_config"] = _normalizar_dose_config(d.get("dose_config_json"))
         rows.append(d)
     conn.close()
     return rows
@@ -2566,6 +2697,7 @@ def get_baliza_by_id(baliza_id):
     d["agua_alcalinidad"] = float(d.get("agua_alcalinidad") or 110.0)
     d["baliza_padre_id"] = (d.get("baliza_padre_id") or "").strip().upper()
     d["modulos"] = _normalizar_modulos(d.get("modulos_json"), d["perfil_equipo"])
+    d["dose_config"] = _normalizar_dose_config(d.get("dose_config_json"))
     return d
 
 
@@ -2598,14 +2730,15 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
         cfg_data.get("modo_hardware"), baliza_id=baliza_id, perfil_equipo=perfil
     )
     ec_air_node_id = (cfg_data.get("ec_air_node_id") or "").strip().upper()
-    if modo_hardware == "ec_hydro":
+    if modo_hardware in ("ec_hydro", "ec_dose", "ec_diff"):
         vfd_marca = "ninguno"
         ec_air_node_id = baliza_id
     agua_dureza_ca = max(1.0, float(cfg_data.get("agua_dureza_ca") or 120.0))
     agua_alcalinidad = max(1.0, float(cfg_data.get("agua_alcalinidad") or 110.0))
     baliza_padre_id = (cfg_data.get("baliza_padre_id") or "").strip().upper()
-    if modo_hardware not in ("ec_air", "ec_hydro") or baliza_padre_id == baliza_id:
+    if modo_hardware not in ("ec_air", "ec_hydro", "ec_dose", "ec_diff") or baliza_padre_id == baliza_id:
         baliza_padre_id = ""
+    dose_config = _normalizar_dose_config(cfg_data.get("dose_config"))
 
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -2638,8 +2771,8 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             voltaje_nom, ct_ratio, pm_intervalo_hrs, horometro_base,
             modulos_json, es_demo, activa, vfd_marca, modbus_slave_id,
             modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad,
-            baliza_padre_id
-        ) VALUES ({', '.join([ph]*20)})
+            baliza_padre_id, dose_config_json
+        ) VALUES ({', '.join([ph]*21)})
         ON CONFLICT(baliza_id) DO UPDATE SET
             codigo_equipo = excluded.codigo_equipo,
             equipo = excluded.equipo,
@@ -2659,13 +2792,14 @@ def save_baliza_config(cfg_data, old_baliza_id=None):
             ec_air_node_id = excluded.ec_air_node_id,
             agua_dureza_ca = excluded.agua_dureza_ca,
             agua_alcalinidad = excluded.agua_alcalinidad,
-            baliza_padre_id = excluded.baliza_padre_id
+            baliza_padre_id = excluded.baliza_padre_id,
+            dose_config_json = excluded.dose_config_json
     """, (
         baliza_id, codigo_equipo, equipo, area, sala, perfil,
         voltaje_nom, ct_ratio, pm_intervalo, horometro_base,
         json.dumps(modulos, ensure_ascii=False), es_demo, activa, vfd_marca, modbus_slave_id,
         modo_hardware, ec_air_node_id, agua_dureza_ca, agua_alcalinidad,
-        baliza_padre_id
+        baliza_padre_id, json.dumps(dose_config, ensure_ascii=False)
     ))
 
     # Si se editó una baliza existente, limpiar su historial previo si cambió de equipo/perfil/voltaje
