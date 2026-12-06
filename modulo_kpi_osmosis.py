@@ -228,13 +228,32 @@ def render_kpi_osmosis_tab(db_module=None) -> None:
     elif "SANITIZACION" in diag.upper():
         st.info(f"🔥 Proceso térmico en curso: {diag}")
 
-    # Tarjetas KPI nativas (heredan el estilo corporativo #0284c7 de app.py)
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Energía Específica", f"{sec_actual:.2f} kWh/m³", f"Costo: {costo_m3:.2f} €/m³")
-    k2.metric("Recuperación (WCF)", f"{wcf_actual:.1f} %", "Objetivo BWT: 75–85 %")
-    k3.metric("ΔP Normalizada (20 °C)", f"{dp_norm_act:.2f} bar", f"{dp_meas_act:.2f} bar @ {temp_act:.1f} °C")
-    k4.metric("Fouling Rate", f"{fouling_act:.1f} mbar/d", "Compensada por T°")
-    k5.metric("Días Estimados a CIP", f"{dias_cip} días", "Umbral CIP: 1.20 bar")
+    # Tarjetas KPI responsivas (sin truncamiento "..." en ningún ancho de pantalla)
+    wcf_col = "#16a34a" if 75.0 <= wcf_actual <= 85.0 else "#d97706"
+    foul_col = "#d97706" if fouling_act > 25.0 else "#0284c7"
+    cip_col = "#dc2626" if dias_cip <= 5 else "#0284c7"
+    kpi_cards_osm = [
+        ("Energía Específica", f"{sec_actual:.2f}", "kWh/m³", f"Costo: {costo_m3:.2f} €/m³", "#0284c7"),
+        ("Recuperación (WCF)", f"{wcf_actual:.1f}", "%", "Objetivo BWT: 75–85 %", wcf_col),
+        ("ΔP Normalizada (20 °C)", f"{dp_norm_act:.2f}", "bar", f"Medida: {dp_meas_act:.2f} bar @ {temp_act:.1f} °C", "#0284c7"),
+        ("Fouling Rate", f"{fouling_act:.1f}", "mbar/día", "Tendencia compensada por T°", foul_col),
+        ("Días Estimados a CIP", f"{dias_cip}", "días", "Umbral CIP: 1.20 bar", cip_col),
+    ]
+    cards_html_osm = "".join(
+        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+        f'border-radius:12px; padding:14px 14px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px; line-height:1.25;">{lbl}</div>'
+        f'<div style="color:#0f172a; font-size:1.45rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+        f'{val} <span style="font-size:0.86rem; font-weight:600; color:#475569;">{unit}</span></div>'
+        f'<div style="color:#059669; font-size:0.75rem; font-weight:600; margin-top:6px; line-height:1.25;">{sub}</div>'
+        f'</div>'
+        for lbl, val, unit, sub, col in kpi_cards_osm
+    )
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); '
+        f'gap:12px; margin:8px 0 14px 0;">{cards_html_osm}</div>',
+        unsafe_allow_html=True,
+    )
 
     # Gráfica 1: Correlación ΔP Normalizada vs Consumo Específico (kWh/m³)
     with st.container(border=True):

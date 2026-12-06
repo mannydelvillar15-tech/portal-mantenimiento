@@ -388,14 +388,36 @@ def render_hydro_dose_tab(db_module=None) -> None:
     tanks_str = str(ult.get("tanks_ok") or "1/1/1")
     flow_ok = bool(ult["flow_ok"]) if pd.notna(ult["flow_ok"]) else True
 
-    # 5 Tarjetas KPI del sistema seleccionado
+    # 5 Tarjetas KPI responsivas (sin truncamiento "..." en ningún ancho de pantalla)
     lsi_lbl = "Corrosiva" if lsi_v < -0.5 else ("Incrustante" if lsi_v > 0.5 else "Equilibrada")
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("pH / LSI", f"{ph_v:.2f} pH", f"LSI {lsi_v:+.2f} ({lsi_lbl})")
-    k2.metric("ORP (Biofilm/Algas)", f"{orp_v:.0f} mV", f"Mínimo: {p_cfg['orp_min']:.0f} mV")
-    k3.metric("Conductividad / TDS", f"{ec_v:,.0f} µS/cm", f"TDS: {tds_v:,.0f} ppm")
-    k4.metric("Corrosión LPR", f"{corr_v:.2f} mpy", f"Picadura (Pitting): {pit_v}")
-    k5.metric("Dosis Hoy (CH1/2/3)", f"{ch1_v}/{ch2_v}/{ch3_v} mL", f"Modo: {modo_ctrl}")
+    lsi_col = "#dc2626" if lsi_v < -0.5 else ("#d97706" if lsi_v > 0.5 else "#16a34a")
+    orp_col = "#d97706" if orp_v < p_cfg["orp_min"] else "#16a34a"
+    ec_col = "#dc2626" if ec_v > p_cfg["ec_lim"] else "#0284c7"
+    corr_col = "#dc2626" if corr_v >= 2.0 else "#0284c7"
+    mode_col = "#dc2626" if modo_ctrl == "FAIL_SAFE" else "#0284c7"
+
+    kpi_cards_hd = [
+        ("pH / LSI", f"{ph_v:.2f}", "pH", f"LSI {lsi_v:+.2f} ({lsi_lbl})", lsi_col),
+        ("ORP (Biofilm/Algas)", f"{orp_v:.0f}", "mV", f"Mínimo: {p_cfg['orp_min']:.0f} mV", orp_col),
+        ("Conductividad / TDS", f"{ec_v:,.0f}", "µS/cm", f"TDS: {tds_v:,.0f} ppm", ec_col),
+        ("Corrosión LPR", f"{corr_v:.2f}", "mpy", f"Picadura (Pitting): {pit_v}", corr_col),
+        ("Dosis Hoy (CH1/CH2/CH3)", f"{ch1_v}/{ch2_v}/{ch3_v}", "mL", f"Modo: {modo_ctrl}", mode_col),
+    ]
+    cards_html_hd = "".join(
+        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+        f'border-radius:12px; padding:14px 14px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px; line-height:1.25;">{lbl}</div>'
+        f'<div style="color:#0f172a; font-size:1.38rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+        f'{val} <span style="font-size:0.82rem; font-weight:600; color:#475569;">{unit}</span></div>'
+        f'<div style="color:#059669; font-size:0.75rem; font-weight:600; margin-top:6px; line-height:1.25;">{sub}</div>'
+        f'</div>'
+        for lbl, val, unit, sub, col in kpi_cards_hd
+    )
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(175px, 1fr)); '
+        f'gap:12px; margin:8px 0 14px 0;">{cards_html_hd}</div>',
+        unsafe_allow_html=True,
+    )
 
     # Gráfica 1: LSI vs LPR
     with st.container(border=True):
