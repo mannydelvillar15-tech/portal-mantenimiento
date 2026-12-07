@@ -181,7 +181,7 @@ def render_control_costos_tab(
                 hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
             )])
             fig_tipo.update_layout(
-                title=dict(text=f"<b>Costo: Preventivo vs. Correctivo ({sel_mes})</b>", font=dict(color="#0f294a", size=14)),
+                title=dict(text=f"<b>Costo: Preventivo vs. Correctivo ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
                 paper_bgcolor="rgba(0,0,0,0)",
                 height=280,
                 margin=dict(l=14, r=14, t=48, b=36),
@@ -228,27 +228,29 @@ def render_control_costos_tab(
                 hovertemplate=f"<b>%{{x}}</b><br>Acumulado: {sim}%{{y:,.2f}}<extra></extra>",
             ))
             st.markdown(
-                f'<div style="font-size:14.5px; font-weight:800; color:#0f294a; margin:0 0 2px 2px;">'
-                f'Presupuesto vs. Gasto Real Mensual ({sel_anio})</div>',
+                f'<div style="text-align:center; font-size:15px; font-weight:800; color:#0f294a; margin:2px 0 8px 0;">'
+                f'Presupuesto vs. Gasto Real Mensual ({sel_anio})</div>'
+                f'<div style="display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:18px; margin-bottom:6px; font-size:12px; font-weight:600; color:#334155;">'
+                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                f'<span style="width:12px; height:12px; border-radius:3px; background:#cbd5e1; display:inline-block;"></span>Presupuesto Mensual</span>'
+                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                f'<span style="width:12px; height:12px; border-radius:3px; background:#0284c7; display:inline-block;"></span>Gasto Real</span>'
+                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                f'<span style="position:relative; width:18px; height:3px; background:#ef4444; border-radius:2px; display:inline-flex; align-items:center; justify-content:center;">'
+                f'<span style="width:7px; height:7px; border-radius:50%; background:#ef4444; display:inline-block;"></span></span>Gasto Acumulado</span>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
             fig_mens.update_layout(
                 barmode="group",
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="#f8fafc",
-                height=345,
-                margin=dict(l=46, r=46, t=44, b=32),
+                height=330,
+                margin=dict(l=46, r=46, t=14, b=32),
                 xaxis=dict(showgrid=False, showline=True, linecolor="#0284c7"),
                 yaxis=dict(title=f"Mensual ({sim})", showgrid=True, gridcolor="#e2e8f0", rangemode="nonnegative"),
                 yaxis2=dict(title=f"Acumulado ({sim})", overlaying="y", side="right", showgrid=False, rangemode="nonnegative"),
-                legend=dict(
-                    orientation="h",
-                    yanchor="bottom",
-                    y=1.04,
-                    xanchor="left",
-                    x=0.0,
-                    font=dict(size=11),
-                ),
+                showlegend=False,
             )
             st.plotly_chart(fig_mens, use_container_width=True)
 
@@ -268,7 +270,7 @@ def render_control_costos_tab(
                     hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
                 )])
                 fig_cat.update_layout(
-                    title=dict(text=f"<b>Desglose por Categoría ({sel_mes})</b>", font=dict(color="#0f294a", size=14.5)),
+                    title=dict(text=f"<b>Desglose por Categoría ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14.5)),
                     paper_bgcolor="rgba(0,0,0,0)",
                     height=370,
                     margin=dict(l=12, r=12, t=54, b=60),
