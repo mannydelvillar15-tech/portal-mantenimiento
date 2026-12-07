@@ -3715,13 +3715,43 @@ def modal_checklist_pm(plan_item, user):
     st.divider()
     # Repuesto opcional usado durante el PM (descuento automático de inventario)
     repuestos_inv = db.get_repuestos_inventario()
-    rep_opts = ["(Ninguno — sin consumo de almacén)"] + [
+    rep_opts = ["(Seleccione un repuesto...)"] + [
         f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})"
         for r in repuestos_inv
     ]
-    rp1, rp2 = st.columns([2.4, 0.9])
-    sel_rep_lbl = rp1.selectbox("📦 Repuesto / Consumible usado (opcional — descuenta stock)", rep_opts, key=f"chk_rep_{plan_item['id']}")
-    cant_rep = rp2.number_input("Cantidad", min_value=0.0, step=1.0, value=0.0, key=f"chk_rep_qty_{plan_item['id']}")
+    chk_cart_key = f"chk_reps_lista_{plan_item['id']}"
+    st.session_state.setdefault(chk_cart_key, [])
+    rp1, rp2, rp3 = st.columns([2.2, 0.85, 0.75], vertical_alignment="bottom")
+    sel_rep_lbl = rp1.selectbox("📦 Repuestos / Consumibles usados (puedes añadir varios)", rep_opts, key=f"chk_rep_{plan_item['id']}")
+    cant_rep = rp2.number_input("Cantidad", min_value=0.0, step=1.0, value=1.0, key=f"chk_rep_qty_{plan_item['id']}")
+    if rp3.button("➕ Añadir", use_container_width=True, key=f"btn_chk_add_rep_{plan_item['id']}"):
+        if sel_rep_lbl != rep_opts[0] and cant_rep > 0:
+            r_add_chk = repuestos_inv[rep_opts.index(sel_rep_lbl) - 1]
+            l_chk = list(st.session_state.get(chk_cart_key) or [])
+            ex_c = next((x for x in l_chk if x["id"] == r_add_chk["id"]), None)
+            if ex_c:
+                ex_c["cantidad"] = round(float(ex_c["cantidad"]) + float(cant_rep), 2)
+            else:
+                l_chk.append({
+                    "id": r_add_chk["id"],
+                    "codigo": r_add_chk["codigo"],
+                    "nombre": r_add_chk["nombre"],
+                    "unidad": r_add_chk["unidad"],
+                    "cantidad": float(cant_rep),
+                })
+            st.session_state[chk_cart_key] = l_chk
+            st.rerun()
+
+    l_chk_vis = st.session_state.get(chk_cart_key) or []
+    if l_chk_vis:
+        st.caption(f"🧾 **Repuestos añadidos ({len(l_chk_vis)}):**")
+        for idx_ck, rck in enumerate(l_chk_vis):
+            ck1, ck2 = st.columns([4.4, 0.6], vertical_alignment="center")
+            ck1.markdown(f"• `{rck['codigo']}` **{rck['nombre']}** — **{rck['cantidad']:g} {rck['unidad']}**")
+            if ck2.button("✖️", key=f"btn_chk_del_rep_{plan_item['id']}_{idx_ck}", help="Quitar"):
+                l_chk_vis.pop(idx_ck)
+                st.session_state[chk_cart_key] = l_chk_vis
+                st.rerun()
 
     # Datos de cierre y firma digital
     tecs_reales = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
@@ -3742,8 +3772,8 @@ def modal_checklist_pm(plan_item, user):
         if not firma_dig.strip():
             st.error("Ingresa tu Firma Digital para completar el registro auditable.")
         else:
-            reps_usados = []
-            if sel_rep_lbl != rep_opts[0] and cant_rep > 0:
+            reps_usados = list(st.session_state.get(chk_cart_key) or [])
+            if not reps_usados and sel_rep_lbl != rep_opts[0] and cant_rep > 0:
                 idx_r_sel = rep_opts.index(sel_rep_lbl) - 1
                 r_sel = repuestos_inv[idx_r_sel]
                 reps_usados.append({
@@ -6116,6 +6146,7 @@ def render_dashboard():
                     st.session_state["cierre_busq"] = ""
                     st.session_state["c_tecnico"] = ""
                     st.session_state["c_accion"] = ""
+                    st.session_state["c_repuestos_lista"] = []
                     set_cierre_fields(None)
                     reset_horas_cierre()
 
@@ -6237,13 +6268,49 @@ def render_dashboard():
                     )
 
                 rep_inv_c = db.get_repuestos_inventario()
-                rep_opts_c = ["(Ninguno — sin consumo de almacén)"] + [
+                rep_opts_c = ["(Seleccione un repuesto...)"] + [
                     f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})"
                     for r in rep_inv_c
                 ]
-                rp_c1, rp_c2 = st.columns([2.6, 0.9])
-                c_rep_sel = rp_c1.selectbox("📦 Repuesto utilizado (opcional — descuenta del inventario)", rep_opts_c, key="c_rep_sel")
-                c_rep_qty = rp_c2.number_input("Cantidad usada", min_value=0.0, step=1.0, value=0.0, key="c_rep_qty")
+                st.session_state.setdefault("c_repuestos_lista", [])
+                rp_c1, rp_c2, rp_c3 = st.columns([2.3, 0.85, 0.75], vertical_alignment="bottom")
+                c_rep_sel = rp_c1.selectbox("📦 Repuestos utilizados (opcional — puedes añadir varios)", rep_opts_c, key="c_rep_sel")
+                c_rep_qty = rp_c2.number_input("Cantidad usada", min_value=0.0, step=1.0, value=1.0, key="c_rep_qty")
+                if rp_c3.button("➕ Añadir", use_container_width=True, key="btn_c_add_rep"):
+                    if c_rep_sel != rep_opts_c[0] and c_rep_qty > 0:
+                        r_obj_add = rep_inv_c[rep_opts_c.index(c_rep_sel) - 1]
+                        lista_cur = list(st.session_state.get("c_repuestos_lista") or [])
+                        encontrado = next((x for x in lista_cur if x["id"] == r_obj_add["id"]), None)
+                        if encontrado:
+                            encontrado["cantidad"] = round(float(encontrado["cantidad"]) + float(c_rep_qty), 2)
+                        else:
+                            lista_cur.append({
+                                "id": r_obj_add["id"],
+                                "codigo": r_obj_add["codigo"],
+                                "nombre": r_obj_add["nombre"],
+                                "unidad": r_obj_add["unidad"],
+                                "costo_unitario": float(r_obj_add.get("costo_unitario") or 0.0),
+                                "cantidad": float(c_rep_qty),
+                            })
+                        st.session_state["c_repuestos_lista"] = lista_cur
+                        st.rerun()
+                    else:
+                        st.warning("Selecciona un repuesto válido y una cantidad mayor a 0.")
+
+                lista_reps_c = st.session_state.get("c_repuestos_lista") or []
+                if lista_reps_c:
+                    st.caption(f"🧾 **Repuestos añadidos a esta OT ({len(lista_reps_c)}):**")
+                    for idx_lr, lr in enumerate(lista_reps_c):
+                        lc1, lc2 = st.columns([4.4, 0.6], vertical_alignment="center")
+                        sub_c = float(lr["cantidad"]) * float(lr.get("costo_unitario") or 0.0)
+                        lc1.markdown(
+                            f"• `{lr['codigo']}` **{lr['nombre']}** — **{lr['cantidad']:g} {lr['unidad']}** "
+                            f"*(est. {sub_c:,.2f})*"
+                        )
+                        if lc2.button("✖️", key=f"btn_c_del_rep_{idx_lr}", help="Quitar repuesto"):
+                            lista_reps_c.pop(idx_lr)
+                            st.session_state["c_repuestos_lista"] = lista_reps_c
+                            st.rerun()
 
                 r5_1, r5_2 = st.columns([3, 1], vertical_alignment="bottom")
                 c_accion = r5_1.text_input("Acción Tomada / Solución Realizada *", placeholder="Ej. Se reemplazó el sensor defectuoso y se calibró...", key="c_accion")
@@ -6270,18 +6337,25 @@ def render_dashboard():
                             "horaFin": h_fin_str,
                             "tiempoTotal": tiempo_str or "0h 0m"
                         }, tiempo_dec)
-                        extra_rep_msg = ""
-                        if c_rep_sel != rep_opts_c[0] and c_rep_qty > 0:
+                        reps_a_descontar = list(st.session_state.get("c_repuestos_lista") or [])
+                        if not reps_a_descontar and c_rep_sel != rep_opts_c[0] and c_rep_qty > 0:
                             r_obj_c = rep_inv_c[rep_opts_c.index(c_rep_sel) - 1]
+                            reps_a_descontar.append({
+                                "id": r_obj_c["id"],
+                                "cantidad": float(c_rep_qty),
+                            })
+                        msgs_rep = []
+                        for r_item_d in reps_a_descontar:
                             ok_rc, msg_rc, bajo_rc = db.registrar_consumo_repuesto(
-                                r_obj_c["id"], float(c_rep_qty),
+                                r_item_d["id"], float(r_item_d["cantidad"]),
                                 referencia_ot=tkt_enc["codigo"],
                                 equipo=tkt_enc["equipo"],
                                 usuario=c_tecnico.strip(),
                                 nota=f"Cierre {c_tipo} {tkt_enc['codigo']}"
                             )
                             if ok_rc:
-                                extra_rep_msg = f" | 📦 {msg_rc}" + (" (⚠️ Stock bajo: generar requisición)" if bajo_rc else "")
+                                msgs_rep.append(msg_rc + (" ⚠️" if bajo_rc else ""))
+                        extra_rep_msg = (" | 📦 " + " • ".join(msgs_rep)) if msgs_rep else ""
                         st.session_state.limpiar_cierre_pendiente = True
                         if c_tipo == "Correctivo":
                             st.session_state.cierre_busq_msg = ("success", f"Ticket cerrado. +{tiempo_dec} hrs sumadas al tiempo detenido global.{extra_rep_msg}")
