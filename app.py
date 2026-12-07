@@ -6355,7 +6355,7 @@ def render_dashboard():
         anios_disp = db.get_anios_disponibles(matriz)
         f_col1, f_col2 = st.columns(2)
         anio_visor = f_col1.selectbox("Filtrar Año", anios_disp, index=_idx_anio_actual(anios_disp), key="visor_sol_anio")
-        mes_visor = f_col2.selectbox("Filtrar Distribución por Áreas", ["Todos"] + logic.NOMBRES_MESES, key="visor_sol_mes")
+        mes_visor = f_col2.selectbox("Filtrar Mes", ["Todos"] + logic.NOMBRES_MESES, key="visor_sol_mes")
 
         mensual_rows = []
         for m in logic.NOMBRES_MESES:
