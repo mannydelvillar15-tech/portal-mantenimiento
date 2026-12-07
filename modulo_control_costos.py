@@ -437,7 +437,50 @@ def render_control_costos_tab(
                             m_nom, min_value=0.0, step=100.0, value=float(pres["mensual"].get(m_nom, 0.0)), key=f"cc_m_{sel_anio}_{m_nom}"
                         )
 
-                if st.button("💾 Guardar Presupuesto y Moneda", type="primary", use_container_width=True, key=f"btn_save_pres_{sel_anio}"):
+                rec_cur = pres.get("recargos") or {}
+                st.markdown("**⏰ Recargos por Horas Extras y Fines de Semana (%)**")
+                st.caption(
+                    "Se aplican automáticamente sobre la tarifa base de cada técnico según el día y horario real de cada OT cerrada."
+                )
+                r1, r2, r3, r4, r5 = st.columns(5)
+                inp_sab_am = r1.number_input(
+                    "Sábado AM (%)",
+                    min_value=0.0, max_value=300.0, step=5.0,
+                    value=float(rec_cur.get("sabado_am_pct", 30.0)),
+                    help="Recargo los sábados antes de la hora de corte (ej. +30%).",
+                    key=f"cc_sab_am_{sel_anio}",
+                )
+                inp_corte_sab = r2.selectbox(
+                    "Corte Sábado",
+                    list(range(8, 22)),
+                    index=max(0, min(13, int(rec_cur.get("hora_corte_sabado", 12)) - 8)),
+                    format_func=lambda h: f"{h:02d}:00",
+                    help="A partir de esta hora del sábado aplica el recargo de Sábado PM.",
+                    key=f"cc_corte_sab_{sel_anio}",
+                )
+                inp_sab_pm = r3.number_input(
+                    "Sábado PM (%)",
+                    min_value=0.0, max_value=300.0, step=5.0,
+                    value=float(rec_cur.get("sabado_pm_pct", 100.0)),
+                    help="Recargo los sábados desde la hora de corte en adelante (ej. +100%).",
+                    key=f"cc_sab_pm_{sel_anio}",
+                )
+                inp_dom = r4.number_input(
+                    "Domingo (%)",
+                    min_value=0.0, max_value=300.0, step=5.0,
+                    value=float(rec_cur.get("domingo_pct", 100.0)),
+                    help="Recargo los domingos durante todo el día (ej. +100%).",
+                    key=f"cc_dom_{sel_anio}",
+                )
+                inp_lv_ext = r5.number_input(
+                    "Extras L–V (%)",
+                    min_value=0.0, max_value=300.0, step=5.0,
+                    value=float(rec_cur.get("extra_lv_pct", 35.0)),
+                    help="Recargo de Lunes a Viernes fuera de 08:00–17:00 (0% = sin recargo).",
+                    key=f"cc_lv_ext_{sel_anio}",
+                )
+
+                if st.button("💾 Guardar Presupuesto, Moneda y Recargos", type="primary", use_container_width=True, key=f"btn_save_pres_{sel_anio}"):
                     mon_final = inp_sim if sel_mon == "OTRA" else sel_mon
                     ok_p, msg_p = db_module.save_presupuesto_anio(
                         anio=sel_anio,
@@ -446,6 +489,13 @@ def render_control_costos_tab(
                         tarifa_default=inp_tar_def,
                         monto_anual=inp_anual,
                         mensual_dict=mensual_in,
+                        recargos_dict={
+                            "sabado_am_pct": float(inp_sab_am),
+                            "hora_corte_sabado": int(inp_corte_sab),
+                            "sabado_pm_pct": float(inp_sab_pm),
+                            "domingo_pct": float(inp_dom),
+                            "extra_lv_pct": float(inp_lv_ext),
+                        },
                     )
                     if ok_p:
                         st.session_state["cc_feedback_msg"] = f"✅ {msg_p}"
@@ -453,20 +503,30 @@ def render_control_costos_tab(
 
             with st.container(border=True):
                 st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                st.markdown(f"**👷 Tarifa por Hora Individual por Técnico ({sim}/h)**")
-                st.caption("Si dejas `0.00`, el sistema aplicará automáticamente la tarifa hora estándar configurada arriba.")
+                st.markdown(f"**👷 Tarifa por Hora Individual por Técnico ({sim}/h — Tarifa Base)**")
+                st.caption(
+                    f"Si dejas `0.00`, se aplica la tarifa estándar (`{sim}{float(pres['tarifa_default']):.2f}/h`). "
+                    f"Recargos activos: **Sáb AM +{inp_sab_am:g}%** (hasta {inp_corte_sab:02d}:00) • "
+                    f"**Sáb PM +{inp_sab_pm:g}%** • **Dom +{inp_dom:g}%**."
+                )
                 tecs_all = db_module.get_tecnicos_planta(solo_activos=False)
                 if tecs_all:
                     nuevas_tarifas = {}
                     for t in tecs_all:
-                        tc1, tc2, tc3 = st.columns([2.2, 1.3, 1.1], vertical_alignment="center")
+                        tc1, tc2, tc3 = st.columns([2.1, 1.5, 1.0], vertical_alignment="center")
+                        t_base_v = float(t.get("tarifa_hora") or 0.0)
+                        t_ef = t_base_v if t_base_v > 0 else float(pres["tarifa_default"])
+                        t_sab = t_ef * (1.0 + inp_sab_am / 100.0)
+                        t_dom = t_ef * (1.0 + inp_dom / 100.0)
                         tc1.markdown(f"• **{t['nombre']}** ({'🟢 Activo' if t['activo'] else '⚪ Inactivo'})")
-                        tc2.caption(f"{t['especialidad']} • {t['turno']}")
+                        tc2.caption(
+                            f"{t['especialidad']} • Sáb AM: **{sim}{t_sab:.2f}/h** • Dom/Sáb PM: **{sim}{t_dom:.2f}/h**"
+                        )
                         nuevas_tarifas[t["id"]] = tc3.number_input(
                             f"Tarifa ({sim}/h)",
                             min_value=0.0,
                             step=1.0,
-                            value=float(t.get("tarifa_hora") or 0.0),
+                            value=t_base_v,
                             label_visibility="collapsed",
                             key=f"cc_tar_tec_{t['id']}",
                         )

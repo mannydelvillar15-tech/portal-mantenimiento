@@ -9203,6 +9203,14 @@ def get_presupuesto_anio(anio):
         monto_a = float(row[4] or 0.0)
         if not mensual and monto_a > 0:
             mensual = {m: round(monto_a / 12.0, 2) for m in NOMBRES_MESES}
+        rec_raw = cats.get("_recargos") if isinstance(cats, dict) else None
+        recargos = {
+            "sabado_am_pct": float((rec_raw or {}).get("sabado_am_pct", 30.0)),
+            "hora_corte_sabado": int((rec_raw or {}).get("hora_corte_sabado", 12)),
+            "sabado_pm_pct": float((rec_raw or {}).get("sabado_pm_pct", 100.0)),
+            "domingo_pct": float((rec_raw or {}).get("domingo_pct", 100.0)),
+            "extra_lv_pct": float((rec_raw or {}).get("extra_lv_pct", 35.0)),
+        }
         return {
             "anio": row[0],
             "moneda": row[1] or "USD",
@@ -9211,6 +9219,7 @@ def get_presupuesto_anio(anio):
             "monto_anual": monto_a,
             "mensual": {m: float(mensual.get(m, round(monto_a / 12.0, 2) if monto_a > 0 else 0.0)) for m in NOMBRES_MESES},
             "categorias": cats if isinstance(cats, dict) else {},
+            "recargos": recargos,
         }
     return {
         "anio": anio_s,
@@ -9220,10 +9229,17 @@ def get_presupuesto_anio(anio):
         "monto_anual": 0.0,
         "mensual": {m: 0.0 for m in NOMBRES_MESES},
         "categorias": {},
+        "recargos": {
+            "sabado_am_pct": 30.0,
+            "hora_corte_sabado": 12,
+            "sabado_pm_pct": 100.0,
+            "domingo_pct": 100.0,
+            "extra_lv_pct": 35.0,
+        },
     }
 
 
-def save_presupuesto_anio(anio, moneda="USD", simbolo="$", tarifa_default=25.0, monto_anual=0.0, mensual_dict=None, categorias_dict=None):
+def save_presupuesto_anio(anio, moneda="USD", simbolo="$", tarifa_default=25.0, monto_anual=0.0, mensual_dict=None, categorias_dict=None, recargos_dict=None):
     anio_s = str(anio).strip()
     mon_c = (moneda or "USD").strip().upper()
     sim_c = (simbolo or MONEDAS_PORTAL.get(mon_c, "$")).strip() or "$"
@@ -9254,7 +9270,10 @@ def save_presupuesto_anio(anio, moneda="USD", simbolo="$", tarifa_default=25.0, 
     """, (
         anio_s, mon_c, sim_c, tar_d, tot_anual,
         json.dumps(m_clean, ensure_ascii=False),
-        json.dumps(categorias_dict or {}, ensure_ascii=False),
+        json.dumps(
+            {**(categorias_dict or {}), **({"_recargos": recargos_dict} if isinstance(recargos_dict, dict) else {})},
+            ensure_ascii=False,
+        ),
     ))
     conn.commit()
     conn.close()
@@ -9334,6 +9353,84 @@ def delete_gasto_mantenimiento(gasto_id):
     return True
 
 
+def _calcular_costo_mano_obra_con_recargos(hrs_totales, tarifa_base, fecha_str, hora_ini_str, hora_fin_str, recargos):
+    """
+    Calcula el costo real de mano de obra aplicando recargos configurables por día y franja horaria:
+      - Sábado antes de hora_corte_sabado: +sabado_am_pct %
+      - Sábado desde hora_corte_sabado en adelante: +sabado_pm_pct %
+      - Domingo: +domingo_pct %
+      - Lunes–Viernes fuera de 08:00–17:00: +extra_lv_pct %
+    """
+    hrs = max(0.0, float(hrs_totales or 0.0))
+    tar = max(0.0, float(tarifa_base or 0.0))
+    if hrs <= 0 or tar <= 0:
+        return 0.0, ""
+
+    rec = recargos or {}
+    sab_am = float(rec.get("sabado_am_pct", 30.0))
+    corte_sab = float(rec.get("hora_corte_sabado", 12))
+    sab_pm = float(rec.get("sabado_pm_pct", 100.0))
+    dom_pct = float(rec.get("domingo_pct", 100.0))
+    lv_ext = float(rec.get("extra_lv_pct", 35.0))
+
+    # Determinar día de la semana desde fecha_visual (dd/mm/YYYY) o ISO (YYYY-MM-DD)
+    dt_obj = None
+    f_s = str(fecha_str or "").strip()[:10]
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            dt_obj = datetime.strptime(f_s, fmt).date()
+            break
+        except Exception:
+            continue
+
+    if dt_obj is None:
+        return round(hrs * tar, 2), ""
+
+    wd = dt_obj.weekday()  # 0=Lun .. 4=Vie, 5=Sáb, 6=Dom
+    h1 = _hora_str_a_float(hora_ini_str, None)
+    h2 = _hora_str_a_float(hora_fin_str, None)
+    if h1 is not None and h2 is not None and h2 <= h1:
+        h2 = min(24.0, h1 + hrs)
+
+    if wd == 6:  # Domingo
+        mult = 1.0 + (dom_pct / 100.0)
+        return round(hrs * tar * mult, 2), f"Dom +{dom_pct:g}%"
+
+    if wd == 5:  # Sábado
+        if h1 is not None and h2 is not None and h2 > h1:
+            span = h2 - h1
+            h_am = max(0.0, min(h2, corte_sab) - h1)
+            h_pm = max(0.0, h2 - max(h1, corte_sab))
+            # Escalar proporcionalmente a hrs_totales
+            frac_am = h_am / span if span > 0 else 1.0
+            frac_pm = h_pm / span if span > 0 else 0.0
+            hrs_am = hrs * frac_am
+            hrs_pm = hrs * frac_pm
+            costo = (hrs_am * tar * (1.0 + sab_am / 100.0)) + (hrs_pm * tar * (1.0 + sab_pm / 100.0))
+            if hrs_am > 0 and hrs_pm > 0:
+                etq = f"Sáb {hrs_am:.1f}h +{sab_am:g}% / {hrs_pm:.1f}h +{sab_pm:g}%"
+            elif hrs_pm > 0:
+                etq = f"Sáb PM +{sab_pm:g}%"
+            else:
+                etq = f"Sáb AM +{sab_am:g}%"
+            return round(costo, 2), etq
+        mult = 1.0 + (sab_am / 100.0)
+        return round(hrs * tar * mult, 2), f"Sáb +{sab_am:g}%"
+
+    # Lunes–Viernes: detectar horas fuera de 08:00–17:00
+    if lv_ext > 0 and h1 is not None and h2 is not None and h2 > h1:
+        span = h2 - h1
+        h_reg = max(0.0, min(h2, 17.0) - max(h1, 8.0))
+        h_ext = max(0.0, span - h_reg)
+        if h_ext > 0.01:
+            hrs_reg = hrs * (h_reg / span)
+            hrs_ext = hrs * (h_ext / span)
+            costo = (hrs_reg * tar) + (hrs_ext * tar * (1.0 + lv_ext / 100.0))
+            return round(costo, 2), f"Extra L–V {hrs_ext:.1f}h +{lv_ext:g}%"
+
+    return round(hrs * tar, 2), ""
+
+
 def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
     """
     Consolida los costos reales del departamento de mantenimiento:
@@ -9368,14 +9465,19 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
 
     libro = []
 
-    # 1. Mano de Obra Interna desde OTs cerradas
+    recargos_cfg = pres.get("recargos") or {}
+
+    # 1. Mano de Obra Interna desde OTs cerradas (con recargos de fin de semana / horas extras)
     tkts_cerr = [t for t in get_tickets("Cerrado") if str(t.get("anio")) == anio_s]
     for tk in tkts_cerr:
         hrs = _parse_horas_decimal_costos(tk.get("tiempo_total", ""))
         if hrs <= 0:
             continue
         tar = _tarifa_tecnico(tk.get("tecnico", ""))
-        monto = round(hrs * tar, 2)
+        monto, etq_rec = _calcular_costo_mano_obra_con_recargos(
+            hrs, tar, tk.get("fecha_visual", ""), tk.get("hora_inicio", ""), tk.get("hora_fin", ""), recargos_cfg
+        )
+        tag_rec = f" • {etq_rec}" if etq_rec else ""
         libro.append({
             "Fecha": tk.get("fecha_visual") or f"{tk.get('mes', '')} {anio_s}",
             "Mes": tk.get("mes") or "Ene",
@@ -9384,7 +9486,7 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
             "Categoría": "Mano de Obra Interna",
             "Tipo": tk.get("tipo_tarea") or "Correctivo",
             "Referencia": tk.get("codigo", ""),
-            "Detalle": f"{tk.get('tecnico') or 'Técnico'} ({hrs:.2f} h × {pres['simbolo']}{tar:.2f}/h)",
+            "Detalle": f"{tk.get('tecnico') or 'Técnico'} ({hrs:.2f} h × {pres['simbolo']}{tar:.2f}/h{tag_rec})",
             "Monto": monto,
         })
 
@@ -9393,16 +9495,19 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
     for ck in chks:
         hrs = 2.0
         tar = _tarifa_tecnico(ck.get("tecnico", ""))
-        monto = round(hrs * tar, 2)
+        f_ck = (ck.get("fecha_ejecucion") or "")[:10]
+        h_ck = (ck.get("fecha_ejecucion") or "")[11:16]
+        monto, etq_rec = _calcular_costo_mano_obra_con_recargos(hrs, tar, f_ck, h_ck, "", recargos_cfg)
+        tag_rec = f" • {etq_rec}" if etq_rec else ""
         libro.append({
-            "Fecha": (ck.get("fecha_ejecucion") or "")[:10],
+            "Fecha": f_ck,
             "Mes": ck.get("mes") or "Ene",
             "Área": ck.get("area") or "General",
             "Equipo": ck.get("equipo") or "General",
             "Categoría": "Mano de Obra Interna",
             "Tipo": "Preventivo",
             "Referencia": f"PM-{ck.get('plan_item_id', '')}",
-            "Detalle": f"{ck.get('tecnico') or 'Técnico'} ({hrs:.1f} h × {pres['simbolo']}{tar:.2f}/h)",
+            "Detalle": f"{ck.get('tecnico') or 'Técnico'} ({hrs:.1f} h × {pres['simbolo']}{tar:.2f}/h{tag_rec})",
             "Monto": monto,
         })
 
