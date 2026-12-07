@@ -402,10 +402,23 @@ def render_control_costos_tab(
                 mon_keys = list(db_module.MONEDAS_PORTAL.keys()) + ["OTRA"]
                 cur_mon = pres["moneda"] if pres["moneda"] in db_module.MONEDAS_PORTAL else "OTRA"
 
+                def _on_change_moneda(anio_k=sel_anio):
+                    m_new = st.session_state.get(f"cc_mon_{anio_k}", "USD")
+                    if m_new in db_module.MONEDAS_PORTAL:
+                        st.session_state[f"cc_sim_{anio_k}"] = db_module.MONEDAS_PORTAL[m_new]
+
                 p1, p2, p3, p4 = st.columns([1.0, 0.9, 1.3, 1.2])
-                sel_mon = p1.selectbox("Moneda Principal", mon_keys, index=mon_keys.index(cur_mon), key=f"cc_mon_{sel_anio}")
+                sel_mon = p1.selectbox(
+                    "Moneda Principal",
+                    mon_keys,
+                    index=mon_keys.index(cur_mon),
+                    on_change=_on_change_moneda,
+                    key=f"cc_mon_{sel_anio}",
+                )
                 sim_def = db_module.MONEDAS_PORTAL.get(sel_mon, pres["simbolo"]) if sel_mon != "OTRA" else pres["simbolo"]
-                inp_sim = p2.text_input("Símbolo", value=sim_def, max_chars=5, key=f"cc_sim_{sel_anio}")
+                if f"cc_sim_{sel_anio}" not in st.session_state:
+                    st.session_state[f"cc_sim_{sel_anio}"] = sim_def
+                inp_sim = p2.text_input("Símbolo", max_chars=5, key=f"cc_sim_{sel_anio}")
                 inp_anual = p3.number_input(
                     f"Presupuesto Anual ({inp_sim})",
                     min_value=0.0,
