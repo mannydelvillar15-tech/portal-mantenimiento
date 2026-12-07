@@ -15,6 +15,7 @@ import modulo_kpi_osmosis
 import modulo_hydro_dose
 import modulo_control_personal
 import modulo_control_costos
+import modulo_control_maquinas
 import unicodedata
 import urllib.parse
 
@@ -470,6 +471,7 @@ SECCIONES_MENU = [
     "🧪 Control Químico (Hydro + Dose)",
     "👷 Control de Personal",
     "💰 Control de Costos",
+    "🏭 Control de Máquinas",
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -9707,6 +9709,14 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[12]:
         modulo_control_costos.render_control_costos_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user
+        )
+
+    # ==========================================================
+    # PESTAÑA 14: CONTROL DE MÁQUINAS Y GESTIÓN DE ACTIVOS
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[13]:
+        modulo_control_maquinas.render_control_maquinas_tab(
             db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user
         )
 

@@ -669,6 +669,16 @@ CATEGORIAS_GASTO = [
     "Otros",
 ]
 
+ESTADOS_MAQUINA = [
+    "Operando",
+    "Con observación",
+    "En mantenimiento",
+    "Detenida por falla",
+    "Fuera de servicio",
+]
+
+CRITICIDADES_MAQUINA = ["A", "B", "C"]
+
 ESTADOS_HANDOVER = [
     "Programado",
     "Entregado por Producción",
@@ -1677,6 +1687,31 @@ def init_db():
             url_referencia TEXT DEFAULT '',
             notas TEXT DEFAULT '',
             fecha_carga TEXT NOT NULL
+        )
+    """)
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS equipos_fichas (
+            equipo_key TEXT PRIMARY KEY,
+            area TEXT NOT NULL,
+            sala TEXT DEFAULT '',
+            equipo TEXT NOT NULL,
+            codigo_equipo TEXT DEFAULT '',
+            estado_operativo TEXT DEFAULT 'Operando',
+            criticidad TEXT DEFAULT 'B',
+            marca TEXT DEFAULT '',
+            modelo TEXT DEFAULT '',
+            num_serie TEXT DEFAULT '',
+            anio_fabricacion TEXT DEFAULT '',
+            potencia TEXT DEFAULT '',
+            proveedor TEXT DEFAULT '',
+            fecha_compra TEXT DEFAULT '',
+            fecha_garantia TEXT DEFAULT '',
+            valor_reposicion REAL DEFAULT 0.0,
+            vida_util_anios INTEGER DEFAULT 10,
+            calibraciones_json TEXT DEFAULT '[]',
+            notas TEXT DEFAULT '',
+            ultima_actualizacion TEXT DEFAULT ''
         )
     """)
 
@@ -9629,6 +9664,158 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
 
 
 # ==============================================================================
+# CONTROL DE MÁQUINAS (FICHA TÉCNICA, ESTADO DE FLOTA, CRITICIDAD ABC,
+# CALIBRACIONES/INSPECCIONES Y SALUD ECONÓMICA REPARAR VS. REEMPLAZAR)
+# ==============================================================================
+
+def make_equipo_ficha_key(area, equipo, codigo_equipo=""):
+    cod = _norm_txt_plan(codigo_equipo)
+    if cod:
+        return f"cod::{cod}"
+    return f"eq::{_norm_txt_plan(area)}|{_norm_txt_plan(equipo)}"
+
+
+def get_all_equipos_fichas():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM equipos_fichas")
+    cols = [desc[0] for desc in c.description]
+    out = {}
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        try:
+            cals = json.loads(d.get("calibraciones_json") or "[]")
+        except Exception:
+            cals = []
+        d["calibraciones"] = cals if isinstance(cals, list) else []
+        d["valor_reposicion"] = float(d.get("valor_reposicion") or 0.0)
+        d["vida_util_anios"] = int(d.get("vida_util_anios") or 10)
+        d["estado_operativo"] = d.get("estado_operativo") if d.get("estado_operativo") in ESTADOS_MAQUINA else "Operando"
+        d["criticidad"] = d.get("criticidad") if d.get("criticidad") in CRITICIDADES_MAQUINA else "B"
+        out[d["equipo_key"]] = d
+    conn.close()
+    return out
+
+
+def save_equipo_ficha(data):
+    area = (data.get("area") or "").strip()
+    equipo = (data.get("equipo") or "").strip()
+    cod = (data.get("codigo_equipo") or "").strip()
+    if not area or not equipo:
+        return False, "Área y Equipo son obligatorios."
+    ekey = make_equipo_ficha_key(area, equipo, cod)
+    est = data.get("estado_operativo") if data.get("estado_operativo") in ESTADOS_MAQUINA else "Operando"
+    crit = data.get("criticidad") if data.get("criticidad") in CRITICIDADES_MAQUINA else "B"
+    cals = data.get("calibraciones")
+    cals_json = json.dumps(cals if isinstance(cals, list) else [], ensure_ascii=False)
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO equipos_fichas (
+            equipo_key, area, sala, equipo, codigo_equipo,
+            estado_operativo, criticidad, marca, modelo, num_serie,
+            anio_fabricacion, potencia, proveedor, fecha_compra, fecha_garantia,
+            valor_reposicion, vida_util_anios, calibraciones_json, notas, ultima_actualizacion
+        ) VALUES ({', '.join([ph]*20)})
+        ON CONFLICT(equipo_key) DO UPDATE SET
+            area = excluded.area,
+            sala = excluded.sala,
+            equipo = excluded.equipo,
+            codigo_equipo = excluded.codigo_equipo,
+            estado_operativo = excluded.estado_operativo,
+            criticidad = excluded.criticidad,
+            marca = excluded.marca,
+            modelo = excluded.modelo,
+            num_serie = excluded.num_serie,
+            anio_fabricacion = excluded.anio_fabricacion,
+            potencia = excluded.potencia,
+            proveedor = excluded.proveedor,
+            fecha_compra = excluded.fecha_compra,
+            fecha_garantia = excluded.fecha_garantia,
+            valor_reposicion = excluded.valor_reposicion,
+            vida_util_anios = excluded.vida_util_anios,
+            calibraciones_json = excluded.calibraciones_json,
+            notas = excluded.notas,
+            ultima_actualizacion = excluded.ultima_actualizacion
+    """, (
+        ekey, area, (data.get("sala") or "").strip(), equipo, cod,
+        est, crit,
+        (data.get("marca") or "").strip(),
+        (data.get("modelo") or "").strip(),
+        (data.get("num_serie") or "").strip(),
+        (data.get("anio_fabricacion") or "").strip(),
+        (data.get("potencia") or "").strip(),
+        (data.get("proveedor") or "").strip(),
+        (data.get("fecha_compra") or "").strip(),
+        (data.get("fecha_garantia") or "").strip(),
+        max(0.0, float(data.get("valor_reposicion") or 0.0)),
+        max(1, int(data.get("vida_util_anios") or 10)),
+        cals_json,
+        (data.get("notas") or "").strip(),
+        now_s,
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Ficha técnica de '{equipo}' guardada correctamente."
+
+
+def update_estado_maquina_rapido(area, equipo, codigo_equipo, nuevo_estado, sala=""):
+    if nuevo_estado not in ESTADOS_MAQUINA:
+        return False, "Estado operativo inválido."
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = dict(fichas.get(ekey) or {
+        "area": area, "sala": sala, "equipo": equipo, "codigo_equipo": codigo_equipo,
+        "criticidad": "B", "calibraciones": [],
+    })
+    cur["area"] = area
+    cur["sala"] = sala or cur.get("sala", "")
+    cur["equipo"] = equipo
+    cur["codigo_equipo"] = codigo_equipo
+    cur["estado_operativo"] = nuevo_estado
+    ok, _ = save_equipo_ficha(cur)
+    return ok, f"Estado de '{equipo}' actualizado a '{nuevo_estado}'."
+
+
+def add_calibracion_maquina(area, equipo, codigo_equipo, nombre, fecha_vencimiento, entidad="", periodicidad="Anual", sala=""):
+    nom_c = (nombre or "").strip()
+    if not nom_c:
+        return False, "Ingresa el nombre de la calibración o inspección."
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = dict(fichas.get(ekey) or {
+        "area": area, "sala": sala, "equipo": equipo, "codigo_equipo": codigo_equipo,
+        "estado_operativo": "Operando", "criticidad": "B", "calibraciones": [],
+    })
+    cals = list(cur.get("calibraciones") or [])
+    cals.append({
+        "nombre": nom_c,
+        "vencimiento": str(fecha_vencimiento)[:10],
+        "entidad": (entidad or "").strip(),
+        "periodicidad": (periodicidad or "Anual").strip(),
+    })
+    cur["calibraciones"] = cals
+    return save_equipo_ficha(cur)
+
+
+def delete_calibracion_maquina(area, equipo, codigo_equipo, idx_cal):
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = fichas.get(ekey)
+    if not cur:
+        return False, "Ficha no encontrada."
+    cur = dict(cur)
+    cals = list(cur.get("calibraciones") or [])
+    if 0 <= int(idx_cal) < len(cals):
+        cals.pop(int(idx_cal))
+    cur["calibraciones"] = cals
+    return save_equipo_ficha(cur)
+
+
+# ==============================================================================
 # CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
 # ==============================================================================
 import functools as _functools
@@ -9670,6 +9857,7 @@ _READ_CACHE_TTL = {
     "get_resumen_datos_operativos": 20,
     "get_presupuesto_anio": 30,
     "get_gastos_mantenimiento": 20,
+    "get_all_equipos_fichas": 20,
 }
 
 _WRITE_FUNCS_INVALIDATE = (
@@ -9691,6 +9879,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_analisis_rca", "update_rca_estado", "registrar_alerta_automatica", "marcar_alerta_atendida", "marcar_todas_alertas_atendidas",
     "add_documento_equipo", "delete_documento_equipo",
     "save_presupuesto_anio", "add_gasto_mantenimiento", "delete_gasto_mantenimiento",
+    "save_equipo_ficha", "update_estado_maquina_rapido", "add_calibracion_maquina", "delete_calibracion_maquina",
 )
 
 
