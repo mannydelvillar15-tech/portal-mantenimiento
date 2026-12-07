@@ -65,6 +65,8 @@ def render_control_maquinas_tab(
     is_admin: bool = False,
     can_edit: bool = False,
     user: dict | None = None,
+    sede_activa: str = "Todas las Sedes",
+    multi_sede_activo: bool = False,
 ) -> None:
     st.subheader("🏭 Control de Máquinas y Gestión de Activos")
 
@@ -77,7 +79,12 @@ def render_control_maquinas_tab(
     cfg = db_module.get_config()
     matriz = db_module.get_matriz_solicitudes()
     anios_disp = db_module.get_anios_disponibles(matriz)
-    base_areas = list((cfg.get("equiposPorArea") or {}).keys())
+    _, sede_por_area = db_module.get_sedes_config(cfg)
+    base_areas = (
+        db_module.get_areas_de_sede(sede_activa, cfg)
+        if multi_sede_activo else
+        list((cfg.get("equiposPorArea") or {}).keys())
+    )
 
     cur_y = str(hoy.year)
     idx_y = anios_disp.index(cur_y) if cur_y in anios_disp else max(0, len(anios_disp) - 1)
@@ -125,7 +132,10 @@ def render_control_maquinas_tab(
     cal_por_vencer_tot = 0
     gar_por_vencer_tot = 0
 
+    areas_permitidas = set(base_areas)
     for area_nom, eqs_list in (cfg.get("equiposPorArea") or {}).items():
+        if multi_sede_activo and area_nom not in areas_permitidas:
+            continue
         for eq in eqs_list:
             eq_nom = (eq.get("nombre") or "").strip()
             eq_cod = (eq.get("codigo") or "").strip()
@@ -280,6 +290,12 @@ def render_control_maquinas_tab(
                 "baliza": blz_eq,
                 "telemetria": tel_eq,
                 "notas": ficha.get("notas", ""),
+                "sede": sede_por_area.get(area_nom, "Sede Principal"),
+                "subcomponentes": ficha.get("subcomponentes") or [],
+                "unidad_uso": ficha.get("unidad_uso") or "hrs",
+                "lectura_uso_actual": float(ficha.get("lectura_uso_actual") or 0.0),
+                "intervalo_pm_uso": float(ficha.get("intervalo_pm_uso") or 250.0),
+                "ultima_lectura_pm_uso": float(ficha.get("ultima_lectura_pm_uso") or 0.0),
             })
 
     # Aplicar filtros
@@ -432,8 +448,62 @@ def render_control_maquinas_tab(
     # =========================================================================
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown(f"**📋 Estado Operativo, Criticidad y Salud de Flota ({len(flota_filt)} equipos)**")
-        if flota_filt:
+        vh1, vh2 = st.columns([2.0, 1.3], vertical_alignment="center")
+        vh1.markdown(f"**📋 Estado Operativo, Criticidad y Árbol de Flota ({len(flota_filt)} equipos)**")
+        vista_flota = vh2.radio(
+            "Modo de visualización",
+            ["📋 Tabla de Flota", "🌳 Árbol de Equipos"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="cm_vista_flota",
+        )
+        if flota_filt and vista_flota == "🌳 Árbol de Equipos":
+            st.caption(
+                "Navegación jerárquica **Sede → Área → Sala → Máquina → Subcomponentes** con semáforo de estado en vivo."
+                if multi_sede_activo else
+                "Navegación jerárquica **Área → Sala → Máquina → Subcomponentes** con semáforo de estado en vivo."
+            )
+            # Agrupar por Sede -> Área -> Sala
+            arbol: dict[str, dict[str, dict[str, list]]] = {}
+            for m_item in flota_filt:
+                sd_k = m_item["sede"] if multi_sede_activo else "Planta"
+                ar_k = m_item["area"]
+                sl_k = m_item["sala"] or "Ubicación General"
+                arbol.setdefault(sd_k, {}).setdefault(ar_k, {}).setdefault(sl_k, []).append(m_item)
+
+            for sd_k, areas_dict in arbol.items():
+                if multi_sede_activo:
+                    st.markdown(f"#### 🏢 {sd_k}")
+                for ar_k, salas_dict in areas_dict.items():
+                    eqs_en_a = [x for lst in salas_dict.values() for x in lst]
+                    n_falla_a = sum(1 for x in eqs_en_a if x["estado"] == "Detenida por falla")
+                    n_obs_a = sum(1 for x in eqs_en_a if x["estado"] in ("Con observación", "En mantenimiento"))
+                    ico_a = "🔴" if n_falla_a > 0 else ("🟡" if n_obs_a > 0 else "🟢")
+                    with st.expander(f"{ico_a} 📍 {ar_k} — {len(eqs_en_a)} máquina(s) ({n_falla_a} falla • {n_obs_a} atención)", expanded=(len(areas_dict) <= 2)):
+                        for sl_k, eqs_s in salas_dict.items():
+                            st.markdown(f"<div style='font-size:12.5px; font-weight:800; color:#0369a1; margin:6px 0 4px 4px;'>🚪 {sl_k} ({len(eqs_s)})</div>", unsafe_allow_html=True)
+                            for m_it in eqs_s:
+                                uso_tag = f" • ⏱️ {m_it['lectura_uso_actual']:,.0f} {m_it['unidad_uso']}" if m_it["lectura_uso_actual"] > 0 else ""
+                                iot_tag = f" • 📡 {m_it['baliza']['baliza_id']}" if m_it.get("baliza") else ""
+                                tc1, tc2 = st.columns([4.4, 0.9], vertical_alignment="center")
+                                tc1.markdown(
+                                    f"&nbsp;&nbsp;&nbsp;&nbsp;↳ **{m_it['equipo']}** `{m_it['codigo_equipo'] or 'S/C'}` — "
+                                    f"{m_it['estado_lbl']} • {m_it['crit_lbl']}{uso_tag}{iot_tag}"
+                                )
+                                if tc2.button("🔎 Ficha", key=f"tree_go_{re.sub(r'[^a-zA-Z0-9_]', '_', m_it['equipo_key'])}", use_container_width=True):
+                                    st.session_state["cm_exp_ekey"] = m_it["equipo_key"]
+                                    st.rerun()
+                                subs_it = m_it.get("subcomponentes") or []
+                                if subs_it:
+                                    for sub in subs_it:
+                                        s_ico = "🔴" if sub.get("estado") == "Requiere cambio" else ("🟡" if sub.get("estado") == "Desgaste" else "🟢")
+                                        cod_s = f" `{sub['codigo']}`" if sub.get("codigo") else ""
+                                        st.markdown(
+                                            f"<div style='margin-left:34px; font-size:12px; color:#475569;'>"
+                                            f"🧩 {s_ico} <b>{sub.get('nombre','')}</b>{cod_s} ({sub.get('tipo','Mecánico')}) — <i>{sub.get('estado','Operando')}</i></div>",
+                                            unsafe_allow_html=True,
+                                        )
+        elif flota_filt:
             df_flota = pd.DataFrame([
                 {
                     "Código": m["codigo_equipo"] or "-",
@@ -564,11 +634,13 @@ def render_control_maquinas_tab(
         m_sel = flota_by_key[sel_ekey]
         slug_k = re.sub(r"[^a-zA-Z0-9_]", "_", sel_ekey)
 
-        tab_ficha, tab_cal, tab_conf, tab_qr = st.tabs([
-            "📋 Ficha Técnica, Criticidad y Garantía",
-            "📏 Calibraciones e Inspecciones Legales",
-            "📊 Confiabilidad, Costos y Telemetría",
-            "🏷️ Hoja de Vida y Código QR",
+        tab_ficha, tab_subs, tab_uso, tab_cal, tab_conf, tab_qr = st.tabs([
+            "📋 Ficha y Garantía",
+            "🧩 Subcomponentes (Árbol)",
+            "⏱️ Horas y km (Uso Manual)",
+            "📏 Calibraciones Legales",
+            "📊 Confiabilidad y Costos",
+            "🏷️ Hoja de Vida y QR",
         ])
 
         with tab_ficha:
@@ -635,6 +707,101 @@ def render_control_maquinas_tab(
                         st.rerun()
                     else:
                         st.error(msg_s)
+
+        with tab_subs:
+            st.caption("Define los subcomponentes críticos de esta máquina (motor, rodamientos, sello, variador, bomba) para visualizarlos en el **🌳 Árbol de Equipos**.")
+            subs_l = m_sel.get("subcomponentes") or []
+            if subs_l:
+                for idx_s, sub in enumerate(subs_l):
+                    s_ico = "🔴" if sub.get("estado") == "Requiere cambio" else ("🟡" if sub.get("estado") == "Desgaste" else "🟢")
+                    sc1, sc2, sc3, sc4 = st.columns([2.2, 1.0, 1.1, 0.5], vertical_alignment="center")
+                    cod_st = f" `{sub['codigo']}`" if sub.get("codigo") else ""
+                    sc1.markdown(f"• 🧩 **{sub.get('nombre','')}**{cod_st} — _{sub.get('tipo','Mecánico')}_")
+                    sc2.markdown(f"{s_ico} **{sub.get('estado','Operando')}**")
+                    sc3.caption(sub.get("notas") or "-")
+                    if can_edit and sc4.button("✖️", key=f"cm_del_sub_{slug_k}_{idx_s}", help="Quitar subcomponente"):
+                        db_module.delete_subcomponente_maquina(m_sel["area"], m_sel["equipo"], m_sel["codigo_equipo"], idx_s)
+                        st.rerun()
+            else:
+                st.caption("Sin subcomponentes cargados todavía para esta máquina.")
+
+            if can_edit:
+                st.divider()
+                sa1, sa2, sa3, sa4, sa5 = st.columns([1.6, 0.9, 1.0, 1.0, 0.8], vertical_alignment="bottom")
+                new_sn = sa1.text_input("Subcomponente *", placeholder="Ej. Motor Principal 15 HP / Sello Mecánico", key=f"cm_sn_{slug_k}")
+                new_sc = sa2.text_input("Código (opc.)", placeholder="Ej. MOT-01", key=f"cm_sc_{slug_k}")
+                new_st = sa3.selectbox("Tipo", ["Mecánico", "Eléctrico", "Electrónico / PLC", "Neumático / Hidráulico", "Instrumentación"], key=f"cm_st_{slug_k}")
+                new_se = sa4.selectbox("Estado", ["Operando", "Desgaste", "Requiere cambio"], key=f"cm_se_{slug_k}")
+                if sa5.button("➕ Añadir", type="primary", use_container_width=True, key=f"cm_add_sub_{slug_k}"):
+                    ok_sb, msg_sb = db_module.add_subcomponente_maquina(
+                        m_sel["area"], m_sel["equipo"], m_sel["codigo_equipo"],
+                        new_sn, tipo=new_st, codigo_sub=new_sc, estado=new_se, sala=m_sel["sala"]
+                    )
+                    if ok_sb:
+                        st.session_state["cm_feedback_msg"] = f"✅ Subcomponente añadido a {m_sel['equipo']}."
+                        st.rerun()
+                    else:
+                        st.error(msg_sb)
+
+        with tab_uso:
+            u_cur = m_sel["unidad_uso"]
+            lec_cur = float(m_sel["lectura_uso_actual"])
+            int_pm = max(1.0, float(m_sel["intervalo_pm_uso"]))
+            ult_pm = float(m_sel["ultima_lectura_pm_uso"])
+            uso_acum_pm = max(0.0, lec_cur - ult_pm)
+            pct_uso_pm = round((uso_acum_pm / int_pm) * 100.0, 1) if int_pm > 0 else 0.0
+            rest_pm = max(0.0, round(int_pm - uso_acum_pm, 1))
+
+            u1, u2, u3 = st.columns(3)
+            u1.metric(f"Lectura Actual ({u_cur})", f"{lec_cur:,.1f} {u_cur}", f"Último PM: {ult_pm:,.1f} {u_cur}")
+            u2.metric("Avance hacia Próximo PM", f"{pct_uso_pm:.1f}%", f"{uso_acum_pm:,.1f} / {int_pm:,.0f} {u_cur}")
+            u3.metric("Restante para PM", f"{rest_pm:,.1f} {u_cur}", "🔴 PM vencido" if pct_uso_pm >= 100 else ("🟡 Próximo" if pct_uso_pm >= 90 else "🟢 Al día"))
+            st.progress(min(1.0, pct_uso_pm / 100.0))
+
+            if m_sel["telemetria"]:
+                st.caption(
+                    f"📡 **Horómetro IoT en vivo (`{m_sel['baliza']['baliza_id']}`):** "
+                    f"**{float(m_sel['telemetria'].get('horometro_hrs') or 0.0):,.1f} hrs** *(puedes usar este registro manual para equipos sin baliza o control por km/ciclos)*."
+                )
+
+            if can_edit:
+                st.divider()
+                st.markdown("**➕ Registrar Nueva Lectura de Horómetro / Kilometraje**")
+                hu1, hu2, hu3, hu4 = st.columns([1.1, 0.8, 1.0, 1.3])
+                in_lec = hu1.number_input("Nueva Lectura *", min_value=0.0, step=10.0, value=lec_cur, key=f"cm_ul_{slug_k}")
+                in_uni = hu2.selectbox("Unidad", db_module.UNIDADES_USO_MAQUINA, index=db_module.UNIDADES_USO_MAQUINA.index(u_cur) if u_cur in db_module.UNIDADES_USO_MAQUINA else 0, key=f"cm_uu_{slug_k}")
+                in_ipm = hu3.number_input("Intervalo PM", min_value=1.0, step=50.0, value=int_pm, key=f"cm_ui_{slug_k}")
+                in_obs_u = hu4.text_input("Observación (opc.)", placeholder="Ej. Revisión semanal / Cambio aceite", key=f"cm_uo_{slug_k}")
+                hu5, hu6 = st.columns([1.8, 1.2], vertical_alignment="center")
+                chk_rst_pm = hu5.checkbox("✅ Se ejecutó PM en esta lectura (reiniciar contador hacia el siguiente intervalo)", value=False, key=f"cm_urst_{slug_k}")
+                if hu6.button("💾 Guardar Lectura", type="primary", use_container_width=True, key=f"cm_btn_uso_{slug_k}"):
+                    ok_u, msg_u = db_module.registrar_lectura_uso_maquina(
+                        m_sel["area"], m_sel["equipo"], m_sel["codigo_equipo"],
+                        nueva_lectura=in_lec, unidad=in_uni, intervalo_pm_uso=in_ipm,
+                        tecnico=(user or {}).get("name", ""), observaciones=in_obs_u,
+                        reset_pm=chk_rst_pm, sala=m_sel["sala"]
+                    )
+                    if ok_u:
+                        st.session_state["cm_feedback_msg"] = f"✅ {msg_u}"
+                        st.rerun()
+                    else:
+                        st.error(msg_u)
+
+            logs_u = db_module.get_lecturas_uso_maquina(equipo_key=m_sel["equipo_key"], limite=25)
+            if logs_u:
+                st.markdown("**📜 Historial de Lecturas de Uso:**")
+                df_lu = pd.DataFrame([
+                    {
+                        "Fecha": x["fecha"],
+                        "Anterior": x["lectura_anterior"],
+                        "Nueva": x["lectura_nueva"],
+                        "Incremento": f"+{x['delta_uso']} {x['unidad']}",
+                        "Registró": x["tecnico"] or "-",
+                        "Observaciones": x["observaciones"] or "-",
+                    }
+                    for x in logs_u
+                ])
+                st.dataframe(df_lu, use_container_width=True, hide_index=True)
 
         with tab_cal:
             cals_l = m_sel["calibraciones"]

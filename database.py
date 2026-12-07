@@ -679,6 +679,34 @@ ESTADOS_MAQUINA = [
 
 CRITICIDADES_MAQUINA = ["A", "B", "C"]
 
+CATEGORIAS_HERRAMIENTAS = [
+    "Instrumentación / Medición Calibrada",
+    "Eléctrica / Electrónica",
+    "Mecánica / Ajuste",
+    "Neumática / Hidráulica",
+    "Seguridad / Bloqueo LOTO",
+    "Diagnóstico Predictivo",
+    "General Taller",
+]
+
+ESTADOS_HERRAMIENTA = [
+    "Disponible",
+    "En uso",
+    "En calibración",
+    "Dañada / En reparación",
+]
+
+UNIDADES_USO_MAQUINA = ["hrs", "km", "ciclos"]
+
+_DEFAULT_HERRAMIENTAS_STARTER = [
+    ("HER-001", "Megóhmetro Digital 1000V", "Instrumentación / Medición Calibrada", "Fluke 1507", "FLK-1507-882", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-01-15", "2027-01-15", "Aislamiento de motores y devanados"),
+    ("HER-002", "Multímetro Industrial True-RMS", "Instrumentación / Medición Calibrada", "Fluke 87V", "FLK-87V-319", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-02-10", "2027-02-10", "Con pinza amperimétrica i400"),
+    ("HER-003", "Torquímetro Digital 1/2 pulg (20–200 Nm)", "Instrumentación / Medición Calibrada", "Snap-on TechAngle", "SNP-200-441", "Gaveta Mecánica 1", "Disponible", "", "", 1, "2025-12-01", "2026-12-01", "Apriete crítico de bridas y bancadas"),
+    ("HER-004", "Termómetro Infrarrojo / Cámara Térmica", "Diagnóstico Predictivo", "FLIR E5-XT", "FLR-E5-907", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-03-01", "2027-03-01", "Inspección termográfica de tableros"),
+    ("HER-005", "Kit Bloqueo y Etiquetado LOTO (12 candados)", "Seguridad / Bloqueo LOTO", "Master Lock S1010", "MLK-1010-01", "Estación LOTO Central", "Disponible", "", "", 0, "", "", "Candados dieléctricos y pinzas múltiples"),
+    ("HER-006", "Manómetro Patrón Digital 0–16 bar", "Instrumentación / Medición Calibrada", "Wika CPG1500", "WIK-1500-72", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-01-20", "2027-01-20", "Verificación de calderas y compresores"),
+]
+
 ESTADOS_HANDOVER = [
     "Programado",
     "Entregado por Producción",
@@ -1115,6 +1143,30 @@ def _migrar_columnas_repuestos_mov(c, db_type):
 
     if "costo_unitario" not in existentes:
         c.execute("ALTER TABLE repuestos_movimientos ADD COLUMN costo_unitario REAL DEFAULT 0.0")
+
+
+def _migrar_columnas_equipos_fichas(c, db_type):
+    """Agrega subcomponentes (Árbol de Equipos) y control de horómetro/km manual a equipos_fichas."""
+    nuevas_cols = [
+        ("subcomponentes_json", "TEXT", "'[]'"),
+        ("unidad_uso", "TEXT", "'hrs'"),
+        ("lectura_uso_actual", "REAL", "0.0"),
+        ("intervalo_pm_uso", "REAL", "250.0"),
+        ("ultima_lectura_pm_uso", "REAL", "0.0"),
+    ]
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'equipos_fichas'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(equipos_fichas)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    for col_name, col_type, default_val in nuevas_cols:
+        if col_name.lower() not in existentes:
+            c.execute(f"ALTER TABLE equipos_fichas ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
 
 
 def init_db():
@@ -1711,7 +1763,75 @@ def init_db():
             vida_util_anios INTEGER DEFAULT 10,
             calibraciones_json TEXT DEFAULT '[]',
             notas TEXT DEFAULT '',
-            ultima_actualizacion TEXT DEFAULT ''
+            ultima_actualizacion TEXT DEFAULT '',
+            subcomponentes_json TEXT DEFAULT '[]',
+            unidad_uso TEXT DEFAULT 'hrs',
+            lectura_uso_actual REAL DEFAULT 0.0,
+            intervalo_pm_uso REAL DEFAULT 250.0,
+            ultima_lectura_pm_uso REAL DEFAULT 0.0
+        )
+    """)
+    _migrar_columnas_equipos_fichas(c, db_type)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS equipos_horometros_log (
+            id {pk_auto},
+            equipo_key TEXT NOT NULL,
+            area TEXT NOT NULL,
+            equipo TEXT NOT NULL,
+            codigo_equipo TEXT DEFAULT '',
+            fecha TEXT NOT NULL,
+            lectura_anterior REAL DEFAULT 0.0,
+            lectura_nueva REAL DEFAULT 0.0,
+            delta_uso REAL DEFAULT 0.0,
+            unidad TEXT DEFAULT 'hrs',
+            tecnico TEXT DEFAULT '',
+            observaciones TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS herramientas_inventario (
+            id {pk_auto},
+            codigo TEXT NOT NULL,
+            nombre TEXT NOT NULL,
+            categoria TEXT DEFAULT 'General Taller',
+            marca_modelo TEXT DEFAULT '',
+            num_serie TEXT DEFAULT '',
+            ubicacion TEXT DEFAULT 'Pañol Central',
+            estado TEXT DEFAULT 'Disponible',
+            tecnico_asignado TEXT DEFAULT '',
+            fecha_asignacion TEXT DEFAULT '',
+            requiere_calibracion INTEGER DEFAULT 0,
+            fecha_calibracion TEXT DEFAULT '',
+            vencimiento_calibracion TEXT DEFAULT '',
+            notas TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute("SELECT COUNT(*) FROM herramientas_inventario")
+    if c.fetchone()[0] == 0:
+        for h_row in _DEFAULT_HERRAMIENTAS_STARTER:
+            c.execute(f"""
+                INSERT INTO herramientas_inventario (
+                    codigo, nombre, categoria, marca_modelo, num_serie, ubicacion,
+                    estado, tecnico_asignado, fecha_asignacion, requiere_calibracion,
+                    fecha_calibracion, vencimiento_calibracion, notas
+                ) VALUES ({', '.join([ph]*13)})
+            """, h_row)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS herramientas_movimientos (
+            id {pk_auto},
+            herramienta_id INTEGER NOT NULL,
+            codigo_herramienta TEXT DEFAULT '',
+            nombre_herramienta TEXT DEFAULT '',
+            accion TEXT NOT NULL,
+            tecnico TEXT DEFAULT '',
+            ot_referencia TEXT DEFAULT '',
+            fecha TEXT NOT NULL,
+            usuario TEXT DEFAULT '',
+            nota TEXT DEFAULT ''
         )
     """)
 
@@ -1764,6 +1884,110 @@ def save_config(cfg_dict):
     c.execute(f"UPDATE config SET value = {ph} WHERE key = 'maestros'", (json.dumps(cfg_dict),))
     conn.commit()
     conn.close()
+
+
+# ==============================================================================
+# CONTROL POR SEDE / MULTI-PLANTA (ACTIVABLE Y DESACTIVABLE DESDE ADMIN)
+# ==============================================================================
+
+def get_sedes_config(cfg=None):
+    """Retorna (lista_sedes, mapa_sede_por_area) compatible con plantas de una sola sede o multi-sede."""
+    if cfg is None:
+        cfg = get_config()
+    raw_sedes = cfg.get("sedes")
+    sedes = []
+    if isinstance(raw_sedes, list):
+        for s in raw_sedes:
+            if isinstance(s, str) and s.strip():
+                sedes.append({"nombre": s.strip(), "ciudad": "", "direccion": "", "activa": True})
+            elif isinstance(s, dict) and (s.get("nombre") or "").strip():
+                sedes.append({
+                    "nombre": s["nombre"].strip(),
+                    "ciudad": (s.get("ciudad") or "").strip(),
+                    "direccion": (s.get("direccion") or "").strip(),
+                    "activa": bool(s.get("activa", True)),
+                })
+    if not sedes:
+        sedes = [{"nombre": "Sede Principal", "ciudad": "Planta Central", "direccion": "", "activa": True}]
+
+    default_sede = sedes[0]["nombre"]
+    raw_map = cfg.get("sedePorArea") if isinstance(cfg.get("sedePorArea"), dict) else {}
+    sedes_validas = {s["nombre"] for s in sedes}
+    sede_por_area = {}
+    for a in (cfg.get("equiposPorArea") or {}).keys():
+        asig = (raw_map.get(a) or default_sede).strip()
+        sede_por_area[a] = asig if asig in sedes_validas else default_sede
+    return sedes, sede_por_area
+
+
+def get_areas_de_sede(sede_nombre, cfg=None):
+    """Retorna las áreas pertenecientes a una Sede (o todas si sede_nombre es None / 'Todas' / 'Todas las Sedes')."""
+    if cfg is None:
+        cfg = get_config()
+    todas = list((cfg.get("equiposPorArea") or {}).keys())
+    if not sede_nombre or sede_nombre in ("Todas", "Todas las Sedes"):
+        return todas
+    _, spa = get_sedes_config(cfg)
+    return [a for a in todas if spa.get(a) == sede_nombre]
+
+
+def save_sede_maestra(nombre, ciudad="", direccion="", old_nombre=None):
+    nom = (nombre or "").strip()
+    if not nom:
+        return False, "Ingresa el nombre de la Sede."
+    cfg = get_config()
+    sedes, spa = get_sedes_config(cfg)
+    if old_nombre:
+        if any(s["nombre"].lower() == nom.lower() and s["nombre"] != old_nombre for s in sedes):
+            return False, f"Ya existe otra sede llamada '{nom}'."
+        for s in sedes:
+            if s["nombre"] == old_nombre:
+                s["nombre"] = nom
+                s["ciudad"] = (ciudad or "").strip()
+                s["direccion"] = (direccion or "").strip()
+        for a, sd in list(spa.items()):
+            if sd == old_nombre:
+                spa[a] = nom
+        msg = f"Sede '{nom}' actualizada correctamente."
+    else:
+        if any(s["nombre"].lower() == nom.lower() for s in sedes):
+            return False, f"La sede '{nom}' ya existe."
+        sedes.append({"nombre": nom, "ciudad": (ciudad or "").strip(), "direccion": (direccion or "").strip(), "activa": True})
+        msg = f"Sede '{nom}' agregada correctamente."
+    cfg["sedes"] = sedes
+    cfg["sedePorArea"] = spa
+    save_config(cfg)
+    return True, msg
+
+
+def delete_sede_maestra(nombre):
+    cfg = get_config()
+    sedes, spa = get_sedes_config(cfg)
+    if len(sedes) <= 1:
+        return False, "Debe existir al menos una Sede principal en el sistema."
+    restantes = [s for s in sedes if s["nombre"] != nombre]
+    if len(restantes) == len(sedes):
+        return False, "No se encontró la sede."
+    fallback = restantes[0]["nombre"]
+    for a, sd in list(spa.items()):
+        if sd == nombre:
+            spa[a] = fallback
+    cfg["sedes"] = restantes
+    cfg["sedePorArea"] = spa
+    save_config(cfg)
+    return True, f"Sede '{nombre}' eliminada (sus áreas pasaron a '{fallback}')."
+
+
+def asignar_sede_a_area(area, sede_nombre):
+    cfg = get_config()
+    sedes, spa = get_sedes_config(cfg)
+    if not any(s["nombre"] == sede_nombre for s in sedes):
+        return False, "Sede no válida."
+    spa[area] = sede_nombre
+    cfg["sedes"] = sedes
+    cfg["sedePorArea"] = spa
+    save_config(cfg)
+    return True, f"Área '{area}' asignada a '{sede_nombre}'."
 
 
 def _normalizar_role(username, raw_role):
@@ -9688,6 +9912,15 @@ def get_all_equipos_fichas():
         except Exception:
             cals = []
         d["calibraciones"] = cals if isinstance(cals, list) else []
+        try:
+            subs = json.loads(d.get("subcomponentes_json") or "[]")
+        except Exception:
+            subs = []
+        d["subcomponentes"] = subs if isinstance(subs, list) else []
+        d["unidad_uso"] = d.get("unidad_uso") if d.get("unidad_uso") in UNIDADES_USO_MAQUINA else "hrs"
+        d["lectura_uso_actual"] = float(d.get("lectura_uso_actual") or 0.0)
+        d["intervalo_pm_uso"] = float(d.get("intervalo_pm_uso") or 250.0)
+        d["ultima_lectura_pm_uso"] = float(d.get("ultima_lectura_pm_uso") or 0.0)
         d["valor_reposicion"] = float(d.get("valor_reposicion") or 0.0)
         d["vida_util_anios"] = int(d.get("vida_util_anios") or 10)
         d["estado_operativo"] = d.get("estado_operativo") if d.get("estado_operativo") in ESTADOS_MAQUINA else "Operando"
@@ -9713,13 +9946,27 @@ def save_equipo_ficha(data):
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
+
+    # Preservar subcomponentes y horómetro si no vienen explícitamente en data
+    c.execute(
+        f"SELECT subcomponentes_json, unidad_uso, lectura_uso_actual, intervalo_pm_uso, ultima_lectura_pm_uso FROM equipos_fichas WHERE equipo_key = {ph}",
+        (ekey,)
+    )
+    prev_ext = c.fetchone() or ("[]", "hrs", 0.0, 250.0, 0.0)
+    subs_json = prev_ext[0] if "subcomponentes" not in data else json.dumps(data.get("subcomponentes") or [], ensure_ascii=False)
+    u_uso = prev_ext[1] if "unidad_uso" not in data else (data.get("unidad_uso") if data.get("unidad_uso") in UNIDADES_USO_MAQUINA else "hrs")
+    lec_act = float(prev_ext[2] or 0.0) if "lectura_uso_actual" not in data else max(0.0, float(data.get("lectura_uso_actual") or 0.0))
+    int_pm = float(prev_ext[3] or 250.0) if "intervalo_pm_uso" not in data else max(1.0, float(data.get("intervalo_pm_uso") or 250.0))
+    ult_pm = float(prev_ext[4] or 0.0) if "ultima_lectura_pm_uso" not in data else max(0.0, float(data.get("ultima_lectura_pm_uso") or 0.0))
+
     c.execute(f"""
         INSERT INTO equipos_fichas (
             equipo_key, area, sala, equipo, codigo_equipo,
             estado_operativo, criticidad, marca, modelo, num_serie,
             anio_fabricacion, potencia, proveedor, fecha_compra, fecha_garantia,
-            valor_reposicion, vida_util_anios, calibraciones_json, notas, ultima_actualizacion
-        ) VALUES ({', '.join([ph]*20)})
+            valor_reposicion, vida_util_anios, calibraciones_json, notas, ultima_actualizacion,
+            subcomponentes_json, unidad_uso, lectura_uso_actual, intervalo_pm_uso, ultima_lectura_pm_uso
+        ) VALUES ({', '.join([ph]*25)})
         ON CONFLICT(equipo_key) DO UPDATE SET
             area = excluded.area,
             sala = excluded.sala,
@@ -9739,7 +9986,12 @@ def save_equipo_ficha(data):
             vida_util_anios = excluded.vida_util_anios,
             calibraciones_json = excluded.calibraciones_json,
             notas = excluded.notas,
-            ultima_actualizacion = excluded.ultima_actualizacion
+            ultima_actualizacion = excluded.ultima_actualizacion,
+            subcomponentes_json = excluded.subcomponentes_json,
+            unidad_uso = excluded.unidad_uso,
+            lectura_uso_actual = excluded.lectura_uso_actual,
+            intervalo_pm_uso = excluded.intervalo_pm_uso,
+            ultima_lectura_pm_uso = excluded.ultima_lectura_pm_uso
     """, (
         ekey, area, (data.get("sala") or "").strip(), equipo, cod,
         est, crit,
@@ -9756,6 +10008,7 @@ def save_equipo_ficha(data):
         cals_json,
         (data.get("notas") or "").strip(),
         now_s,
+        subs_json, u_uso, lec_act, int_pm, ult_pm,
     ))
     conn.commit()
     conn.close()
@@ -9815,6 +10068,250 @@ def delete_calibracion_maquina(area, equipo, codigo_equipo, idx_cal):
     return save_equipo_ficha(cur)
 
 
+
+def add_subcomponente_maquina(area, equipo, codigo_equipo, nombre, tipo="", codigo_sub="", estado="Operando", notas="", sala=""):
+    nom_s = (nombre or "").strip()
+    if not nom_s:
+        return False, "Ingresa el nombre del subcomponente."
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = dict(fichas.get(ekey) or {
+        "area": area, "sala": sala, "equipo": equipo, "codigo_equipo": codigo_equipo,
+        "estado_operativo": "Operando", "criticidad": "B", "calibraciones": [], "subcomponentes": [],
+    })
+    subs = list(cur.get("subcomponentes") or [])
+    subs.append({
+        "nombre": nom_s,
+        "tipo": (tipo or "Mecánico").strip(),
+        "codigo": (codigo_sub or "").strip().upper(),
+        "estado": estado if estado in ("Operando", "Desgaste", "Requiere cambio") else "Operando",
+        "notas": (notas or "").strip(),
+    })
+    cur["subcomponentes"] = subs
+    return save_equipo_ficha(cur)
+
+
+def delete_subcomponente_maquina(area, equipo, codigo_equipo, idx_sub):
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = fichas.get(ekey)
+    if not cur:
+        return False, "Ficha no encontrada."
+    cur = dict(cur)
+    subs = list(cur.get("subcomponentes") or [])
+    if 0 <= int(idx_sub) < len(subs):
+        subs.pop(int(idx_sub))
+    cur["subcomponentes"] = subs
+    return save_equipo_ficha(cur)
+
+
+def registrar_lectura_uso_maquina(
+    area, equipo, codigo_equipo, nueva_lectura, unidad="hrs",
+    intervalo_pm_uso=None, tecnico="", observaciones="", reset_pm=False, sala=""
+):
+    val_new = max(0.0, float(nueva_lectura or 0.0))
+    u_clean = unidad if unidad in UNIDADES_USO_MAQUINA else "hrs"
+    fichas = get_all_equipos_fichas()
+    ekey = make_equipo_ficha_key(area, equipo, codigo_equipo)
+    cur = dict(fichas.get(ekey) or {
+        "area": area, "sala": sala, "equipo": equipo, "codigo_equipo": codigo_equipo,
+        "estado_operativo": "Operando", "criticidad": "B", "calibraciones": [], "subcomponentes": [],
+        "unidad_uso": u_clean, "lectura_uso_actual": 0.0, "intervalo_pm_uso": 250.0, "ultima_lectura_pm_uso": 0.0,
+    })
+    prev_val = float(cur.get("lectura_uso_actual") or 0.0)
+    delta = round(max(0.0, val_new - prev_val), 2)
+    int_pm = max(1.0, float(intervalo_pm_uso if intervalo_pm_uso is not None else (cur.get("intervalo_pm_uso") or 250.0)))
+    ult_pm = val_new if reset_pm else float(cur.get("ultima_lectura_pm_uso") or 0.0)
+
+    cur["unidad_uso"] = u_clean
+    cur["lectura_uso_actual"] = val_new
+    cur["intervalo_pm_uso"] = int_pm
+    cur["ultima_lectura_pm_uso"] = ult_pm
+    save_equipo_ficha(cur)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO equipos_horometros_log (
+            equipo_key, area, equipo, codigo_equipo, fecha,
+            lectura_anterior, lectura_nueva, delta_uso, unidad, tecnico, observaciones
+        ) VALUES ({', '.join([ph]*11)})
+    """, (
+        ekey, area, equipo, codigo_equipo, datetime.now().strftime("%Y-%m-%d %H:%M"),
+        prev_val, val_new, delta, u_clean, (tecnico or "").strip(), (observaciones or "").strip()
+    ))
+    conn.commit()
+    conn.close()
+
+    # Alerta automática si el contador alcanza >= 90% del intervalo PM por uso
+    uso_desde_pm = max(0.0, val_new - ult_pm)
+    pct_pm = (uso_desde_pm / int_pm) * 100.0 if int_pm > 0 else 0.0
+    alerta_msg = ""
+    if pct_pm >= 90.0:
+        sev = "Alta" if pct_pm >= 100.0 else "Media"
+        registrar_alerta_automatica(
+            tipo="Horómetro / km PM",
+            severidad=sev,
+            titulo=f"PM por uso {'VENCIDO' if pct_pm >= 100.0 else 'PRÓXIMO'}: {equipo}",
+            detalle=f"Acumulado {uso_desde_pm:,.1f} / {int_pm:,.0f} {u_clean} ({pct_pm:.0f}%) desde último PM.",
+            referencia=codigo_equipo or ekey,
+        )
+        alerta_msg = f" ⚠️ Alerta PM por uso ({pct_pm:.0f}% del intervalo)."
+    return True, f"Lectura registrada: {val_new:,.1f} {u_clean} (+{delta:,.1f} {u_clean}).{alerta_msg}"
+
+
+def get_lecturas_uso_maquina(equipo_key=None, limite=50):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    if equipo_key:
+        c.execute(f"SELECT * FROM equipos_horometros_log WHERE equipo_key = {ph} ORDER BY id DESC LIMIT {ph}", (equipo_key, int(limite)))
+    else:
+        c.execute(f"SELECT * FROM equipos_horometros_log ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+# ==============================================================================
+# CONTROL DE HERRAMIENTAS E INSTRUMENTOS DE TALLER (PRÉSTAMOS Y CALIBRACIÓN)
+# ==============================================================================
+
+def get_herramientas_inventario():
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM herramientas_inventario ORDER BY codigo ASC, nombre ASC")
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        d["requiere_calibracion"] = int(d.get("requiere_calibracion") or 0)
+        d["estado"] = d.get("estado") if d.get("estado") in ESTADOS_HERRAMIENTA else "Disponible"
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def save_herramienta(data, herramienta_id=None):
+    cod = (data.get("codigo") or "").strip().upper()
+    nom = (data.get("nombre") or "").strip()
+    if not cod or not nom:
+        return False, "Ingresa código y nombre de la herramienta o instrumento."
+    est = data.get("estado") if data.get("estado") in ESTADOS_HERRAMIENTA else "Disponible"
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    vals = (
+        cod, nom,
+        (data.get("categoria") or "General Taller").strip(),
+        (data.get("marca_modelo") or "").strip(),
+        (data.get("num_serie") or "").strip(),
+        (data.get("ubicacion") or "Pañol Central").strip(),
+        est,
+        (data.get("tecnico_asignado") or "").strip(),
+        (data.get("fecha_asignacion") or "").strip(),
+        1 if data.get("requiere_calibracion") else 0,
+        (data.get("fecha_calibracion") or "").strip(),
+        (data.get("vencimiento_calibracion") or "").strip(),
+        (data.get("notas") or "").strip(),
+    )
+    if herramienta_id is not None:
+        c.execute(f"""
+            UPDATE herramientas_inventario
+            SET codigo={ph}, nombre={ph}, categoria={ph}, marca_modelo={ph}, num_serie={ph},
+                ubicacion={ph}, estado={ph}, tecnico_asignado={ph}, fecha_asignacion={ph},
+                requiere_calibracion={ph}, fecha_calibracion={ph}, vencimiento_calibracion={ph}, notas={ph}
+            WHERE id={ph}
+        """, vals + (int(herramienta_id),))
+        msg = f"Herramienta '{nom}' ({cod}) actualizada."
+    else:
+        c.execute(f"""
+            INSERT INTO herramientas_inventario (
+                codigo, nombre, categoria, marca_modelo, num_serie, ubicacion,
+                estado, tecnico_asignado, fecha_asignacion, requiere_calibracion,
+                fecha_calibracion, vencimiento_calibracion, notas
+            ) VALUES ({', '.join([ph]*13)})
+        """, vals)
+        msg = f"Herramienta '{nom}' ({cod}) agregada al pañol."
+    conn.commit()
+    conn.close()
+    return True, msg
+
+
+def delete_herramienta(herramienta_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM herramientas_inventario WHERE id = {ph}", (int(herramienta_id),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def asignar_devolver_herramienta(herramienta_id, accion, tecnico="", ot_referencia="", usuario="", nota=""):
+    """
+    Registra un movimiento de herramienta en 1 clic:
+      - 'Prestar' -> Estado 'En uso' + técnico asignado
+      - 'Devolver' -> Estado 'Disponible' + limpia técnico
+      - 'Enviar a Calibración' -> Estado 'En calibración'
+      - 'Reportar Dañada' -> Estado 'Dañada / En reparación'
+    """
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT codigo, nombre, tecnico_asignado FROM herramientas_inventario WHERE id = {ph}", (int(herramienta_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Herramienta no encontrada."
+    cod, nom, tec_prev = row
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    if accion == "Prestar":
+        if not (tecnico or "").strip():
+            conn.close()
+            return False, "Selecciona el técnico que retira la herramienta."
+        nuevo_est, tec_fin, f_asig = "En uso", tecnico.strip(), now_s
+    elif accion == "Devolver":
+        nuevo_est, tec_fin, f_asig = "Disponible", "", ""
+    elif accion == "Enviar a Calibración":
+        nuevo_est, tec_fin, f_asig = "En calibración", "", ""
+    else:
+        nuevo_est, tec_fin, f_asig = "Dañada / En reparación", "", ""
+
+    c.execute(f"""
+        UPDATE herramientas_inventario
+        SET estado = {ph}, tecnico_asignado = {ph}, fecha_asignacion = {ph}
+        WHERE id = {ph}
+    """, (nuevo_est, tec_fin, f_asig, int(herramienta_id)))
+    c.execute(f"""
+        INSERT INTO herramientas_movimientos (
+            herramienta_id, codigo_herramienta, nombre_herramienta, accion,
+            tecnico, ot_referencia, fecha, usuario, nota
+        ) VALUES ({', '.join([ph]*9)})
+    """, (
+        int(herramienta_id), cod, nom, accion,
+        tec_fin or tec_prev or "", (ot_referencia or "").strip(), now_s,
+        (usuario or "").strip(), (nota or "").strip()
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"{nom} ({cod}): {accion} → {nuevo_est}."
+
+
+def get_herramientas_movimientos(limite=80):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT * FROM herramientas_movimientos ORDER BY id DESC LIMIT {ph}", (int(limite),))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
 # ==============================================================================
 # CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
 # ==============================================================================
@@ -9858,6 +10355,9 @@ _READ_CACHE_TTL = {
     "get_presupuesto_anio": 30,
     "get_gastos_mantenimiento": 20,
     "get_all_equipos_fichas": 20,
+    "get_lecturas_uso_maquina": 20,
+    "get_herramientas_inventario": 20,
+    "get_herramientas_movimientos": 20,
 }
 
 _WRITE_FUNCS_INVALIDATE = (
@@ -9880,6 +10380,9 @@ _WRITE_FUNCS_INVALIDATE = (
     "add_documento_equipo", "delete_documento_equipo",
     "save_presupuesto_anio", "add_gasto_mantenimiento", "delete_gasto_mantenimiento",
     "save_equipo_ficha", "update_estado_maquina_rapido", "add_calibracion_maquina", "delete_calibracion_maquina",
+    "save_sede_maestra", "delete_sede_maestra", "asignar_sede_a_area",
+    "add_subcomponente_maquina", "delete_subcomponente_maquina", "registrar_lectura_uso_maquina",
+    "save_herramienta", "delete_herramienta", "asignar_devolver_herramienta",
 )
 
 

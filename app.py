@@ -16,6 +16,7 @@ import modulo_hydro_dose
 import modulo_control_personal
 import modulo_control_costos
 import modulo_control_maquinas
+import modulo_guia_herramientas
 import unicodedata
 import urllib.parse
 
@@ -472,6 +473,43 @@ SECCIONES_MENU = [
     "👷 Control de Personal",
     "💰 Control de Costos",
     "🏭 Control de Máquinas",
+    "🧭 Empieza aquí",
+    "🧰 Control de Herramientas",
+    "🏢 Control por Sede",
+]
+
+# Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
+ETIQUETAS_MENU = {
+    "🤖 Centro de Autonomía": "📦 Repuestos, Checklists y QR",
+}
+
+# Organización del menú lateral en 4 bloques lógicos por flujo de trabajo
+GRUPOS_MENU_SIDEBAR = [
+    ("🧭 Inicio y Operación", [
+        "🧭 Empieza aquí",
+        "📝 Registro de Solicitudes",
+        "📋 Visor de Solicitudes",
+        "🚨 Centro de Alarmas",
+    ]),
+    ("🗓️ Planificación y Ejecución", [
+        "🗓️ Plan de Mantenimiento",
+        "✅ Visor Cumplimiento Prev.",
+        "🤖 Centro de Autonomía",
+        "🧰 Control de Herramientas",
+    ]),
+    ("📊 Control Gerencial", [
+        "🏭 Control de Máquinas",
+        "👷 Control de Personal",
+        "💰 Control de Costos",
+        "🔍 Análisis de Fallas",
+        "📊 Visor de Resultados",
+        "🏢 Control por Sede",
+    ]),
+    ("📡 Telemetría IoT y Agua", [
+        "📡 Monitorización en Vivo",
+        "💧 KPIs Ósmosis BWT",
+        "🧪 Control Químico (Hydro + Dose)",
+    ]),
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -589,6 +627,7 @@ def get_permisos_portal(cfg=None):
         "habilitar_ec_hydro": bool(raw.get("habilitar_ec_hydro", True)),
         "habilitar_ec_dose": bool(raw.get("habilitar_ec_dose", True)),
         "habilitar_ec_diff": bool(raw.get("habilitar_ec_diff", True)),
+        "habilitar_control_sede": bool(raw.get("habilitar_control_sede", False)),
         "tabs": tabs,
         "widgets": widgets,
     }
@@ -628,7 +667,7 @@ if "authenticated" not in st.session_state:
 if "current_user" not in st.session_state:
     st.session_state.current_user = None
 if "seccion_activa" not in st.session_state or st.session_state.seccion_activa not in SECCIONES_MENU:
-    st.session_state.seccion_activa = SECCIONES_MENU[0]
+    st.session_state.seccion_activa = "🧭 Empieza aquí"
 
 # Capturar parámetros QR desde el celular (?qr_modo=ticket|hoja_vida&area=...&sala=...&equipo=...&codigo=...)
 try:
@@ -797,14 +836,16 @@ def modal_gestion_activos():
     base_areas = list(cfg["equiposPorArea"].keys())
     perfiles_all = db.get_all_perfiles()
 
+    multi_sede_act = bool(permisos_act.get("habilitar_control_sede", False))
+    sede_tab_opt = ["🏢 Sedes"] if multi_sede_act else []
     if es_super_act:
         secciones_maestros = (
-            ["🔧 Equipo", "👷 Técnicos", "📡 Balizas", "🧩 Perfiles", "🚪 Sala", "📍 Área", "🏢 Departamento", "🖼️ Logo"]
+            ["🔧 Equipo", "👷 Técnicos", "📡 Balizas", "🧩 Perfiles", "🚪 Sala", "📍 Área"] + sede_tab_opt + ["🏢 Departamento", "🖼️ Logo"]
             if mostrar_iot_maestros else
-            ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área", "🏢 Departamento", "🖼️ Logo"]
+            ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área"] + sede_tab_opt + ["🏢 Departamento", "🖼️ Logo"]
         )
     else:
-        secciones_maestros = ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área", "🏢 Departamento"]
+        secciones_maestros = ["🔧 Equipo", "👷 Técnicos", "🚪 Sala", "📍 Área"] + sede_tab_opt + ["🏢 Departamento"]
         st.caption("👔 **Modo Administrador Interno:** puedes gestionar equipos, salas, áreas y departamentos de planta. La configuración de Balizas, Perfiles y Logo está reservada al Administrador Principal.")
     if st.session_state.get("tab_modal_activos") not in secciones_maestros:
         st.session_state["tab_modal_activos"] = secciones_maestros[0]
@@ -2108,6 +2149,54 @@ def modal_gestion_activos():
 
             render_confirmacion_borrado(del_id, f"el área '{a}' y todos sus equipos/salas", _borrar_area)
 
+    elif seccion == "🏢 Sedes":
+        sedes_l, spa_map = db.get_sedes_config(cfg)
+        st.markdown("**🏢 Gestión de Sedes / Plantas (Multi-Sede)**")
+        st.caption("Crea tus plantas o sucursales y vincula cada Área a su Sede correspondiente para filtrar y comparar indicadores.")
+        sc1, sc2, sc3 = st.columns([1.4, 1.1, 1.3])
+        s_nom_new = sc1.text_input("Nombre de la Sede *", placeholder="Ej. Planta Norte / Sucursal Sur", key="add_sede_nom")
+        s_ciu_new = sc2.text_input("Ciudad / Zona", placeholder="Ej. Sevilla / Santo Domingo", key="add_sede_ciu")
+        s_dir_new = sc3.text_input("Dirección (opc.)", placeholder="Polígono Industrial...", key="add_sede_dir")
+        if st.button("➕ Agregar Sede", type="primary", use_container_width=True, key="btn_add_sede_m"):
+            ok_sd, msg_sd = db.save_sede_maestra(s_nom_new, s_ciu_new, s_dir_new)
+            if ok_sd:
+                st.session_state["master_edit_msg"] = f"✅ {msg_sd}"
+                st.rerun()
+            else:
+                st.error(msg_sd)
+
+        st.markdown(f"**Sedes Registradas ({len(sedes_l)}):**")
+        for idx_sd, sd_obj in enumerate(sedes_l):
+            cs1, cs2 = st.columns([4.8, 0.8], vertical_alignment="center")
+            ciu_t = f" — _{sd_obj['ciudad']}_" if sd_obj.get("ciudad") else ""
+            n_ar_sd = sum(1 for a_k, s_v in spa_map.items() if s_v == sd_obj["nombre"])
+            cs1.markdown(f"• 🏢 **{sd_obj['nombre']}**{ciu_t} (`{n_ar_sd}` área(s))")
+            if len(sedes_l) > 1:
+                if cs2.button("🗑️", key=f"del_sede_{idx_sd}", help=f"Eliminar sede {sd_obj['nombre']}"):
+                    ok_ds, msg_ds = db.delete_sede_maestra(sd_obj["nombre"])
+                    if ok_ds:
+                        st.session_state["master_edit_msg"] = f"🗑️ {msg_ds}"
+                        st.rerun()
+                    else:
+                        st.error(msg_ds)
+            else:
+                cs2.caption("🔒 Base")
+
+        st.divider()
+        st.markdown("**🔗 Asignar cada Área a su Sede:**")
+        sedes_noms = [s["nombre"] for s in sedes_l]
+        for idx_as, area_k in enumerate(base_areas):
+            ac1, ac2, ac3 = st.columns([1.8, 1.5, 0.8], vertical_alignment="center")
+            ac1.markdown(f"📍 **{area_k}**")
+            cur_sd = spa_map.get(area_k, sedes_noms[0])
+            idx_cur_sd = sedes_noms.index(cur_sd) if cur_sd in sedes_noms else 0
+            sel_sd_a = ac2.selectbox("Sede", sedes_noms, index=idx_cur_sd, label_visibility="collapsed", key=f"map_area_sede_{idx_as}")
+            if ac3.button("💾", key=f"save_area_sede_{idx_as}", help="Guardar asignación"):
+                ok_as, msg_as = db.asignar_sede_a_area(area_k, sel_sd_a)
+                if ok_as:
+                    st.session_state["master_edit_msg"] = f"✅ {msg_as}"
+                    st.rerun()
+
     elif seccion == "🏢 Departamento":
         dept_new = st.text_input("Nombre del Departamento", placeholder="Ej. Logística Inversa")
         if st.button("Agregar Departamento", type="primary", use_container_width=True):
@@ -2446,6 +2535,8 @@ def modal_historial_accesos():
             st.session_state["mod_cfg_ec_dose"] = perm_cur["habilitar_ec_dose"]
         if "mod_cfg_ec_diff" not in st.session_state:
             st.session_state["mod_cfg_ec_diff"] = perm_cur["habilitar_ec_diff"]
+        if "mod_cfg_multi_sede" not in st.session_state:
+            st.session_state["mod_cfg_multi_sede"] = perm_cur["habilitar_control_sede"]
         for idx_s, sec_n in enumerate(SECCIONES_MENU):
             st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
             st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
@@ -2542,6 +2633,12 @@ def modal_historial_accesos():
                 key="mod_cfg_ec_diff",
                 help="Activa o desactiva EC-Diff (Industrial NPT / Sanitario Tri-Clamp)"
             )
+            st.markdown("**🏢 Crecimiento Multi-Planta (Opcional)**")
+            hab_multi_sede_chk = st.checkbox(
+                "🏢 Habilitar Control por Sede / Multi-Planta (activa pestaña Control por Sede, selector de Sede y gestión de Sedes)",
+                key="mod_cfg_multi_sede",
+                help="Mantén desmarcado si operas en una sola planta; actívalo en cualquier momento cuando la empresa crezca a varias sedes."
+            )
 
             st.markdown("**1. Pestañas del Menú Lateral por Departamento**")
             th1, th2, th3 = st.columns([2.4, 1.0, 1.1])
@@ -2552,7 +2649,7 @@ def modal_historial_accesos():
             nuevos_tabs = {}
             for idx_s, sec_n in enumerate(SECCIONES_MENU):
                 tr1, tr2, tr3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
-                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{sec_n}</span>", unsafe_allow_html=True)
+                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{ETIQUETAS_MENU.get(sec_n, sec_n)}</span>", unsafe_allow_html=True)
                 v_m = tr2.checkbox("Mantenimiento", label_visibility="collapsed", key=f"mod_tab_{idx_s}_m")
                 v_o = tr3.checkbox("Demás deptos.", label_visibility="collapsed", key=f"mod_tab_{idx_s}_o")
                 nuevos_tabs[sec_n] = {"mantenimiento": bool(v_m), "otros": bool(v_o)}
@@ -2592,6 +2689,7 @@ def modal_historial_accesos():
                         "habilitar_ec_hydro": bool(hab_ec_hydro_chk),
                         "habilitar_ec_dose": bool(hab_ec_dose_chk),
                         "habilitar_ec_diff": bool(hab_ec_diff_chk),
+                        "habilitar_control_sede": bool(hab_multi_sede_chk),
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
                     }
@@ -5695,9 +5793,16 @@ def render_dashboard():
             st.session_state["hv_eq_qr"] = q_eq
             st.session_state["hv_cod_qr"] = q_cod
 
+    multi_sede_activo = bool(permisos.get("habilitar_control_sede", False))
+    if not multi_sede_activo and st.session_state.get("seccion_activa") == "🏢 Control por Sede":
+        st.session_state.seccion_activa = "🧭 Empieza aquí"
+
     # Garantizar que la pestaña activa esté habilitada para el departamento del usuario
     if not tabs_perm.get(st.session_state.get("seccion_activa"), True):
-        st.session_state.seccion_activa = next((s for s in SECCIONES_MENU if tabs_perm.get(s)), SECCIONES_MENU[0])
+        st.session_state.seccion_activa = next(
+            (s for s in SECCIONES_MENU if tabs_perm.get(s) and (multi_sede_activo or s != "🏢 Control por Sede")),
+            SECCIONES_MENU[0],
+        )
 
     # --- HEADER PRINCIPAL (TARJETA BLANCA UNIFICADA) ---
     with st.container(border=True):
@@ -5759,41 +5864,56 @@ def render_dashboard():
         </div>
         """), unsafe_allow_html=True)
 
-    # --- MENÚ LATERAL IZQUIERDO DESPLEGABLE (ORDEN DESCENDENTE) ---
+    # --- MENÚ LATERAL IZQUIERDO EN 4 BLOQUES LÓGICOS ---
+    sede_activa_sb = "Todas las Sedes"
     with st.sidebar:
         st.markdown("### 🧭 Navegación")
+        if multi_sede_activo:
+            sedes_sb, _ = db.get_sedes_config(cfg)
+            opts_sedes_sb = ["Todas las Sedes"] + [s["nombre"] for s in sedes_sb]
+            if st.session_state.get("sede_activa_global") not in opts_sedes_sb:
+                st.session_state["sede_activa_global"] = "Todas las Sedes"
+            sede_activa_sb = st.selectbox("🏢 Sede / Planta Activa", opts_sedes_sb, key="sede_activa_global")
+
         modo_bloq = permisos.get("modo_bloqueo", "ocultar")
         n_alarmas_activas_sb = db.get_conteo_alertas_activas_live()
-        with st.expander("📂 Módulos del Portal", expanded=True):
-            for sec in SECCIONES_MENU:
-                habilitada = tabs_perm.get(sec, True)
-                if not habilitada:
-                    if modo_bloq == "ocultar":
+
+        for idx_g, (titulo_grupo, secs_grupo) in enumerate(GRUPOS_MENU_SIDEBAR):
+            # Filtrar "🏢 Control por Sede" si el modo multi-sede está desactivado
+            secs_disp = [s for s in secs_grupo if (s != "🏢 Control por Sede" or multi_sede_activo)]
+            secs_visibles = [s for s in secs_disp if tabs_perm.get(s, True) or modo_bloq == "bloquear"]
+            if not secs_visibles:
+                continue
+            contiene_activa = st.session_state.seccion_activa in secs_visibles
+            exp_def = contiene_activa or (idx_g == 0)
+            with st.expander(titulo_grupo, expanded=exp_def):
+                for sec in secs_visibles:
+                    habilitada = tabs_perm.get(sec, True)
+                    disp_name = ETIQUETAS_MENU.get(sec, sec)
+                    if not habilitada:
+                        lbl_bloq = f"🔒 {disp_name.split(' ', 1)[1] if ' ' in disp_name else disp_name}"
+                        st.button(
+                            lbl_bloq,
+                            key=f"nav_{sec}",
+                            type="secondary",
+                            disabled=True,
+                            help="Módulo deshabilitado por el Administrador",
+                            use_container_width=True
+                        )
                         continue
-                    # Modo 'bloquear': mostrar deshabilitada con candado
-                    lbl_bloq = f"🔒 {sec.split(' ', 1)[1] if ' ' in sec else sec}"
-                    st.button(
-                        lbl_bloq,
+                    es_activa = (st.session_state.seccion_activa == sec)
+                    if sec == "🚨 Centro de Alarmas":
+                        lbl_nav = f"🚨 Centro de Alarmas ({n_alarmas_activas_sb})" if n_alarmas_activas_sb > 0 else "🔔 Centro de Alarmas"
+                    else:
+                        lbl_nav = disp_name
+                    if st.button(
+                        lbl_nav,
                         key=f"nav_{sec}",
-                        type="secondary",
-                        disabled=True,
-                        help="Módulo deshabilitado por el Administrador",
+                        type="primary" if es_activa else "secondary",
                         use_container_width=True
-                    )
-                    continue
-                es_activa = (st.session_state.seccion_activa == sec)
-                if sec == "🚨 Centro de Alarmas":
-                    lbl_nav = f"🚨 Centro de Alarmas ({n_alarmas_activas_sb})" if n_alarmas_activas_sb > 0 else "🔔 Centro de Alarmas"
-                else:
-                    lbl_nav = sec
-                if st.button(
-                    lbl_nav,
-                    key=f"nav_{sec}",
-                    type="primary" if es_activa else "secondary",
-                    use_container_width=True
-                ):
-                    st.session_state.seccion_activa = sec
-                    st.rerun()
+                    ):
+                        st.session_state.seccion_activa = sec
+                        st.rerun()
         if is_superadmin:
             n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
             n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
@@ -9713,11 +9833,37 @@ def render_dashboard():
         )
 
     # ==========================================================
-    # PESTAÑA 14: CONTROL DE MÁQUINAS Y GESTIÓN DE ACTIVOS
+    # PESTAÑA 14: CONTROL DE MÁQUINAS (CON ÁRBOL DE EQUIPOS Y HORAS/KM)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[13]:
         modulo_control_maquinas.render_control_maquinas_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user,
+            sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+        )
+
+    # ==========================================================
+    # PESTAÑA 15: EMPIEZA AQUÍ (GUÍA INTERACTIVA POR ROL)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[14]:
+        modulo_guia_herramientas.render_empieza_aqui_tab(
+            db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
+            tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+        )
+
+    # ==========================================================
+    # PESTAÑA 16: CONTROL DE HERRAMIENTAS E INSTRUMENTOS
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[15]:
+        modulo_guia_herramientas.render_control_herramientas_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user,
+        )
+
+    # ==========================================================
+    # PESTAÑA 17: CONTROL POR SEDE (MULTI-PLANTA)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[16]:
+        modulo_guia_herramientas.render_control_por_sede_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, user=user,
         )
 
 
