@@ -650,6 +650,25 @@ ESPECIALIDADES_TECNICOS = [
 PRIORIDADES_TICKET = ["Crítica", "Alta", "Media", "Baja"]
 PRIORIDAD_ORDEN = {"Crítica": 0, "Alta": 1, "Media": 2, "Baja": 3}
 
+MONEDAS_PORTAL = {
+    "USD": "$",
+    "EUR": "€",
+    "DOP": "RD$",
+    "MXN": "MX$",
+    "COP": "COP$",
+    "PEN": "S/",
+}
+
+CATEGORIAS_GASTO = [
+    "Repuestos / Piezas",
+    "Mano de Obra Interna",
+    "Servicios Externos / Contratistas",
+    "Materiales y Consumibles",
+    "Calibraciones / Certificaciones",
+    "Mejoras / Proyectos",
+    "Otros",
+]
+
 ESTADOS_HANDOVER = [
     "Programado",
     "Entregado por Producción",
@@ -1034,6 +1053,7 @@ def _migrar_columnas_tecnicos(c, db_type):
         ("email", "TEXT", "''"),
         ("fecha_ingreso", "TEXT", "''"),
         ("certificaciones_json", "TEXT", "'[]'"),
+        ("tarifa_hora", "REAL", "0.0"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -1069,6 +1089,22 @@ def _migrar_columnas_tickets(c, db_type):
     for col_name, col_type, default_val in nuevas_cols:
         if col_name.lower() not in existentes:
             c.execute(f"ALTER TABLE tickets ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
+
+
+def _migrar_columnas_repuestos_mov(c, db_type):
+    """Agrega costo_unitario a repuestos_movimientos para congelar el precio histórico en cada consumo."""
+    if db_type == "postgres":
+        c.execute("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'repuestos_movimientos'
+        """)
+        existentes = {row[0].lower() for row in c.fetchall()}
+    else:
+        c.execute("PRAGMA table_info(repuestos_movimientos)")
+        existentes = {row[1].lower() for row in c.fetchall()}
+
+    if "costo_unitario" not in existentes:
+        c.execute("ALTER TABLE repuestos_movimientos ADD COLUMN costo_unitario REAL DEFAULT 0.0")
 
 
 def init_db():
@@ -1557,7 +1593,41 @@ def init_db():
             equipo TEXT DEFAULT '',
             usuario TEXT DEFAULT '',
             fecha TEXT NOT NULL,
-            nota TEXT DEFAULT ''
+            nota TEXT DEFAULT '',
+            costo_unitario REAL DEFAULT 0.0
+        )
+    """)
+    _migrar_columnas_repuestos_mov(c, db_type)
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS presupuesto_mantenimiento (
+            anio TEXT PRIMARY KEY,
+            moneda TEXT DEFAULT 'USD',
+            simbolo TEXT DEFAULT '$',
+            tarifa_default REAL DEFAULT 25.0,
+            monto_anual REAL DEFAULT 0.0,
+            mensual_json TEXT DEFAULT '{}',
+            categorias_json TEXT DEFAULT '{}'
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS gastos_mantenimiento (
+            id {pk_auto},
+            fecha TEXT NOT NULL,
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            area TEXT DEFAULT '',
+            equipo TEXT DEFAULT '',
+            codigo_equipo TEXT DEFAULT '',
+            categoria TEXT NOT NULL,
+            tipo_tarea TEXT DEFAULT 'Correctivo',
+            proveedor TEXT DEFAULT '',
+            factura TEXT DEFAULT '',
+            descripcion TEXT NOT NULL,
+            monto REAL NOT NULL DEFAULT 0.0,
+            ot_codigo TEXT DEFAULT '',
+            usuario TEXT DEFAULT ''
         )
     """)
 
@@ -7058,7 +7128,7 @@ def mover_plan_item_a_slot_disponible(
 def get_tecnicos_planta(solo_activos=False):
     conn, _ = get_connection()
     c = conn.cursor()
-    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json"
+    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora"
     if solo_activos:
         c.execute(f"SELECT {cols_q} FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
     else:
@@ -7085,6 +7155,7 @@ def get_tecnicos_planta(solo_activos=False):
             "email": (r[8] or "").strip(),
             "fecha_ingreso": (r[9] or "").strip(),
             "certificaciones": certs if isinstance(certs, list) else [],
+            "tarifa_hora": float(r[11] or 0.0),
         })
     conn.close()
     return rows
@@ -7102,6 +7173,7 @@ def save_tecnico_planta(
     email=None,
     fecha_ingreso=None,
     certificaciones=None,
+    tarifa_hora=None,
 ):
     nom = (nombre or "").strip()
     if not nom:
@@ -7114,29 +7186,32 @@ def save_tecnico_planta(
     if tecnico_id is not None:
         # Preservar ficha ampliada existente si no se pasan explícitamente
         c.execute(
-            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json FROM tecnicos_planta WHERE id = {ph}",
+            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora FROM tecnicos_planta WHERE id = {ph}",
             (int(tecnico_id),)
         )
-        prev = c.fetchone() or ("", "", "", "", "[]")
+        prev = c.fetchone() or ("", "", "", "", "[]", 0.0)
         cod_v = prev[0] if codigo_empleado is None else str(codigo_empleado).strip()
         tel_v = prev[1] if telefono is None else str(telefono).strip()
         mail_v = prev[2] if email is None else str(email).strip()
         fing_v = prev[3] if fecha_ingreso is None else str(fecha_ingreso).strip()
         cert_json = prev[4] if certificaciones is None else json.dumps(certificaciones or [], ensure_ascii=False)
+        tar_v = float(prev[5] or 0.0) if tarifa_hora is None else max(0.0, float(tarifa_hora or 0.0))
         c.execute(f"""
             UPDATE tecnicos_planta
             SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph},
-                codigo_empleado = {ph}, telefono = {ph}, email = {ph}, fecha_ingreso = {ph}, certificaciones_json = {ph}
+                codigo_empleado = {ph}, telefono = {ph}, email = {ph}, fecha_ingreso = {ph}, certificaciones_json = {ph},
+                tarifa_hora = {ph}
             WHERE id = {ph}
-        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, int(tecnico_id)))
+        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, tar_v, int(tecnico_id)))
         msg = f"Técnico '{nom}' actualizado correctamente."
     else:
         cert_json = json.dumps(certificaciones or [], ensure_ascii=False)
+        tar_v = max(0.0, float(tarifa_hora or 0.0))
         c.execute(f"""
             INSERT INTO tecnicos_planta (
                 nombre, especialidad, turno, activo, ausencias_json,
-                codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json
-            ) VALUES ({', '.join([ph]*10)})
+                codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora
+            ) VALUES ({', '.join([ph]*11)})
         """, (
             nom, esp, turno, int(activo), aus_json,
             str(codigo_empleado or "").strip(),
@@ -7144,6 +7219,7 @@ def save_tecnico_planta(
             str(email or "").strip(),
             str(fecha_ingreso or "").strip(),
             cert_json,
+            tar_v,
         ))
         msg = f"Técnico '{nom}' ({esp}) agregado al equipo."
     conn.commit()
@@ -8094,22 +8170,22 @@ def registrar_consumo_repuesto(repuesto_id, cantidad, referencia_ot="", equipo="
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
-    c.execute(f"SELECT codigo, nombre, stock_actual, stock_minimo, unidad FROM repuestos_inventario WHERE id = {ph}", (int(repuesto_id),))
+    c.execute(f"SELECT codigo, nombre, stock_actual, stock_minimo, unidad, costo_unitario FROM repuestos_inventario WHERE id = {ph}", (int(repuesto_id),))
     row = c.fetchone()
     if not row:
         conn.close()
         return False, "Repuesto no encontrado.", False
-    cod, nom, stk_act, stk_min, und = row
+    cod, nom, stk_act, stk_min, und, c_unit = row
     nuevo_stk = max(0.0, round(float(stk_act) - qty, 2))
     c.execute(f"UPDATE repuestos_inventario SET stock_actual = {ph} WHERE id = {ph}", (nuevo_stk, int(repuesto_id)))
     c.execute(f"""
         INSERT INTO repuestos_movimientos (
             repuesto_id, codigo_repuesto, nombre_repuesto, tipo, cantidad,
-            referencia_ot, equipo, usuario, fecha, nota
-        ) VALUES ({', '.join([ph]*10)})
+            referencia_ot, equipo, usuario, fecha, nota, costo_unitario
+        ) VALUES ({', '.join([ph]*11)})
     """, (
         int(repuesto_id), cod, nom, "Consumo", qty, referencia_ot, equipo,
-        usuario, datetime.now().strftime("%Y-%m-%d %H:%M"), nota
+        usuario, datetime.now().strftime("%Y-%m-%d %H:%M"), nota, float(c_unit or 0.0)
     ))
     conn.commit()
     conn.close()
@@ -9088,6 +9164,366 @@ def get_proximos_mantenimientos_semana(dias=7, hoy=None):
 
 
 # ==============================================================================
+# CONTROL DE COSTOS Y PRESUPUESTO DE MANTENIMIENTO
+# ==============================================================================
+
+def _parse_horas_decimal_costos(tiempo_str):
+    s = str(tiempo_str or "").strip().lower()
+    if not s:
+        return 0.0
+    m_hm = re.search(r"(\d+(?:\.\d+)?)\s*h(?:rs?)?\s*(\d+)?\s*m?", s)
+    if m_hm:
+        hrs = float(m_hm.group(1))
+        mins = float(m_hm.group(2)) if m_hm.group(2) else 0.0
+        return round(hrs + mins / 60.0, 2)
+    m_m = re.search(r"(\d+(?:\.\d+)?)\s*m", s)
+    if m_m:
+        return round(float(m_m.group(1)) / 60.0, 2)
+    m_num = re.search(r"(\d+(?:\.\d+)?)", s)
+    return round(float(m_num.group(1)), 2) if m_num else 0.0
+
+
+def get_presupuesto_anio(anio):
+    anio_s = str(anio or datetime.now().year).strip()
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"SELECT anio, moneda, simbolo, tarifa_default, monto_anual, mensual_json, categorias_json FROM presupuesto_mantenimiento WHERE anio = {ph}", (anio_s,))
+    row = c.fetchone()
+    conn.close()
+    if row:
+        try:
+            mensual = json.loads(row[5] or "{}")
+        except Exception:
+            mensual = {}
+        try:
+            cats = json.loads(row[6] or "{}")
+        except Exception:
+            cats = {}
+        monto_a = float(row[4] or 0.0)
+        if not mensual and monto_a > 0:
+            mensual = {m: round(monto_a / 12.0, 2) for m in NOMBRES_MESES}
+        return {
+            "anio": row[0],
+            "moneda": row[1] or "USD",
+            "simbolo": row[2] or "$",
+            "tarifa_default": float(row[3] or 25.0),
+            "monto_anual": monto_a,
+            "mensual": {m: float(mensual.get(m, round(monto_a / 12.0, 2) if monto_a > 0 else 0.0)) for m in NOMBRES_MESES},
+            "categorias": cats if isinstance(cats, dict) else {},
+        }
+    return {
+        "anio": anio_s,
+        "moneda": "USD",
+        "simbolo": "$",
+        "tarifa_default": 25.0,
+        "monto_anual": 0.0,
+        "mensual": {m: 0.0 for m in NOMBRES_MESES},
+        "categorias": {},
+    }
+
+
+def save_presupuesto_anio(anio, moneda="USD", simbolo="$", tarifa_default=25.0, monto_anual=0.0, mensual_dict=None, categorias_dict=None):
+    anio_s = str(anio).strip()
+    mon_c = (moneda or "USD").strip().upper()
+    sim_c = (simbolo or MONEDAS_PORTAL.get(mon_c, "$")).strip() or "$"
+    tar_d = max(0.0, float(tarifa_default or 0.0))
+    if mensual_dict and isinstance(mensual_dict, dict):
+        m_clean = {m: max(0.0, round(float(mensual_dict.get(m, 0.0) or 0.0), 2)) for m in NOMBRES_MESES}
+        tot_anual = round(sum(m_clean.values()), 2)
+        if tot_anual <= 0 and float(monto_anual or 0.0) > 0:
+            tot_anual = round(float(monto_anual), 2)
+            m_clean = {m: round(tot_anual / 12.0, 2) for m in NOMBRES_MESES}
+    else:
+        tot_anual = max(0.0, round(float(monto_anual or 0.0), 2))
+        m_clean = {m: round(tot_anual / 12.0, 2) for m in NOMBRES_MESES}
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO presupuesto_mantenimiento (anio, moneda, simbolo, tarifa_default, monto_anual, mensual_json, categorias_json)
+        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+        ON CONFLICT(anio) DO UPDATE SET
+            moneda = excluded.moneda,
+            simbolo = excluded.simbolo,
+            tarifa_default = excluded.tarifa_default,
+            monto_anual = excluded.monto_anual,
+            mensual_json = excluded.mensual_json,
+            categorias_json = excluded.categorias_json
+    """, (
+        anio_s, mon_c, sim_c, tar_d, tot_anual,
+        json.dumps(m_clean, ensure_ascii=False),
+        json.dumps(categorias_dict or {}, ensure_ascii=False),
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Presupuesto {anio_s} guardado ({sim_c}{tot_anual:,.2f} {mon_c})."
+
+
+def add_gasto_mantenimiento(data):
+    desc = (data.get("descripcion") or "").strip()
+    monto = float(data.get("monto") or 0.0)
+    if not desc:
+        return False, "Ingresa una descripción para el gasto."
+    if monto <= 0:
+        return False, "El monto debe ser mayor que cero."
+
+    f_str = str(data.get("fecha") or date.today().strftime("%Y-%m-%d"))[:10]
+    try:
+        dt_f = datetime.strptime(f_str, "%Y-%m-%d")
+        anio_s = str(dt_f.year)
+        mes_s = NOMBRES_MESES[dt_f.month - 1]
+    except Exception:
+        anio_s = str(data.get("anio") or datetime.now().year)
+        mes_s = data.get("mes") or NOMBRES_MESES[datetime.now().month - 1]
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"""
+        INSERT INTO gastos_mantenimiento (
+            fecha, anio, mes, area, equipo, codigo_equipo, categoria,
+            tipo_tarea, proveedor, factura, descripcion, monto, ot_codigo, usuario
+        ) VALUES ({', '.join([ph]*14)})
+    """, (
+        f_str, anio_s, mes_s,
+        (data.get("area") or "General").strip(),
+        (data.get("equipo") or "").strip(),
+        (data.get("codigo_equipo") or "").strip(),
+        (data.get("categoria") or "Servicios Externos / Contratistas").strip(),
+        (data.get("tipo_tarea") or "Correctivo").strip(),
+        (data.get("proveedor") or "").strip(),
+        (data.get("factura") or "").strip(),
+        desc,
+        round(monto, 2),
+        (data.get("ot_codigo") or "").strip(),
+        (data.get("usuario") or "").strip(),
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Gasto registrado correctamente ({desc})."
+
+
+def get_gastos_mantenimiento(anio=None, mes=None, area=None, limite=500):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds, params = [], []
+    if anio:
+        conds.append(f"anio = {ph}"); params.append(str(anio))
+    if mes and mes != "Todos":
+        conds.append(f"mes = {ph}"); params.append(mes)
+    if area and area != "Todas":
+        conds.append(f"area = {ph}"); params.append(area)
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(f"SELECT * FROM gastos_mantenimiento {where} ORDER BY fecha DESC, id DESC LIMIT {ph}", tuple(params + [int(limite)]))
+    cols = [desc[0] for desc in c.description]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def delete_gasto_mantenimiento(gasto_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(f"DELETE FROM gastos_mantenimiento WHERE id = {ph}", (int(gasto_id),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
+    """
+    Consolida los costos reales del departamento de mantenimiento:
+      1. Mano de Obra Interna (OTs cerradas + Checklists PM sin OT) × tarifa_hora individual del técnico (o tarifa_default).
+      2. Repuestos / Piezas consumidos (repuestos_movimientos tipo='Consumo') × costo_unitario histórico/actual.
+      3. Gastos Externos y Materiales directos (gastos_mantenimiento).
+    """
+    anio_s = str(anio or datetime.now().year).strip()
+    pres = get_presupuesto_anio(anio_s)
+    tarifa_def = float(pres.get("tarifa_default") or 25.0)
+    tecs = get_tecnicos_planta(solo_activos=False)
+    rep_inv = {r["id"]: r for r in get_repuestos_inventario()}
+    rep_inv_cod = {(r.get("codigo") or "").strip().lower(): r for r in rep_inv.values()}
+
+    # Mapa de área por equipo para enriquecer consumos de almacén
+    cfg_m = get_config()
+    eq_to_area = {}
+    for a_k, eqs_l in (cfg_m.get("equiposPorArea") or {}).items():
+        for e in eqs_l:
+            if e.get("nombre"):
+                eq_to_area[_norm_txt_plan(e["nombre"])] = a_k
+
+    def _tarifa_tecnico(nom_tec):
+        nt = _norm_txt_plan(nom_tec)
+        if nt:
+            for t in tecs:
+                tn = _norm_txt_plan(t["nombre"])
+                if nt == tn or (tn and tn in nt) or (nt in tn):
+                    if float(t.get("tarifa_hora") or 0.0) > 0:
+                        return float(t["tarifa_hora"])
+        return tarifa_def
+
+    libro = []
+
+    # 1. Mano de Obra Interna desde OTs cerradas
+    tkts_cerr = [t for t in get_tickets("Cerrado") if str(t.get("anio")) == anio_s]
+    for tk in tkts_cerr:
+        hrs = _parse_horas_decimal_costos(tk.get("tiempo_total", ""))
+        if hrs <= 0:
+            continue
+        tar = _tarifa_tecnico(tk.get("tecnico", ""))
+        monto = round(hrs * tar, 2)
+        libro.append({
+            "Fecha": tk.get("fecha_visual") or f"{tk.get('mes', '')} {anio_s}",
+            "Mes": tk.get("mes") or "Ene",
+            "Área": tk.get("area") or "General",
+            "Equipo": tk.get("equipo") or tk.get("sala") or "General",
+            "Categoría": "Mano de Obra Interna",
+            "Tipo": tk.get("tipo_tarea") or "Correctivo",
+            "Referencia": tk.get("codigo", ""),
+            "Detalle": f"{tk.get('tecnico') or 'Técnico'} ({hrs:.2f} h × {pres['simbolo']}{tar:.2f}/h)",
+            "Monto": monto,
+        })
+
+    # 1b. Mano de Obra desde Checklists PM sin ticket vinculado
+    chks = [x for x in get_checklist_ejecuciones(limite=1000) if str(x.get("anio")) == anio_s and not (x.get("ticket_codigo") or "").strip()]
+    for ck in chks:
+        hrs = 2.0
+        tar = _tarifa_tecnico(ck.get("tecnico", ""))
+        monto = round(hrs * tar, 2)
+        libro.append({
+            "Fecha": (ck.get("fecha_ejecucion") or "")[:10],
+            "Mes": ck.get("mes") or "Ene",
+            "Área": ck.get("area") or "General",
+            "Equipo": ck.get("equipo") or "General",
+            "Categoría": "Mano de Obra Interna",
+            "Tipo": "Preventivo",
+            "Referencia": f"PM-{ck.get('plan_item_id', '')}",
+            "Detalle": f"{ck.get('tecnico') or 'Técnico'} ({hrs:.1f} h × {pres['simbolo']}{tar:.2f}/h)",
+            "Monto": monto,
+        })
+
+    # 2. Repuestos / Piezas consumidos
+    movs = get_repuestos_movimientos(limite=2000)
+    for mv in movs:
+        if (mv.get("tipo") or "") != "Consumo":
+            continue
+        f_m = str(mv.get("fecha") or "").strip()
+        if not f_m.startswith(anio_s):
+            continue
+        try:
+            m_idx = int(f_m[5:7]) - 1
+            mes_mv = NOMBRES_MESES[m_idx] if 0 <= m_idx < 12 else "Ene"
+        except Exception:
+            mes_mv = "Ene"
+        c_u = float(mv.get("costo_unitario") or 0.0)
+        if c_u <= 0:
+            r_obj = rep_inv.get(mv.get("repuesto_id")) or rep_inv_cod.get((mv.get("codigo_repuesto") or "").strip().lower())
+            c_u = float((r_obj or {}).get("costo_unitario") or 0.0)
+        qty = float(mv.get("cantidad") or 0.0)
+        monto = round(qty * c_u, 2)
+        if monto <= 0:
+            continue
+        eq_mv = mv.get("equipo") or "General"
+        area_mv = eq_to_area.get(_norm_txt_plan(eq_mv), "General")
+        nota_l = (mv.get("nota") or "").lower()
+        tipo_mv = "Preventivo" if ("pm" in nota_l or "prevent" in nota_l) else ("Mejora" if "mejora" in nota_l else "Correctivo")
+        libro.append({
+            "Fecha": f_m[:10],
+            "Mes": mes_mv,
+            "Área": area_mv,
+            "Equipo": eq_mv,
+            "Categoría": "Repuestos / Piezas",
+            "Tipo": tipo_mv,
+            "Referencia": mv.get("referencia_ot") or mv.get("codigo_repuesto", ""),
+            "Detalle": f"{mv.get('nombre_repuesto', '')} ({qty:g} × {pres['simbolo']}{c_u:,.2f})",
+            "Monto": monto,
+        })
+
+    # 3. Gastos Externos y Materiales Directos
+    gastos_ext = get_gastos_mantenimiento(anio=anio_s, limite=2000)
+    for g in gastos_ext:
+        libro.append({
+            "Fecha": g.get("fecha", ""),
+            "Mes": g.get("mes") or "Ene",
+            "Área": g.get("area") or "General",
+            "Equipo": g.get("equipo") or "General",
+            "Categoría": g.get("categoria") or "Servicios Externos / Contratistas",
+            "Tipo": g.get("tipo_tarea") or "Correctivo",
+            "Referencia": g.get("factura") or g.get("ot_codigo") or f"G-{g.get('id', '')}",
+            "Detalle": f"{g.get('descripcion', '')}" + (f" [{g['proveedor']}]" if g.get("proveedor") else ""),
+            "Monto": round(float(g.get("monto") or 0.0), 2),
+        })
+
+    # Serie mensual (filtrada solo por Área si aplica)
+    libro_area = [x for x in libro if (area == "Todas" or x["Área"] == area)]
+    mensual_rows = []
+    acum_p = 0.0
+    acum_g = 0.0
+    for m in NOMBRES_MESES:
+        p_m = float(pres["mensual"].get(m, 0.0))
+        g_m = round(sum(x["Monto"] for x in libro_area if x["Mes"] == m), 2)
+        acum_p = round(acum_p + p_m, 2)
+        acum_g = round(acum_g + g_m, 2)
+        mensual_rows.append({
+            "Mes": m,
+            "Presupuesto": p_m,
+            "Gasto Real": g_m,
+            "Presupuesto Acum.": acum_p,
+            "Gasto Acum.": acum_g,
+        })
+
+    # Filtrado por Mes y Área para KPIs de periodo y desgloses
+    libro_filt = [x for x in libro_area if (mes == "Todos" or x["Mes"] == mes)]
+    gasto_total_anual = round(sum(x["Monto"] for x in libro_area), 2)
+    gasto_periodo = round(sum(x["Monto"] for x in libro_filt), 2)
+    pres_anual = float(pres.get("monto_anual") or 0.0)
+    pres_periodo = pres_anual if mes == "Todos" else float(pres["mensual"].get(mes, 0.0))
+
+    pct_ej_anual = round((gasto_total_anual / pres_anual) * 100.0, 1) if pres_anual > 0 else 0.0
+    pct_ej_periodo = round((gasto_periodo / pres_periodo) * 100.0, 1) if pres_periodo > 0 else 0.0
+    saldo_anual = round(pres_anual - gasto_total_anual, 2)
+
+    hoy = date.today()
+    meses_trans = hoy.month if str(hoy.year) == anio_s else (12 if int(anio_s) < hoy.year else 1)
+    pct_anio_trans = round((meses_trans / 12.0) * 100.0, 1)
+    proyeccion_anual = round((gasto_total_anual / max(1, meses_trans)) * 12.0, 2) if gasto_total_anual > 0 else 0.0
+
+    por_cat = {}
+    por_tipo = {"Preventivo": 0.0, "Correctivo": 0.0, "Mejora": 0.0}
+    por_equipo = {}
+    por_area = {}
+    for x in libro_filt:
+        por_cat[x["Categoría"]] = round(por_cat.get(x["Categoría"], 0.0) + x["Monto"], 2)
+        t_k = x["Tipo"] if x["Tipo"] in por_tipo else "Correctivo"
+        por_tipo[t_k] = round(por_tipo[t_k] + x["Monto"], 2)
+        por_equipo[x["Equipo"]] = round(por_equipo.get(x["Equipo"], 0.0) + x["Monto"], 2)
+        por_area[x["Área"]] = round(por_area.get(x["Área"], 0.0) + x["Monto"], 2)
+
+    return {
+        "presupuesto": pres,
+        "pres_anual": pres_anual,
+        "pres_periodo": pres_periodo,
+        "gasto_anual": gasto_total_anual,
+        "gasto_periodo": gasto_periodo,
+        "pct_ej_anual": pct_ej_anual,
+        "pct_ej_periodo": pct_ej_periodo,
+        "pct_anio_trans": pct_anio_trans,
+        "saldo_anual": saldo_anual,
+        "proyeccion_anual": proyeccion_anual,
+        "mensual_rows": mensual_rows,
+        "por_categoria": por_cat,
+        "por_tipo": por_tipo,
+        "por_equipo": sorted(por_equipo.items(), key=lambda kv: -kv[1])[:10],
+        "por_area": sorted(por_area.items(), key=lambda kv: -kv[1])[:10],
+        "libro": sorted(libro_filt, key=lambda x: str(x.get("Fecha", "")), reverse=True),
+    }
+
+
+# ==============================================================================
 # CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
 # ==============================================================================
 import functools as _functools
@@ -9127,6 +9563,8 @@ _READ_CACHE_TTL = {
     "get_solicitudes_cambio_pm": 20,
     "get_alertas_automaticas": 20,
     "get_resumen_datos_operativos": 20,
+    "get_presupuesto_anio": 30,
+    "get_gastos_mantenimiento": 20,
 }
 
 _WRITE_FUNCS_INVALIDATE = (
@@ -9147,6 +9585,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_repuesto_inventario", "delete_repuesto_inventario", "registrar_consumo_repuesto", "registrar_entrada_repuesto",
     "save_analisis_rca", "update_rca_estado", "registrar_alerta_automatica", "marcar_alerta_atendida", "marcar_todas_alertas_atendidas",
     "add_documento_equipo", "delete_documento_equipo",
+    "save_presupuesto_anio", "add_gasto_mantenimiento", "delete_gasto_mantenimiento",
 )
 
 

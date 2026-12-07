@@ -14,6 +14,7 @@ import charts
 import modulo_kpi_osmosis
 import modulo_hydro_dose
 import modulo_control_personal
+import modulo_control_costos
 import unicodedata
 import urllib.parse
 
@@ -468,6 +469,7 @@ SECCIONES_MENU = [
     "💧 KPIs Ósmosis BWT",
     "🧪 Control Químico (Hydro + Dose)",
     "👷 Control de Personal",
+    "💰 Control de Costos",
 ]
 
 # Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
@@ -9624,6 +9626,14 @@ def render_dashboard():
     elif seccion_activa == SECCIONES_MENU[11]:
         modulo_control_personal.render_control_personal_tab(
             db, logic, charts_module=charts, is_admin=is_admin, user=user
+        )
+
+    # ==========================================================
+    # PESTAÑA 13: CONTROL DE COSTOS Y PRESUPUESTO
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[12]:
+        modulo_control_costos.render_control_costos_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user
         )
 
 

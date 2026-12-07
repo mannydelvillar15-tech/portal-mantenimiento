@@ -489,13 +489,21 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             ed_fing = fc7.text_input("Fecha Ingreso", value=t_sel.get("fecha_ingreso", ""), placeholder="YYYY-MM-DD", disabled=not is_admin, key=f"cp_fing_{sel_tid}")
 
             if is_admin:
-                ed_act = st.checkbox("Técnico Activo en Plantilla", value=bool(t_sel["activo"]), key=f"cp_act_{sel_tid}")
+                ft1, ft2 = st.columns([1.2, 1.4], vertical_alignment="center")
+                ed_tar = ft1.number_input(
+                    "Tarifa por Hora Individual (0 = usar tarifa estándar)",
+                    min_value=0.0, step=1.0,
+                    value=float(t_sel.get("tarifa_hora") or 0.0),
+                    key=f"cp_tar_{sel_tid}",
+                )
+                ed_act = ft2.checkbox("Técnico Activo en Plantilla", value=bool(t_sel["activo"]), key=f"cp_act_{sel_tid}")
                 if st.button("💾 Guardar Ficha Ampliada", type="primary", key=f"cp_sv_ficha_{sel_tid}"):
                     ok_f, msg_f = db_module.save_tecnico_planta(
                         nombre=ed_nom, especialidad=ed_esp, turno=ed_tur, activo=1 if ed_act else 0,
                         ausencias=t_sel.get("ausencias") or [], tecnico_id=sel_tid,
                         codigo_empleado=ed_cod, telefono=ed_tel, email=ed_mail, fecha_ingreso=ed_fing,
                         certificaciones=t_sel.get("certificaciones") or [],
+                        tarifa_hora=ed_tar,
                     )
                     if ok_f:
                         st.session_state["cp_feedback_msg"] = f"✅ {msg_f}"
