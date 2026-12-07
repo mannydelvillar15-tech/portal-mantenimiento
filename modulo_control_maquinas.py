@@ -384,12 +384,21 @@ def render_control_maquinas_tab(
     with c_g1:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div style="text-align:center; font-weight:800; color:#0f294a; font-size:15px; margin:2px 0 4px 0;">'
+                'Estado Operativo de Flota (En Vivo)</div>',
+                unsafe_allow_html=True,
+            )
             if flota_filt:
                 est_counts = {e: sum(1 for m in flota_filt if m["estado"] == e) for e in db_module.ESTADOS_MAQUINA}
                 labels_e = list(db_module.ESTADOS_MAQUINA)
                 vals_e = [est_counts[k] for k in labels_e]
                 cols_e = [ESTADO_META[k][1] for k in labels_e]
                 activos_slices = sum(1 for v in vals_e if v > 0)
+                text_slices = [
+                    f"{v}<br>{(v / n_tot * 100.0):.0f}%" if (v > 0 and n_tot > 0) else ""
+                    for v in vals_e
+                ]
                 fig_est = go.Figure(data=[go.Pie(
                     labels=labels_e,
                     values=vals_e,
@@ -399,14 +408,17 @@ def render_control_maquinas_tab(
                         colors=cols_e,
                         line=dict(color="#ffffff", width=2 if activos_slices > 1 else 0),
                     ),
-                    textinfo="value+percent",
+                    text=text_slices,
+                    textinfo="text",
+                    textposition="inside",
+                    insidetextorientation="horizontal",
+                    textfont=dict(color="#ffffff", size=11),
                     hovertemplate="<b>%{label}</b><br>Equipos: %{value} (%{percent})<extra></extra>",
                 )])
                 fig_est.update_layout(
-                    title=dict(text="<b>Estado Operativo de Flota (En Vivo)</b>", font=dict(color="#0f294a", size=14)),
                     paper_bgcolor="rgba(0,0,0,0)",
-                    height=330,
-                    margin=dict(l=12, r=12, t=48, b=66),
+                    height=315,
+                    margin=dict(l=14, r=14, t=18, b=72),
                     legend=dict(
                         orientation="h",
                         yanchor="top",
@@ -428,6 +440,11 @@ def render_control_maquinas_tab(
     with c_g2:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown(
+                '<div style="text-align:center; font-weight:800; color:#0f294a; font-size:15px; margin:2px 0 4px 0;">'
+                'Criticidad de Activos (ABC) por Área</div>',
+                unsafe_allow_html=True,
+            )
             if flota_filt:
                 areas_vis = sorted(list({m["area"] for m in flota_filt}))
                 totales_area = [sum(1 for m in flota_filt if m["area"] == a) for a in areas_vis]
@@ -471,12 +488,11 @@ def render_control_maquinas_tab(
                     hoverinfo="skip",
                 ))
                 fig_abc.update_layout(
-                    title=dict(text="<b>Criticidad de Activos (ABC) por Área</b>", font=dict(color="#0f294a", size=14)),
                     barmode="stack",
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="#f8fafc",
-                    height=330,
-                    margin=dict(l=46, r=16, t=68, b=36),
+                    height=315,
+                    margin=dict(l=46, r=16, t=38, b=36),
                     xaxis=dict(showgrid=False, tickfont=dict(color="#0f294a", size=10.5)),
                     yaxis=dict(
                         title=dict(text="Equipos", font=dict(color="#475569", size=11.5)),
