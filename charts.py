@@ -39,7 +39,29 @@ def _yaxis_solicitudes_cfg(df):
     return cfg
 
 
+def _etiqueta_area_eje(nombre):
+    """Acorta nombres largos de área para el eje X evitando solapes (el nombre completo se ve en el hover)."""
+    s = str(nombre or "").strip()
+    aliases = {
+        "Servicios Industriales": "Serv. Ind.",
+        "Lab. Fisicoquímico": "Lab. FQ",
+        "Soporte Producción": "Sop. Prod.",
+        "Desarrollo Galénico": "D. Galénico",
+        "Control de Calidad": "Calidad",
+        "Mantenimiento": "Mant.",
+        "Microbiología": "Microbiol.",
+    }
+    if s in aliases:
+        return aliases[s]
+    if len(s) > 13:
+        return s[:12].rstrip() + "…"
+    return s
+
+
 def plot_solicitudes_mensuales(df_mensual, anio):
+    y_cfg = _yaxis_solicitudes_cfg(df_mensual)
+    y_cfg['automargin'] = False
+
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name='Creadas', x=df_mensual['Mes'], y=df_mensual['Creadas'],
@@ -57,68 +79,100 @@ def plot_solicitudes_mensuales(df_mensual, anio):
         textfont=dict(color='#991b1b', size=11)
     ))
     fig.update_layout(
-        title=dict(text=f"<b>Tendencia Mensual ({anio})</b>", font=dict(color='#0f294a', size=15)),
+        title=dict(
+            text=f"<b>Tendencia Mensual ({anio})</b>",
+            x=0.0, xanchor='left',
+            y=0.97, yanchor='top',
+            font=dict(color='#0f294a', size=15)
+        ),
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='#f8fafc',
         barmode='group',
-        height=380,
-        margin=dict(l=24, r=20, t=58, b=36),
+        height=410,
+        margin=dict(l=34, r=14, t=90, b=48),
         xaxis=dict(
             showgrid=False,
             showline=True,
             linecolor='#0284c7',
             linewidth=1.5,
+            automargin=False,
             tickprefix='<b>',
             ticksuffix='</b>',
-            tickfont=dict(color='#0f294a', size=11.5)
+            tickfont=dict(color='#0f294a', size=11)
         ),
-        yaxis=_yaxis_solicitudes_cfg(df_mensual),
+        yaxis=y_cfg,
         legend=dict(
-            orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
-            font=dict(color='#0f294a', size=11.5)
+            orientation="h",
+            yanchor="bottom", y=1.03,
+            xanchor="center", x=0.5,
+            font=dict(color='#0f294a', size=11.5),
+            bgcolor='rgba(0,0,0,0)'
         )
     )
     return fig
 
 
 def plot_solicitudes_area(df_area, titulo_periodo):
+    y_cfg = _yaxis_solicitudes_cfg(df_area)
+    y_cfg['automargin'] = False
+
+    etiquetas_x = [_etiqueta_area_eje(a) for a in df_area['Área']]
+    nombres_full = df_area['Área'].tolist()
+
     fig = go.Figure()
     fig.add_trace(go.Bar(
-        name='Creadas', x=df_area['Área'], y=df_area['Creadas'],
+        name='Creadas', x=etiquetas_x, y=df_area['Creadas'],
+        customdata=nombres_full,
+        hovertemplate='<b>%{customdata}</b><br>Creadas: %{y}<extra></extra>',
         marker_color='#0284c7', text=df_area['Creadas'], textposition='outside',
-        textfont=dict(color='#0f294a', size=11)
+        textfont=dict(color='#0f294a', size=10.5)
     ))
     fig.add_trace(go.Bar(
-        name='Resueltas', x=df_area['Área'], y=df_area['Resueltas'],
+        name='Resueltas', x=etiquetas_x, y=df_area['Resueltas'],
+        customdata=nombres_full,
+        hovertemplate='<b>%{customdata}</b><br>Resueltas: %{y}<extra></extra>',
         marker_color='#10b981', text=df_area['Resueltas'], textposition='outside',
-        textfont=dict(color='#065f46', size=11)
+        textfont=dict(color='#065f46', size=10.5)
     ))
     fig.add_trace(go.Bar(
-        name='Pendientes', x=df_area['Área'], y=df_area['Pendientes'],
+        name='Pendientes', x=etiquetas_x, y=df_area['Pendientes'],
+        customdata=nombres_full,
+        hovertemplate='<b>%{customdata}</b><br>Pendientes: %{y}<extra></extra>',
         marker_color='#ef4444', text=df_area['Pendientes'], textposition='outside',
-        textfont=dict(color='#991b1b', size=11)
+        textfont=dict(color='#991b1b', size=10.5)
     ))
     fig.update_layout(
-        title=dict(text=f"<b>Distribución por Áreas ({titulo_periodo})</b>", font=dict(color='#0f294a', size=15)),
+        title=dict(
+            text=f"<b>Distribución por Áreas ({titulo_periodo})</b>",
+            x=0.0, xanchor='left',
+            y=0.97, yanchor='top',
+            font=dict(color='#0f294a', size=15)
+        ),
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='#f8fafc',
         barmode='group',
-        height=380,
-        margin=dict(l=24, r=20, t=58, b=72),
+        bargap=0.22,
+        bargroupgap=0.06,
+        height=410,
+        margin=dict(l=34, r=14, t=90, b=88),
         xaxis=dict(
             showgrid=False,
             showline=True,
             linecolor='#0284c7',
             linewidth=1.5,
-            tickangle=-25,
+            automargin=False,
+            tickangle=-40,
             tickprefix='<b>',
             ticksuffix='</b>',
-            tickfont=dict(color='#0f294a', size=11)
+            tickfont=dict(color='#0f294a', size=10)
         ),
-        yaxis=_yaxis_solicitudes_cfg(df_area),
+        yaxis=y_cfg,
         legend=dict(
-            orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
-            font=dict(color='#0f294a', size=11.5)
+            orientation="h",
+            yanchor="bottom", y=1.03,
+            xanchor="center", x=0.5,
+            font=dict(color='#0f294a', size=11.5),
+            bgcolor='rgba(0,0,0,0)'
         )
     )
     return fig
