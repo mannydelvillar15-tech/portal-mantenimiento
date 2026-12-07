@@ -416,6 +416,24 @@ def render_control_maquinas_tab(
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
             if flota_filt:
                 areas_vis = sorted(list({m["area"] for m in flota_filt}))
+                totales_area = [sum(1 for m in flota_filt if m["area"] == a) for a in areas_vis]
+                max_eq_area = max(totales_area) if totales_area else 1
+
+                # Escala entera limpia (5 a 7 marcas en el eje Y para evitar solapamiento)
+                if max_eq_area <= 8:
+                    y_dtick = 1
+                elif max_eq_area <= 16:
+                    y_dtick = 2
+                elif max_eq_area <= 35:
+                    y_dtick = 5
+                elif max_eq_area <= 75:
+                    y_dtick = 10
+                elif max_eq_area <= 150:
+                    y_dtick = 20
+                else:
+                    y_dtick = max(25, int(round(max_eq_area / 6.0 / 10.0) * 10))
+                y_max_lim = max(5, int(((max_eq_area // y_dtick) + 1) * y_dtick + max(1, y_dtick * 0.25)))
+
                 fig_abc = go.Figure()
                 for crit_k, crit_col, crit_name in [
                     ("A", "#dc2626", "A — Crítica"),
@@ -428,15 +446,35 @@ def render_control_maquinas_tab(
                         y=[sum(1 for m in flota_filt if m["area"] == a and m["criticidad"] == crit_k) for a in areas_vis],
                         marker_color=crit_col,
                     ))
+                fig_abc.add_trace(go.Scatter(
+                    x=areas_vis,
+                    y=totales_area,
+                    mode="text",
+                    text=[str(t) if t > 0 else "" for t in totales_area],
+                    textposition="top center",
+                    textfont=dict(color="#0f294a", size=10.5),
+                    showlegend=False,
+                    hoverinfo="skip",
+                ))
                 fig_abc.update_layout(
                     title=dict(text="<b>Criticidad de Activos (ABC) por Área</b>", font=dict(color="#0f294a", size=14)),
                     barmode="stack",
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="#f8fafc",
-                    height=300,
-                    margin=dict(l=32, r=16, t=68, b=36),
-                    xaxis=dict(showgrid=False),
-                    yaxis=dict(title="Equipos", showgrid=True, gridcolor="#e2e8f0", dtick=1),
+                    height=330,
+                    margin=dict(l=46, r=16, t=68, b=36),
+                    xaxis=dict(showgrid=False, tickfont=dict(color="#0f294a", size=10.5)),
+                    yaxis=dict(
+                        title=dict(text="Equipos", font=dict(color="#475569", size=11.5)),
+                        showgrid=True,
+                        gridcolor="#e2e8f0",
+                        zeroline=True,
+                        zerolinecolor="#cbd5e1",
+                        range=[0, y_max_lim],
+                        dtick=y_dtick,
+                        tickformat="d",
+                        tickfont=dict(color="#475569", size=11),
+                    ),
                     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11)),
                 )
                 st.plotly_chart(fig_abc, use_container_width=True)
