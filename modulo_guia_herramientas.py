@@ -1,5 +1,5 @@
 """
-Energy & Control — Módulo Unificado de Orientación, Pañol de Herramientas y Multi-Sede
+Energy & Control — Módulo Unificado de Orientación, Almacén de Herramientas y Multi-Sede
 Archivo: modulo_guia_herramientas.py
 
 Contiene 3 vistas listas para integrar en app.py:
@@ -122,7 +122,7 @@ def render_empieza_aqui_tab(
         ("🎫 OTs Abiertas", f"{len(tkts_ab)}", "Pendientes de cierre", "#dc2626" if len(tkts_ab) > 5 else "#0284c7"),
         ("🚨 Alarmas Activas", f"{alertas_act}", "En Centro de Alarmas", "#dc2626" if alertas_act > 0 else "#059669"),
         ("📆 PMs Próx. 7 Días", f"{len(prox_7)}", f"Agenda {cur_m} {cur_y}", "#0f294a"),
-        ("📦 Stock Bajo / Pañol", f"{reps_bajos} rep.", f"{herr_uso} herramienta(s) en uso", "#d97706" if reps_bajos > 0 else "#059669"),
+        ("📦 Stock Bajo / Taller", f"{reps_bajos} rep.", f"{herr_uso} herramienta(s) en uso", "#d97706" if reps_bajos > 0 else "#059669"),
     ]
     k_html = "".join(
         f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
@@ -153,7 +153,7 @@ def render_empieza_aqui_tab(
             acciones = [
                 ("1️⃣ Atender y Cerrar OTs", "Busca tus tickets abiertos, registra horas reales y descuenta los repuestos usados.", "📝 Registro de Solicitudes", "Ir a Tickets"),
                 ("2️⃣ Ejecutar Preventivos", "Revisa tu agenda de la semana y firma los checklists digitales PM.", "🗓️ Plan de Mantenimiento", "Ver Agenda PM"),
-                ("3️⃣ Pañol y Máquinas", "Retira/devuelve herramientas calibradas y registra horómetros manuales.", "🧰 Control de Herramientas", "Ir a Herramientas"),
+                ("3️⃣ Taller y Máquinas", "Retira/devuelve herramientas calibradas y registra horómetros manuales.", "🧰 Control de Herramientas", "Ir a Herramientas"),
             ]
         else:
             acciones = [
@@ -191,7 +191,7 @@ def render_empieza_aqui_tab(
             (f"Plan Anual de Mantenimiento ({cur_y})", len(plan_items_y) > 0, f"{len(plan_items_y)} tarea(s) programadas", "🗓️ Plan de Mantenimiento"),
             (f"Presupuesto Anual y Moneda ({cur_y})", float(pres_y.get("monto_anual") or 0.0) > 0, f"{pres_y['simbolo']}{float(pres_y.get('monto_anual') or 0.0):,.0f} ({pres_y['moneda']})", "💰 Control de Costos"),
             ("Fichas Técnicas / Criticidad ABC de Máquinas", len(fichas_m) > 0, f"{len(fichas_m)} de {total_eqs} máquinas con ficha", "🏭 Control de Máquinas"),
-            ("Inventario de Repuestos y Pañol de Herramientas", len(reps_all) > 0 and len(herr_all) > 0, f"{len(reps_all)} repuestos • {len(herr_all)} herramientas", "🧰 Control de Herramientas"),
+            ("Inventario de Repuestos y Almacén de Herramientas", len(reps_all) > 0 and len(herr_all) > 0, f"{len(reps_all)} repuestos • {len(herr_all)} herramientas", "🧰 Control de Herramientas"),
         ]
         completados = sum(1 for _, ok, _, _ in pasos_setup if ok)
         pct_setup = int(round((completados / len(pasos_setup)) * 100))
@@ -288,8 +288,13 @@ def render_control_herramientas_tab(
         f1, f2, f3, f4 = st.columns([1.3, 1.0, 1.1, 1.3])
         flt_cat = f1.selectbox("Categoría", ["Todas"] + db_module.CATEGORIAS_HERRAMIENTAS, key="ch_flt_cat")
         flt_est = f2.selectbox("Estado", ["Todos"] + db_module.ESTADOS_HERRAMIENTA, key="ch_flt_est")
-        tecs_en_uso = sorted(list({h["tecnico_asignado"] for h in herr_all if h.get("tecnico_asignado")}))
-        flt_tec = f3.selectbox("Asignada a", ["Todos"] + tecs_en_uso, key="ch_flt_tec")
+        tecs_en_uso = [h["tecnico_asignado"] for h in herr_all if h.get("tecnico_asignado")]
+        tecs_filtro_opts = sorted(list(set(tecs_act + tecs_en_uso)))
+        flt_tec = f3.selectbox(
+            "Asignada a",
+            ["Todos", "Sin asignar (En Almacén)"] + tecs_filtro_opts,
+            key="ch_flt_tec",
+        )
         flt_q = f4.text_input("Buscar herramienta / código / serie", placeholder="Ej. Fluke, HER-001...", key="ch_flt_q").strip().lower()
 
     herr_filt = []
@@ -298,7 +303,10 @@ def render_control_herramientas_tab(
             continue
         if flt_est != "Todos" and h["estado"] != flt_est:
             continue
-        if flt_tec != "Todos" and h.get("tecnico_asignado", "") != flt_tec:
+        if flt_tec == "Sin asignar (En Almacén)":
+            if (h.get("tecnico_asignado") or "").strip():
+                continue
+        elif flt_tec != "Todos" and h.get("tecnico_asignado", "") != flt_tec:
             continue
         if flt_q:
             blob = f"{h['codigo']} {h['nombre']} {h.get('marca_modelo','')} {h.get('num_serie','')} {h.get('ubicacion','')}".lower()
@@ -313,7 +321,7 @@ def render_control_herramientas_tab(
     n_dan = sum(1 for h in herr_all if h["estado"] == "Dañada / En reparación")
 
     kpi_cards = [
-        ("🧰 Total en Pañol", f"{n_tot}", f"{len(herr_filt)} mostradas con filtro", "#0f294a"),
+        ("🧰 Total en Almacén", f"{n_tot}", f"{len(herr_filt)} mostradas con filtro", "#0f294a"),
         ("🟢 Disponibles", f"{n_disp}", "Listas para retiro", "#059669"),
         ("🔵 En Uso (Prestadas)", f"{n_uso}", f"{n_dan} dañada(s) / rep.", "#0284c7" if n_dan == 0 else "#d97706"),
         ("📏 Calibración Instrumentos", f"{cal_venc} venc.", f"{cal_prox} por vencer (<30d)", "#dc2626" if cal_venc > 0 else ("#d97706" if cal_prox > 0 else "#059669")),
@@ -342,7 +350,7 @@ def render_control_herramientas_tab(
     if can_edit and herr_all:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            st.markdown("**🔄 Préstamo, Devolución o Cambio de Estado (1 clic)**")
+            st.markdown("**🔄 Asignar / Prestar, Devolver o Cambiar Estado (1 clic)**")
             p1, p2, p3, p4, p5 = st.columns([1.8, 1.0, 1.2, 0.9, 0.9], vertical_alignment="bottom")
             h_map = {h["id"]: h for h in herr_all}
             sel_hid = p1.selectbox(
@@ -393,7 +401,7 @@ def render_control_herramientas_tab(
                     "Categoría": h["categoria"],
                     "Marca / Modelo": h.get("marca_modelo") or "-",
                     "Estado": _estado_herr_badge(h["estado"]),
-                    "Asignada a": h.get("tecnico_asignado") or "En Pañol",
+                    "Asignada a": h.get("tecnico_asignado") or "En Almacén",
                     "Ubicación": h.get("ubicacion") or "-",
                     "Calibración": h["cal_lbl"],
                     "Vence Calib.": h.get("vencimiento_calibracion") or "-",
@@ -442,7 +450,15 @@ def render_control_herramientas_tab(
             a4, a5, a6 = st.columns([1.2, 1.1, 1.2])
             in_mm = a4.text_input("Marca / Modelo", value=edit_obj.get("marca_modelo", "") if edit_obj else "", placeholder="Ej. Fluke 376 FC", key=f"ch_mm_{s_k}")
             in_ser = a5.text_input("N.º de Serie", value=edit_obj.get("num_serie", "") if edit_obj else "", key=f"ch_ser_{s_k}")
-            in_ubi = a6.text_input("Ubicación en Pañol", value=edit_obj.get("ubicacion", "Pañol Central") if edit_obj else "Pañol Central", key=f"ch_ubi_{s_k}")
+            in_ubi = a6.text_input("Ubicación en Almacén / Taller", value=edit_obj.get("ubicacion", "Almacén de Taller") if edit_obj else "Almacén de Taller", key=f"ch_ubi_{s_k}")
+
+            a_as1, a_as2 = st.columns([1.0, 1.5])
+            cur_est_f = edit_obj["estado"] if (edit_obj and edit_obj["estado"] in db_module.ESTADOS_HERRAMIENTA) else "Disponible"
+            in_est = a_as1.selectbox("Estado", db_module.ESTADOS_HERRAMIENTA, index=db_module.ESTADOS_HERRAMIENTA.index(cur_est_f), key=f"ch_est_{s_k}")
+            cur_tec_f = (edit_obj.get("tecnico_asignado", "") if edit_obj else "").strip()
+            opts_tec_f = ["Sin asignar (En Almacén)"] + sorted(list(set(tecs_act + ([cur_tec_f] if cur_tec_f else []))))
+            idx_tec_f = opts_tec_f.index(cur_tec_f) if cur_tec_f in opts_tec_f else 0
+            in_tec_sel = a_as2.selectbox("Asignada a (Técnico — opcional)", opts_tec_f, index=idx_tec_f, key=f"ch_tec_{s_k}")
 
             a7, a8, a9 = st.columns([1.0, 1.0, 1.0], vertical_alignment="center")
             in_req = a7.checkbox("📏 Requiere Calibración Periódica", value=bool(edit_obj["requiere_calibracion"]) if edit_obj else False, key=f"ch_req_{s_k}")
@@ -453,12 +469,19 @@ def render_control_herramientas_tab(
 
             b_sv, b_dl = st.columns([2.2, 0.8])
             if b_sv.button("💾 Guardar Herramienta", type="primary", use_container_width=True, key=f"ch_btn_sv_{s_k}"):
+                tec_guardar = "" if in_tec_sel == "Sin asignar (En Almacén)" else in_tec_sel
+                est_guardar = "En uso" if (tec_guardar and in_est == "Disponible") else in_est
+                f_asig_g = (
+                    (edit_obj.get("fecha_asignacion") or datetime.now().strftime("%Y-%m-%d %H:%M"))
+                    if (edit_obj and tec_guardar) else
+                    (datetime.now().strftime("%Y-%m-%d %H:%M") if tec_guardar else "")
+                )
                 ok_h, msg_h = db_module.save_herramienta({
                     "codigo": in_cod, "nombre": in_nom, "categoria": in_cat,
                     "marca_modelo": in_mm, "num_serie": in_ser, "ubicacion": in_ubi,
-                    "estado": edit_obj["estado"] if edit_obj else "Disponible",
-                    "tecnico_asignado": edit_obj.get("tecnico_asignado", "") if edit_obj else "",
-                    "fecha_asignacion": edit_obj.get("fecha_asignacion", "") if edit_obj else "",
+                    "estado": est_guardar,
+                    "tecnico_asignado": tec_guardar,
+                    "fecha_asignacion": f_asig_g,
                     "requiere_calibracion": in_req,
                     "fecha_calibracion": in_fc if in_req else "",
                     "vencimiento_calibracion": in_vc if in_req else "",

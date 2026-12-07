@@ -699,12 +699,12 @@ ESTADOS_HERRAMIENTA = [
 UNIDADES_USO_MAQUINA = ["hrs", "km", "ciclos"]
 
 _DEFAULT_HERRAMIENTAS_STARTER = [
-    ("HER-001", "Megóhmetro Digital 1000V", "Instrumentación / Medición Calibrada", "Fluke 1507", "FLK-1507-882", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-01-15", "2027-01-15", "Aislamiento de motores y devanados"),
-    ("HER-002", "Multímetro Industrial True-RMS", "Instrumentación / Medición Calibrada", "Fluke 87V", "FLK-87V-319", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-02-10", "2027-02-10", "Con pinza amperimétrica i400"),
+    ("HER-001", "Megóhmetro Digital 1000V", "Instrumentación / Medición Calibrada", "Fluke 1507", "FLK-1507-882", "Almacén de Instrumentos", "Disponible", "", "", 1, "2026-01-15", "2027-01-15", "Aislamiento de motores y devanados"),
+    ("HER-002", "Multímetro Industrial True-RMS", "Instrumentación / Medición Calibrada", "Fluke 87V", "FLK-87V-319", "Almacén de Instrumentos", "Disponible", "", "", 1, "2026-02-10", "2027-02-10", "Con pinza amperimétrica i400"),
     ("HER-003", "Torquímetro Digital 1/2 pulg (20–200 Nm)", "Instrumentación / Medición Calibrada", "Snap-on TechAngle", "SNP-200-441", "Gaveta Mecánica 1", "Disponible", "", "", 1, "2025-12-01", "2026-12-01", "Apriete crítico de bridas y bancadas"),
-    ("HER-004", "Termómetro Infrarrojo / Cámara Térmica", "Diagnóstico Predictivo", "FLIR E5-XT", "FLR-E5-907", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-03-01", "2027-03-01", "Inspección termográfica de tableros"),
+    ("HER-004", "Termómetro Infrarrojo / Cámara Térmica", "Diagnóstico Predictivo", "FLIR E5-XT", "FLR-E5-907", "Almacén de Instrumentos", "Disponible", "", "", 1, "2026-03-01", "2027-03-01", "Inspección termográfica de tableros"),
     ("HER-005", "Kit Bloqueo y Etiquetado LOTO (12 candados)", "Seguridad / Bloqueo LOTO", "Master Lock S1010", "MLK-1010-01", "Estación LOTO Central", "Disponible", "", "", 0, "", "", "Candados dieléctricos y pinzas múltiples"),
-    ("HER-006", "Manómetro Patrón Digital 0–16 bar", "Instrumentación / Medición Calibrada", "Wika CPG1500", "WIK-1500-72", "Pañol Instrumentos", "Disponible", "", "", 1, "2026-01-20", "2027-01-20", "Verificación de calderas y compresores"),
+    ("HER-006", "Manómetro Patrón Digital 0–16 bar", "Instrumentación / Medición Calibrada", "Wika CPG1500", "WIK-1500-72", "Almacén de Instrumentos", "Disponible", "", "", 1, "2026-01-20", "2027-01-20", "Verificación de calderas y compresores"),
 ]
 
 ESTADOS_HANDOVER = [
@@ -1798,7 +1798,7 @@ def init_db():
             categoria TEXT DEFAULT 'General Taller',
             marca_modelo TEXT DEFAULT '',
             num_serie TEXT DEFAULT '',
-            ubicacion TEXT DEFAULT 'Pañol Central',
+            ubicacion TEXT DEFAULT 'Almacén de Taller',
             estado TEXT DEFAULT 'Disponible',
             tecnico_asignado TEXT DEFAULT '',
             fecha_asignacion TEXT DEFAULT '',
@@ -1819,6 +1819,10 @@ def init_db():
                     fecha_calibracion, vencimiento_calibracion, notas
                 ) VALUES ({', '.join([ph]*13)})
             """, h_row)
+    else:
+        c.execute("UPDATE herramientas_inventario SET ubicacion = 'Almacén de Instrumentos' WHERE ubicacion = 'Pañol Instrumentos'")
+        c.execute("UPDATE herramientas_inventario SET ubicacion = 'Almacén de Taller' WHERE ubicacion = 'Pañol Central'")
+        c.execute("UPDATE herramientas_inventario SET ubicacion = REPLACE(ubicacion, 'Pañol', 'Almacén') WHERE ubicacion LIKE '%Pañol%'")
 
     c.execute(f"""
         CREATE TABLE IF NOT EXISTS herramientas_movimientos (
@@ -10208,7 +10212,7 @@ def save_herramienta(data, herramienta_id=None):
         (data.get("categoria") or "General Taller").strip(),
         (data.get("marca_modelo") or "").strip(),
         (data.get("num_serie") or "").strip(),
-        (data.get("ubicacion") or "Pañol Central").strip(),
+        (data.get("ubicacion") or "Almacén de Taller").strip(),
         est,
         (data.get("tecnico_asignado") or "").strip(),
         (data.get("fecha_asignacion") or "").strip(),
@@ -10234,7 +10238,7 @@ def save_herramienta(data, herramienta_id=None):
                 fecha_calibracion, vencimiento_calibracion, notas
             ) VALUES ({', '.join([ph]*13)})
         """, vals)
-        msg = f"Herramienta '{nom}' ({cod}) agregada al pañol."
+        msg = f"Herramienta '{nom}' ({cod}) agregada al almacén de taller."
     conn.commit()
     conn.close()
     return True, msg
