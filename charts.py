@@ -180,23 +180,53 @@ def plot_solicitudes_area(df_area, titulo_periodo):
 
 def plot_donut_mantenimiento(prev_pct, corr_pct, mej_pct=0):
     has_data = (prev_pct + corr_pct + mej_pct) > 0
-    fig = go.Figure(data=[go.Pie(
-        labels=['Preventivos Realizados', 'Correctivos Realizados', 'Mejoras de Proceso'],
-        values=[prev_pct, corr_pct, mej_pct] if has_data else [1, 0, 0],
-        hole=0.66,
-        marker=dict(
-            colors=['#0284c7', '#f97316', '#10b981'] if has_data else ['#cbd5e1', '#e2e8f0', '#f1f5f9'],
-            line=dict(color='#f8fafc', width=2.5)
-        ),
-        textinfo='none',
-        hovertemplate='<b>%{label}</b><br>%{value}%<extra></extra>'
-    )])
+    labels_m = ['Preventivos Realizados', 'Correctivos Realizados', 'Mejoras de Proceso']
+    colors_m = ['#0284c7', '#f97316', '#10b981']
+    fig = go.Figure()
+    if has_data:
+        vals_m = [prev_pct, corr_pct, mej_pct]
+        activos_m = sum(1 for v in vals_m if v > 0)
+        fig.add_trace(go.Pie(
+            labels=labels_m,
+            values=vals_m,
+            hole=0.66,
+            sort=False,
+            marker=dict(
+                colors=colors_m,
+                line=dict(color='#f8fafc', width=2.5 if activos_m > 1 else 0),
+            ),
+            textinfo='none',
+            hovertemplate='<b>%{label}</b><br>%{value}%<extra></extra>',
+        ))
+    else:
+        fig.add_trace(go.Pie(
+            labels=['Sin registros'],
+            values=[1],
+            hole=0.66,
+            marker=dict(colors=['#cbd5e1'], line=dict(width=0)),
+            textinfo='none',
+            hovertemplate='Sin mantenimientos cerrados en este periodo<extra></extra>',
+            showlegend=False,
+        ))
+        for lbl_i, col_i in zip(labels_m, colors_m):
+            fig.add_trace(go.Scatter(
+                x=[None],
+                y=[None],
+                mode='markers',
+                name=lbl_i,
+                marker=dict(symbol='square', size=11, color=col_i),
+                showlegend=True,
+                hoverinfo='skip',
+            ))
+
     fig.update_layout(
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='rgba(0,0,0,0)',
         showlegend=True,
         height=310,
         margin=dict(l=12, r=12, t=12, b=54),
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
         legend=dict(
             orientation="h",
             yanchor="top",
@@ -204,7 +234,8 @@ def plot_donut_mantenimiento(prev_pct, corr_pct, mej_pct=0):
             xanchor="center",
             x=0.5,
             font=dict(color='#0f294a', size=11.5),
-            bgcolor='rgba(0,0,0,0)'
+            bgcolor='rgba(0,0,0,0)',
+            traceorder="normal",
         ),
         annotations=[dict(
             text=(
@@ -213,6 +244,8 @@ def plot_donut_mantenimiento(prev_pct, corr_pct, mej_pct=0):
                 f"<b style='color:#0f294a; font-size:14px;'>{mej_pct}%</b> <span style='color:#059669;'>Mejora</span>"
             ),
             x=0.5, y=0.5,
+            xref='paper', yref='paper',
+            xanchor='center', yanchor='middle',
             font=dict(size=13, color='#0f294a'),
             showarrow=False
         )]

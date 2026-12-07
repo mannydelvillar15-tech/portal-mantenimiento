@@ -130,6 +130,11 @@ def render_control_costos_tab(
     with c_top1:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown(
+                f'<div style="text-align:center; font-weight:800; color:#0f294a; font-size:15px; line-height:1.3; margin:2px 0 6px 0;">'
+                f'Ejecución del Presupuesto Anual ({sel_anio})</div>',
+                unsafe_allow_html=True,
+            )
             fig_gauge = go.Figure(go.Indicator(
                 mode="gauge+number+delta",
                 value=pct_anual,
@@ -140,7 +145,6 @@ def render_control_costos_tab(
                     "increasing": {"color": "#dc2626"},
                     "decreasing": {"color": "#059669"},
                 },
-                title={"text": f"<b>Ejecución del Presupuesto Anual ({sel_anio})</b>", "font": {"size": 14, "color": "#0f294a"}},
                 gauge={
                     "axis": {"range": [0, max(100, int(pct_anual + 15))], "ticksuffix": "%"},
                     "bar": {"color": col_ej},
@@ -159,36 +163,85 @@ def render_control_costos_tab(
             ))
             fig_gauge.update_layout(
                 paper_bgcolor="rgba(0,0,0,0)",
-                height=280,
-                margin=dict(l=24, r=24, t=54, b=16),
+                height=262,
+                margin=dict(l=30, r=36, t=26, b=14),
             )
             st.plotly_chart(fig_gauge, use_container_width=True)
 
     with c_top2:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown(
+                f'<div style="text-align:center; font-weight:800; color:#0f294a; font-size:15px; line-height:1.3; margin:2px 0 6px 0;">'
+                f'Costo: Preventivo vs. Correctivo ({sel_mes})</div>',
+                unsafe_allow_html=True,
+            )
             pt = res["por_tipo"]
             tot_t = sum(pt.values())
-            fig_tipo = go.Figure(data=[go.Pie(
-                labels=["Preventivo", "Correctivo", "Mejoras"],
-                values=[pt["Preventivo"], pt["Correctivo"], pt["Mejora"]] if tot_t > 0 else [1, 0, 0],
-                hole=0.62,
-                marker=dict(
-                    colors=["#0284c7", "#f97316", "#10b981"] if tot_t > 0 else ["#cbd5e1", "#e2e8f0", "#f1f5f9"],
-                    line=dict(color="#ffffff", width=2),
-                ),
-                textinfo="percent" if tot_t > 0 else "none",
-                hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
-            )])
+            labels_t = ["Preventivo", "Correctivo", "Mejoras"]
+            colors_t = ["#0284c7", "#f97316", "#10b981"]
+            fig_tipo = go.Figure()
+            if tot_t > 0:
+                vals_t = [pt["Preventivo"], pt["Correctivo"], pt["Mejora"]]
+                activos_t = sum(1 for v in vals_t if v > 0)
+                text_t = [f"{(v / tot_t * 100.0):.0f}%" if v > 0 else "" for v in vals_t]
+                fig_tipo.add_trace(go.Pie(
+                    labels=labels_t,
+                    values=vals_t,
+                    hole=0.62,
+                    sort=False,
+                    marker=dict(
+                        colors=colors_t,
+                        line=dict(color="#ffffff", width=2 if activos_t > 1 else 0),
+                    ),
+                    text=text_t,
+                    textinfo="text",
+                    textposition="inside",
+                    insidetextorientation="horizontal",
+                    textfont=dict(color="#ffffff", size=11),
+                    hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
+                ))
+            else:
+                fig_tipo.add_trace(go.Pie(
+                    labels=["Sin gastos"],
+                    values=[1],
+                    hole=0.62,
+                    marker=dict(colors=["#cbd5e1"], line=dict(width=0)),
+                    textinfo="none",
+                    hovertemplate="Sin costos registrados en este periodo<extra></extra>",
+                    showlegend=False,
+                ))
+                for lbl_i, col_i in zip(labels_t, colors_t):
+                    fig_tipo.add_trace(go.Scatter(
+                        x=[None],
+                        y=[None],
+                        mode="markers",
+                        name=lbl_i,
+                        marker=dict(symbol="square", size=11, color=col_i),
+                        showlegend=True,
+                        hoverinfo="skip",
+                    ))
             fig_tipo.update_layout(
-                title=dict(text=f"<b>Costo: Preventivo vs. Correctivo ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
                 paper_bgcolor="rgba(0,0,0,0)",
-                height=280,
-                margin=dict(l=14, r=14, t=48, b=36),
-                legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+                plot_bgcolor="rgba(0,0,0,0)",
+                height=262,
+                margin=dict(l=14, r=14, t=14, b=46),
+                xaxis=dict(visible=False),
+                yaxis=dict(visible=False),
+                legend=dict(
+                    orientation="h",
+                    yanchor="top",
+                    y=-0.04,
+                    xanchor="center",
+                    x=0.5,
+                    font=dict(size=11),
+                    traceorder="normal",
+                ),
                 annotations=[dict(
                     text=f"<b>{_fmt_money(tot_t, sim)}</b><br><span style='font-size:11px;color:#64748b;'>Total</span>",
-                    x=0.5, y=0.5, showarrow=False, font=dict(size=13, color="#0f294a"),
+                    x=0.5, y=0.5, xref="paper", yref="paper",
+                    xanchor="center", yanchor="middle",
+                    showarrow=False, font=dict(size=13, color="#0f294a"),
                 )],
             )
             st.plotly_chart(fig_tipo, use_container_width=True)
