@@ -227,17 +227,28 @@ def render_control_costos_tab(
                 marker=dict(size=6),
                 hovertemplate=f"<b>%{{x}}</b><br>Acumulado: {sim}%{{y:,.2f}}<extra></extra>",
             ))
+            st.markdown(
+                f'<div style="font-size:14.5px; font-weight:800; color:#0f294a; margin:0 0 2px 2px;">'
+                f'Presupuesto vs. Gasto Real Mensual ({sel_anio})</div>',
+                unsafe_allow_html=True,
+            )
             fig_mens.update_layout(
-                title=dict(text=f"<b>Presupuesto vs. Gasto Real Mensual ({sel_anio})</b>", x=0.0, y=0.97, font=dict(color="#0f294a", size=14.5)),
                 barmode="group",
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="#f8fafc",
-                height=370,
-                margin=dict(l=46, r=46, t=82, b=36),
+                height=345,
+                margin=dict(l=46, r=46, t=44, b=32),
                 xaxis=dict(showgrid=False, showline=True, linecolor="#0284c7"),
                 yaxis=dict(title=f"Mensual ({sim})", showgrid=True, gridcolor="#e2e8f0", rangemode="nonnegative"),
                 yaxis2=dict(title=f"Acumulado ({sim})", overlaying="y", side="right", showgrid=False, rangemode="nonnegative"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="center", x=0.5, font=dict(size=11)),
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.04,
+                    xanchor="left",
+                    x=0.0,
+                    font=dict(size=11),
+                ),
             )
             st.plotly_chart(fig_mens, use_container_width=True)
 
