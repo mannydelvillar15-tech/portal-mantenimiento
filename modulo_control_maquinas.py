@@ -386,22 +386,36 @@ def render_control_maquinas_tab(
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
             if flota_filt:
                 est_counts = {e: sum(1 for m in flota_filt if m["estado"] == e) for e in db_module.ESTADOS_MAQUINA}
-                labels_e = [k for k, v in est_counts.items() if v > 0]
-                vals_e = [v for v in est_counts.values() if v > 0]
+                labels_e = list(db_module.ESTADOS_MAQUINA)
+                vals_e = [est_counts[k] for k in labels_e]
                 cols_e = [ESTADO_META[k][1] for k in labels_e]
+                activos_slices = sum(1 for v in vals_e if v > 0)
                 fig_est = go.Figure(data=[go.Pie(
                     labels=labels_e,
                     values=vals_e,
                     hole=0.60,
-                    marker=dict(colors=cols_e, line=dict(color="#ffffff", width=2)),
+                    sort=False,
+                    marker=dict(
+                        colors=cols_e,
+                        line=dict(color="#ffffff", width=2 if activos_slices > 1 else 0),
+                    ),
                     textinfo="value+percent",
+                    hovertemplate="<b>%{label}</b><br>Equipos: %{value} (%{percent})<extra></extra>",
                 )])
                 fig_est.update_layout(
                     title=dict(text="<b>Estado Operativo de Flota (En Vivo)</b>", font=dict(color="#0f294a", size=14)),
                     paper_bgcolor="rgba(0,0,0,0)",
-                    height=300,
-                    margin=dict(l=12, r=12, t=48, b=44),
-                    legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=10.5)),
+                    height=330,
+                    margin=dict(l=12, r=12, t=48, b=66),
+                    legend=dict(
+                        orientation="h",
+                        yanchor="top",
+                        y=-0.04,
+                        xanchor="center",
+                        x=0.5,
+                        font=dict(size=10.5),
+                        traceorder="normal",
+                    ),
                     annotations=[dict(
                         text=f"<b>{n_tot}</b><br><span style='font-size:11px;color:#64748b;'>Equipos</span>",
                         x=0.5, y=0.5, showarrow=False, font=dict(size=15, color="#0f294a"),
