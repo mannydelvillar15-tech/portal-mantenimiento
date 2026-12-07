@@ -2146,3 +2146,251 @@ def build_excel_requisicion_repuestos(repuestos_bajos):
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+def build_pdf_acta_resguardo_herramientas(
+    tecnico_info,
+    items_caja,
+    version_acta=1,
+    moneda_sim="$",
+    supervisor_nombre="",
+):
+    """
+    Genera un Acta Formal de Entrega y Resguardo de Caja de Herramientas Fija en PDF
+    lista para imprimir, firmar por el técnico y el supervisor, y volver a subir al portal.
+    """
+    from datetime import datetime as _dt
+    pdf = _SimplePDF()
+    tec_nom = (tecnico_info or {}).get("nombre") or "Técnico de Mantenimiento"
+    cod_emp = (tecnico_info or {}).get("codigo_empleado") or "N/A"
+    esp = (tecnico_info or {}).get("especialidad") or "Mantenimiento"
+    turno = (tecnico_info or {}).get("turno") or "Diurno"
+    f_ing = (tecnico_info or {}).get("fecha_ingreso") or "-"
+    fecha_hoy = _dt.now().strftime("%d/%m/%Y %H:%M")
+
+    pdf.draw_header(
+        "ACTA DE RESGUARDO DE HERRAMIENTAS",
+        f"Dotación Fija Personal de Mantenimiento  |  Emitido: {fecha_hoy}",
+        badge_right=f"FOR-HER-01  v{int(version_acta)}",
+    )
+
+    y = 92
+    # Bloque de datos del técnico
+    total_items = len(items_caja or [])
+    total_unid = sum(float(i.get("cantidad") or 1.0) for i in (items_caja or []))
+    valor_total = sum(float(i.get("cantidad") or 1.0) * float(i.get("valor_unitario") or 0.0) for i in (items_caja or []))
+
+    pdf.rect(36, y, 523, 74, fill="#f8fafc", stroke="#cbd5e1", lw=0.8)
+    pdf.text(46, y + 16, f"Técnico Responsable: {tec_nom}", size=10.5, bold=True, color="#0f172a", max_chars=52)
+    pdf.text(392, y + 16, f"Cód. Empleado: {cod_emp}", size=9.2, bold=True, color="#0284c7", max_chars=24)
+    pdf.text(46, y + 34, f"Especialidad: {esp}   |   Turno: {turno}", size=9.0, color="#334155", max_chars=58)
+    pdf.text(392, y + 34, f"Fecha Ingreso: {f_ing}", size=9.0, color="#334155", max_chars=24)
+    pdf.text(46, y + 52, f"Ítems en Caja Fija: {total_items} ({total_unid:g} pzas/jgos)", size=9.2, bold=True, color="#0f294a")
+    pdf.text(392, y + 52, f"Valor Custodia: {moneda_sim}{valor_total:,.2f}", size=9.5, bold=True, color="#0f294a")
+    pdf.text(46, y + 66, f"Versión de Acta: v{int(version_acta)}   |   Fecha de emisión: {fecha_hoy}", size=8.0, color="#64748b")
+    y += 88
+
+    # Tabla de herramientas asignadas
+    pdf.text(36, y, "1. DETALLE DE HERRAMIENTAS E INSTRUMENTOS ASIGNADOS A CAJA FIJA", size=10.0, bold=True, color="#0f294a")
+    y += 12
+
+    cols_w = [24, 62, 168, 108, 36, 62, 63]
+    headers = ["#", "Código", "Herramienta / Descripción", "Marca / Serie", "Cant.", "Estado", f"Valor ({moneda_sim})"]
+
+    def _draw_table_header(y_pos):
+        pdf.rect(36, y_pos, sum(cols_w), 20, fill="#0f294a")
+        cx = 36
+        for w_c, h_t in zip(cols_w, headers):
+            pdf.text(cx + 4, y_pos + 13, h_t, size=8.0, bold=True, color="#ffffff")
+            cx += w_c
+        return y_pos + 20
+
+    y = _draw_table_header(y)
+    for idx_i, it in enumerate(items_caja or [], start=1):
+        if y > 745:
+            pdf.new_page()
+            pdf.draw_header(
+                "ACTA DE RESGUARDO DE HERRAMIENTAS (CONT.)",
+                f"Técnico: {tec_nom}  |  Versión v{int(version_acta)}",
+                badge_right=f"FOR-HER-01  v{int(version_acta)}",
+            )
+            y = _draw_table_header(92)
+        bg = "#ffffff" if idx_i % 2 == 1 else "#f8fafc"
+        pdf.rect(36, y, sum(cols_w), 19, fill=bg, stroke="#e2e8f0", lw=0.4)
+        cant_v = float(it.get("cantidad") or 1.0)
+        val_sub = cant_v * float(it.get("valor_unitario") or 0.0)
+        mm_s = (it.get("marca_modelo") or "").strip()
+        ser_s = (it.get("num_serie") or "").strip()
+        marca_serie = f"{mm_s} / {ser_s}" if (mm_s and ser_s) else (mm_s or ser_s or "-")
+        vals_r = [
+            str(idx_i),
+            it.get("codigo") or "-",
+            it.get("nombre") or "-",
+            marca_serie,
+            f"{cant_v:g}",
+            it.get("estado") or "Conforme",
+            f"{val_sub:,.2f}",
+        ]
+        max_cs = [4, 12, 34, 21, 7, 13, 12]
+        cx = 36
+        for w_c, v_t, mc in zip(cols_w, vals_r, max_cs):
+            pdf.text(cx + 4, y + 12.5, v_t, size=7.8, color="#1e293b", max_chars=mc)
+            cx += w_c
+        y += 19
+
+    # Fila total valor custodia
+    pdf.rect(36, y, sum(cols_w), 21, fill="#e0f2fe", stroke="#7dd3fc", lw=0.7)
+    pdf.text(44, y + 14, f"TOTAL HERRAMIENTAS BAJO CUSTODIA: {total_items} ítem(s)  ({total_unid:g} unidades)", size=8.5, bold=True, color="#0f294a")
+    pdf.text(432, y + 14, f"TOTAL: {moneda_sim}{valor_total:,.2f}", size=9.0, bold=True, color="#0f294a")
+    y += 32
+
+    # Cláusula de responsabilidad y firmas (saltar página si no hay espacio suficiente)
+    if y > 615:
+        pdf.new_page()
+        pdf.draw_header(
+            "ACTA DE RESGUARDO DE HERRAMIENTAS (FIRMAS)",
+            f"Técnico: {tec_nom}  |  Versión v{int(version_acta)}",
+            badge_right=f"FOR-HER-01  v{int(version_acta)}",
+        )
+        y = 96
+
+    pdf.text(36, y, "2. COMPROMISO DE CUSTODIA, USO Y DEVOLUCIÓN", size=10.0, bold=True, color="#0f294a")
+    y += 13
+    clausula = (
+        f"Yo, {tec_nom}, declaro recibir de conformidad y en buen estado de funcionamiento todas las "
+        "herramientas e instrumentos detallados en la presente acta, asignados de forma fija a mi caja de "
+        "trabajo mientras preste servicios en la empresa. Me comprometo a utilizarlas exclusivamente para "
+        "labores autorizadas, velar por su resguardo, notificar de inmediato cualquier daño por desgaste "
+        "o extravío, someter esta dotación a los arqueos periódicos que realice la Supervisión de "
+        "Mantenimiento y devolverlas íntegramente al momento de cambio de puesto o desvinculación laboral."
+    )
+    pdf.rect(36, y - 4, 523, 76, fill="#f8fafc", stroke="#cbd5e1", lw=0.6)
+    y = pdf.text_wrapped(44, y + 8, clausula, max_chars=96, size=8.3, line_h=11.5, color="#334155")
+    y = max(y + 18, y + 12)
+
+    # Bloques de firma
+    if y > 710:
+        pdf.new_page()
+        y = 70
+
+    pdf.rect(36, y, 250, 76, fill="#ffffff", stroke="#94a3b8", lw=0.8)
+    pdf.text(46, y + 15, "RECIBÍ CONFORME — TÉCNICO RESPONSABLE", size=7.8, bold=True, color="#0f294a")
+    pdf.line(50, y + 48, 270, y + 48, color="#64748b", lw=0.7)
+    pdf.text(46, y + 60, f"Nombre: {tec_nom}", size=8.0, bold=True, color="#1e293b", max_chars=42)
+    pdf.text(46, y + 71, f"Cód. / Documento: {cod_emp}    Fecha: ___/___/______", size=7.5, color="#64748b")
+
+    sup_lbl = supervisor_nombre.strip() or "Supervisor de Mantenimiento"
+    pdf.rect(309, y, 250, 76, fill="#ffffff", stroke="#94a3b8", lw=0.8)
+    pdf.text(319, y + 15, "ENTREGADO Y VERIFICADO POR SUPERVISIÓN", size=7.8, bold=True, color="#0f294a")
+    pdf.line(323, y + 48, 543, y + 48, color="#64748b", lw=0.7)
+    pdf.text(319, y + 60, f"Supervisor: {sup_lbl}", size=8.0, bold=True, color="#1e293b", max_chars=42)
+    pdf.text(319, y + 71, "Firma y Sello    Fecha: ___/___/______", size=7.5, color="#64748b")
+
+    pdf.draw_footer("Control Patrimonial de Herramientas — Conservar copia firmada en el Portal")
+    return pdf.to_bytes()
+
+
+def build_pdf_arqueo_herramientas(arqueo_record, tecnico_info=None, moneda_sim="$"):
+    """Genera un Reporte Formal de Arqueo Periódico de Caja de Herramientas en PDF."""
+    pdf = _SimplePDF()
+    tec_nom = arqueo_record.get("tecnico_nombre") or (tecnico_info or {}).get("nombre") or "Técnico"
+    f_arq = arqueo_record.get("fecha_arqueo") or ""
+    sup = arqueo_record.get("supervisor") or "Supervisor"
+    arq_id = arqueo_record.get("id") or "-"
+
+    pdf.draw_header(
+        "REPORTE DE ARQUEO DE HERRAMIENTAS",
+        f"Auditoría de Caja Fija: {tec_nom}  |  Fecha: {f_arq}",
+        badge_right=f"ARQUEO #{arq_id}",
+    )
+
+    y = 92
+    tot = int(arqueo_record.get("total_revisadas") or 0)
+    ok_c = int(arqueo_record.get("conformes") or 0)
+    desg_c = int(arqueo_record.get("desgaste") or 0)
+    dan_c = int(arqueo_record.get("danadas") or 0)
+    ext_c = int(arqueo_record.get("extraviadas") or 0)
+    cumpl = float(arqueo_record.get("cumplimiento_pct") or 0.0)
+    val_ext = float(arqueo_record.get("valor_extraviado") or 0.0)
+
+    kpis = [
+        ("CUMPLIMIENTO", f"{cumpl:.1f}%", "#059669" if cumpl >= 90 else ("#d97706" if cumpl >= 75 else "#dc2626")),
+        ("CONFORMES / DESG.", f"{ok_c} / {desg_c}", "#0284c7"),
+        ("DAÑADAS", f"{dan_c}", "#d97706" if dan_c > 0 else "#64748b"),
+        ("EXTRAVIADAS", f"{ext_c} ({moneda_sim}{val_ext:,.0f})", "#dc2626" if ext_c > 0 else "#059669"),
+    ]
+    cw = 124
+    for idx_k, (lbl, val, acc) in enumerate(kpis):
+        cx = 36 + idx_k * (cw + 9)
+        pdf.rect(cx, y, cw, 46, fill="#f8fafc", stroke="#cbd5e1", lw=0.7)
+        pdf.rect(cx, y, cw, 3.5, fill=acc)
+        pdf.text(cx + 8, y + 17, lbl, size=7.2, bold=True, color="#64748b")
+        pdf.text(cx + 8, y + 36, val, size=12.0, bold=True, color="#0f172a", max_chars=18)
+    y += 58
+
+    pdf.text(36, y, f"Supervisor Auditor: {sup}   |   Total Herramientas Revisadas: {tot}", size=9.0, bold=True, color="#334155")
+    y += 16
+
+    cols_w = [24, 66, 185, 36, 86, 126]
+    headers = ["#", "Código", "Herramienta", "Cant.", "Estado Hallado", "Observación"]
+
+    def _draw_hdr(y_p):
+        pdf.rect(36, y_p, sum(cols_w), 20, fill="#0f294a")
+        cx = 36
+        for w_c, h_t in zip(cols_w, headers):
+            pdf.text(cx + 4, y_p + 13, h_t, size=8.0, bold=True, color="#ffffff")
+            cx += w_c
+        return y_p + 20
+
+    y = _draw_hdr(y)
+    for idx_r, row_d in enumerate(arqueo_record.get("detalle") or [], start=1):
+        if y > 745:
+            pdf.new_page()
+            y = _draw_hdr(52)
+        bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
+        est_h = row_d.get("estado_hallado") or "Conforme"
+        if est_h == "Extraviada":
+            bg = "#fef2f2"
+        elif est_h == "Dañada":
+            bg = "#fffbeb"
+        pdf.rect(36, y, sum(cols_w), 19, fill=bg, stroke="#e2e8f0", lw=0.4)
+        col_est = "#dc2626" if est_h == "Extraviada" else ("#d97706" if est_h in ("Dañada", "Desgaste normal") else "#059669")
+        vals_r = [
+            str(idx_r),
+            row_d.get("codigo") or "-",
+            row_d.get("nombre") or "-",
+            f"{float(row_d.get('cantidad') or 1.0):g}",
+            est_h,
+            row_d.get("nota") or "-",
+        ]
+        max_cs = [4, 12, 36, 7, 16, 25]
+        cx = 36
+        for ci, (w_c, v_t, mc) in enumerate(zip(cols_w, vals_r, max_cs)):
+            pdf.text(cx + 4, y + 12.5, v_t, size=7.8, bold=(ci == 4), color=(col_est if ci == 4 else "#1e293b"), max_chars=mc)
+            cx += w_c
+        y += 19
+
+    y += 14
+    if arqueo_record.get("observaciones"):
+        pdf.text(36, y, "OBSERVACIONES GENERALES DEL ARQUEO:", size=9.2, bold=True, color="#0f294a")
+        y += 13
+        y = pdf.text_wrapped(36, y, arqueo_record["observaciones"], max_chars=96, size=8.4, line_h=12)
+        y += 12
+
+    if y > 720:
+        pdf.new_page()
+        y = 70
+
+    pdf.rect(36, y, 250, 62, fill="#f8fafc", stroke="#94a3b8", lw=0.7)
+    pdf.text(46, y + 15, "SUPERVISOR AUDITOR", size=7.8, bold=True, color="#64748b")
+    pdf.line(48, y + 42, 270, y + 42, color="#64748b", lw=0.6)
+    pdf.text(46, y + 54, f"{sup}  ({f_arq})", size=8.0, color="#1e293b", max_chars=42)
+
+    pdf.rect(309, y, 250, 62, fill="#f8fafc", stroke="#94a3b8", lw=0.7)
+    pdf.text(319, y + 15, "CONFORMIDAD TÉCNICO AUDITADO", size=7.8, bold=True, color="#64748b")
+    pdf.line(321, y + 42, 543, y + 42, color="#64748b", lw=0.6)
+    pdf.text(319, y + 54, tec_nom, size=8.0, color="#1e293b", max_chars=42)
+
+    pdf.draw_footer("Reporte de Arqueo de Herramientas — Portal Inteligente de Mantenimiento")
+    return pdf.to_bytes()
+

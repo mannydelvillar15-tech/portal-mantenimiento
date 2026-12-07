@@ -10,6 +10,7 @@ Contiene 3 vistas listas para integrar en app.py:
 
 from __future__ import annotations
 
+import base64
 import html
 from datetime import date, datetime
 import pandas as pd
@@ -247,28 +248,20 @@ def render_empieza_aqui_tab(
 
 
 # ==============================================================================
-# 2. PESTAÑA: 🧰 CONTROL DE HERRAMIENTAS E INSTRUMENTOS DE TALLER
+# 2. PESTAÑA: 🧰 CONTROL DE HERRAMIENTAS (ALMACÉN + CAJAS FIJAS + ARQUEOS)
 # ==============================================================================
 
-def render_control_herramientas_tab(
-    db_module,
-    logic_module,
-    charts_module=None,
-    is_admin: bool = False,
-    can_edit: bool = False,
-    user: dict | None = None,
-) -> None:
-    st.subheader("🧰 Control de Herramientas e Instrumentos de Taller")
+def _estado_caja_badge(estado: str) -> str:
+    mapa = {
+        "Conforme": "🟢 Conforme",
+        "Desgaste normal": "🟡 Desgaste normal",
+        "Dañada": "🔧 Dañada",
+        "Extraviada": "🔴 Extraviada",
+    }
+    return mapa.get(estado, estado)
 
-    if st.session_state.get("ch_feedback_msg"):
-        st.success(st.session_state.pop("ch_feedback_msg"))
-    if st.session_state.get("ch_error_msg"):
-        st.error(st.session_state.pop("ch_error_msg"))
 
-    hoy = date.today()
-    herr_all = db_module.get_herramientas_inventario()
-    tecs_act = [t["nombre"] for t in db_module.get_tecnicos_planta(solo_activos=True)]
-
+def _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act):
     # Calcular estado de calibración por herramienta
     cal_venc = 0
     cal_prox = 0
@@ -392,7 +385,7 @@ def render_control_herramientas_tab(
     # Tabla de inventario
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown(f"**📋 Inventario de Herramientas e Instrumentos ({len(herr_filt)})**")
+        st.markdown(f"**📋 Inventario de Herramientas e Instrumentos Compartidos ({len(herr_filt)})**")
         if herr_filt:
             df_h = pd.DataFrame([
                 {
@@ -411,9 +404,9 @@ def render_control_herramientas_tab(
             st.dataframe(df_h, use_container_width=True, hide_index=True)
             if charts_module is not None:
                 st.download_button(
-                    "📥 Exportar Inventario de Herramientas a Excel (.xlsx)",
+                    "📥 Exportar Inventario de Almacén a Excel (.xlsx)",
                     data=charts_module.build_excel_buffer(list(df_h.columns), df_h.values.tolist(), "Herramientas"),
-                    file_name="Control_Herramientas_Taller.xlsx",
+                    file_name="Control_Herramientas_Almacen.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True,
                     key="ch_dl_xlsx",
@@ -422,11 +415,11 @@ def render_control_herramientas_tab(
             st.info("No hay herramientas que coincidan con los filtros seleccionados.")
 
     # Pestañas inferiores: Alta/Edición e Historial
-    tab_adm, tab_hist = st.tabs(["➕ Alta / Edición de Herramienta", "📜 Historial de Préstamos y Movimientos"])
+    tab_adm, tab_hist = st.tabs(["➕ Alta / Edición en Almacén", "📜 Historial de Préstamos y Movimientos"])
 
     with tab_adm:
         if not is_admin:
-            st.info("🔒 Solo los Administradores pueden dar de alta, editar o eliminar herramientas del inventario.")
+            st.info("🔒 Solo los Administradores pueden dar de alta, editar o eliminar herramientas del almacén.")
         else:
             modo_h = st.radio("Acción", ["Nueva Herramienta", "Editar Existente"], horizontal=True, key="ch_adm_modo")
             edit_obj = None
@@ -515,6 +508,554 @@ def render_control_herramientas_tab(
             st.dataframe(df_mv, use_container_width=True, hide_index=True)
         else:
             st.caption("Aún no se han registrado préstamos ni devoluciones de herramientas.")
+
+
+def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim):
+    tecs_all = db_module.get_tecnicos_planta(solo_activos=False)
+    if not tecs_all:
+        st.info("Primero registra al menos un técnico en **👷 Control de Personal** o **➕ Activo/Área → 👷 Técnicos**.")
+        return
+
+    resumen = db_module.get_resumen_cajas_tecnicos()
+    tot_herr_cajas = sum(r["total_herramientas"] for r in resumen)
+    val_tot_cajas = sum(r["valor_custodia"] for r in resumen)
+    n_firmadas_ok = sum(1 for r in resumen if r["codigo_firma"] == "vigente")
+    n_pend_firma = sum(1 for r in resumen if r["codigo_firma"] in ("pendiente", "desactualizada"))
+    n_ext_tot = sum(r["n_extraviadas"] for r in resumen)
+
+    kpi_c = [
+        ("🧰 Herramientas en Cajas Fijas", f"{tot_herr_cajas}", f"En {sum(1 for r in resumen if r['total_herramientas']>0)} técnico(s)", "#0f294a"),
+        ("💰 Valor Total Bajo Custodia", f"{moneda_sim}{val_tot_cajas:,.2f}", "Patrimonio asignado a cajas", "#0284c7"),
+        ("✍️ Actas Firmadas al Día", f"{n_firmadas_ok}", f"{n_pend_firma} pendiente(s) / por re-firmar", "#059669" if n_pend_firma == 0 else "#d97706"),
+        ("🚨 Extraviadas en Cajas", f"{n_ext_tot}", "Detectadas en arqueos", "#dc2626" if n_ext_tot > 0 else "#059669"),
+    ]
+    cards_html = "".join(
+        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+        f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
+        f'<div style="color:#0f172a; font-size:1.4rem; font-weight:800; line-height:1.15;">{val}</div>'
+        f'<div style="color:{col}; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
+        f'</div>'
+        for lbl, val, sub, col in kpi_c
+    )
+    st.markdown(
+        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # Resumen global por técnico
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown("**👷 Resumen de Cajas Fijas, Actas de Responsabilidad y Último Arqueo**")
+        df_res = pd.DataFrame([
+            {
+                "Técnico": r["tecnico"],
+                "Especialidad": r["especialidad"],
+                "Herramientas": r["total_herramientas"],
+                f"Valor Custodia ({moneda_sim})": r["valor_custodia"],
+                "Estado Acta Firmada": r["estado_firma"],
+                "Último Arqueo": r["ultimo_arqueo_lbl"],
+                "Novedades": f"🔴 {r['n_extraviadas']} ext." if r["n_extraviadas"] else (f"🔧 {r['n_danadas']} dañ." if r["n_danadas"] else "🟢 OK"),
+            }
+            for r in resumen
+        ])
+        st.dataframe(df_res, use_container_width=True, hide_index=True)
+
+    # Selector de técnico para gestionar su caja fija y acta
+    st.markdown("---")
+    tecs_map = {int(t["id"]): t for t in tecs_all}
+    res_by_tid = {int(r["tecnico_id"]): r for r in resumen}
+
+    sel_tid = st.selectbox(
+        "👤 Selecciona el Técnico para gestionar su Caja Fija y Acta de Responsabilidad",
+        list(tecs_map.keys()),
+        format_func=lambda tid: f"👷 {tecs_map[tid]['nombre']} — {tecs_map[tid]['especialidad']} ({res_by_tid[tid]['total_herramientas']} herr. • {res_by_tid[tid]['estado_firma']})",
+        key="caja_sel_tid",
+    )
+    tec_sel = tecs_map[sel_tid]
+    res_sel = res_by_tid[sel_tid]
+    items_caja = db_module.get_caja_herramientas_tecnico(tecnico_id=sel_tid, solo_activas=True)
+    actas_tec = db_module.get_actas_caja_tecnico(tecnico_id=sel_tid, incluir_contenido=False)
+
+    # Banner de estado de firma de la caja seleccionada
+    cod_f = res_sel["codigo_firma"]
+    if cod_f == "vigente":
+        av = res_sel["acta_vigente"]
+        st.success(
+            f"✅ **Acta de Responsabilidad Vigente y Firmada (`v{av['version_num']}`)** — "
+            f"Subida el `{av['fecha_subida']}` por **{av.get('subido_por') or 'Administración'}** (`{av['nombre_archivo']}`). "
+            "Todas las herramientas actuales de la caja están cubiertas."
+        )
+    elif cod_f == "desactualizada":
+        av = res_sel["acta_vigente"]
+        st.warning(
+            f"⚠️ **Caja modificada desde la última firma (`v{av['version_num']}`)** — "
+            "Se añadieron, editaron o retiraron herramientas después del último documento firmado. "
+            f"Descarga abajo el **Acta v{av['version_num'] + 1}** en PDF para que **{tec_sel['nombre']}** la firme nuevamente y súbela aquí (la `v{av['version_num']}` se conservará en el historial)."
+        )
+    elif cod_f == "pendiente":
+        st.error(
+            f"🔴 **Pendiente de Acta Firmada** — **{tec_sel['nombre']}** tiene **{len(items_caja)} herramienta(s)** asignadas sin documento de responsabilidad cargado. "
+            "Descarga el PDF abajo, recaba su firma y súbelo escaneado o en foto."
+        )
+    else:
+        st.info(f"🧰 La caja fija de **{tec_sel['nombre']}** aún no tiene herramientas asignadas. Añádelas manualmente o carga el kit básico en 1 clic.")
+
+    # Listado de herramientas en la caja del técnico
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        h_top1, h_top2 = st.columns([2.2, 1.1], vertical_alignment="center")
+        h_top1.markdown(
+            f"**🧰 Herramientas en Caja Fija de {tec_sel['nombre']}** "
+            f"(`{len(items_caja)}` ítems • Valor: **{moneda_sim}{res_sel['valor_custodia']:,.2f}**)"
+        )
+        if not items_caja and can_edit:
+            if h_top2.button("⚡ Cargar Kit Básico (8 herr.)", type="primary", use_container_width=True, key=f"btn_kit_{sel_tid}"):
+                ok_k, msg_k = db_module.cargar_kit_basico_caja_tecnico(sel_tid, tec_sel["nombre"])
+                if ok_k:
+                    st.session_state["ch_feedback_msg"] = f"✅ {msg_k}"
+                    st.rerun()
+
+        if items_caja:
+            df_c = pd.DataFrame([
+                {
+                    "Código": i["codigo"] or "-",
+                    "Herramienta": i["nombre"],
+                    "Categoría": i["categoria"],
+                    "Marca / Modelo": i.get("marca_modelo") or "-",
+                    "N.º Serie": i.get("num_serie") or "-",
+                    "Cant.": i["cantidad"],
+                    "Estado": _estado_caja_badge(i["estado"]),
+                    f"Valor Unit. ({moneda_sim})": i["valor_unitario"],
+                    f"Subtotal ({moneda_sim})": i["valor_subtotal"],
+                    "Entrega": i.get("fecha_entrega") or "-",
+                }
+                for i in items_caja
+            ])
+            st.dataframe(df_c, use_container_width=True, hide_index=True)
+
+            if charts_module is not None:
+                st.download_button(
+                    f"📥 Exportar Caja de {tec_sel['nombre']} a Excel (.xlsx)",
+                    data=charts_module.build_excel_buffer(list(df_c.columns), df_c.values.tolist(), "Caja_Fija"),
+                    file_name=f"Caja_Herramientas_{tec_sel['nombre'].replace(' ', '_')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key=f"dl_caja_xlsx_{sel_tid}",
+                )
+
+    # Añadir / Editar / Quitar herramienta de la caja fija
+    if can_edit:
+        with st.expander("➕ Añadir, Editar o Quitar Herramientas de esta Caja Fija", expanded=(len(items_caja) == 0)):
+            modo_c = st.radio(
+                "Operación en Caja",
+                ["➕ Añadir Herramienta", "✏️ Editar / Quitar Existente"],
+                horizontal=True,
+                key=f"caja_modo_{sel_tid}",
+            )
+            ed_it = None
+            if modo_c == "✏️ Editar / Quitar Existente":
+                if not items_caja:
+                    st.caption("No hay herramientas en esta caja para editar.")
+                else:
+                    it_map = {i["id"]: i for i in items_caja}
+                    sel_iid = st.selectbox(
+                        "Selecciona la herramienta",
+                        list(it_map.keys()),
+                        format_func=lambda iid: f"{it_map[iid]['codigo']} — {it_map[iid]['nombre']} ({_estado_caja_badge(it_map[iid]['estado'])})",
+                        key=f"caja_sel_ed_{sel_tid}",
+                    )
+                    ed_it = it_map[sel_iid]
+
+            if modo_c == "➕ Añadir Herramienta" or ed_it is not None:
+                sk = f"{sel_tid}_ed_{ed_it['id']}" if ed_it else f"{sel_tid}_new"
+                c1, c2, c3 = st.columns([0.85, 1.85, 1.3])
+                in_ccod = c1.text_input("Código (opc.)", value=ed_it["codigo"] if ed_it else f"T{sel_tid:02d}-{len(items_caja)+1:02d}", key=f"cj_cod_{sk}")
+                in_cnom = c2.text_input("Herramienta / Descripción *", value=ed_it["nombre"] if ed_it else "", placeholder="Ej. Pinza Pelacables Automática", key=f"cj_nom_{sk}")
+                cat_i = db_module.CATEGORIAS_HERRAMIENTAS.index(ed_it["categoria"]) if (ed_it and ed_it["categoria"] in db_module.CATEGORIAS_HERRAMIENTAS) else 2
+                in_ccat = c3.selectbox("Categoría", db_module.CATEGORIAS_HERRAMIENTAS, index=cat_i, key=f"cj_cat_{sk}")
+
+                c4, c5, c6, c7 = st.columns([1.2, 1.0, 0.7, 0.9])
+                in_cmm = c4.text_input("Marca / Modelo", value=ed_it.get("marca_modelo", "") if ed_it else "", placeholder="Ej. Knipex / Stanley", key=f"cj_mm_{sk}")
+                in_cser = c5.text_input("N.º de Serie", value=ed_it.get("num_serie", "") if ed_it else "", key=f"cj_ser_{sk}")
+                in_ccant = c6.number_input("Cant.", min_value=0.5, step=1.0, value=float(ed_it["cantidad"]) if ed_it else 1.0, key=f"cj_cnt_{sk}")
+                in_cval = c7.number_input(f"Valor Unit. ({moneda_sim})", min_value=0.0, step=5.0, value=float(ed_it["valor_unitario"]) if ed_it else 0.0, key=f"cj_val_{sk}")
+
+                c8, c9, c10 = st.columns([1.0, 1.0, 1.6])
+                est_i = db_module.ESTADOS_CAJA_HERRAMIENTA.index(ed_it["estado"]) if (ed_it and ed_it["estado"] in db_module.ESTADOS_CAJA_HERRAMIENTA) else 0
+                in_cest = c8.selectbox("Estado", db_module.ESTADOS_CAJA_HERRAMIENTA, index=est_i, key=f"cj_est_{sk}")
+                in_cfen = c9.text_input("Fecha Entrega (YYYY-MM-DD)", value=ed_it.get("fecha_entrega", hoy.strftime("%Y-%m-%d")) if ed_it else hoy.strftime("%Y-%m-%d"), key=f"cj_fen_{sk}")
+                in_cnot = c10.text_input("Notas / Observaciones", value=ed_it.get("notas", "") if ed_it else "", key=f"cj_not_{sk}")
+
+                b1, b2 = st.columns([2.2, 0.9])
+                if b1.button("💾 Guardar en Caja Fija", type="primary", use_container_width=True, key=f"cj_sv_{sk}"):
+                    ok_ci, msg_ci = db_module.save_item_caja_herramienta({
+                        "tecnico_id": sel_tid,
+                        "tecnico_nombre": tec_sel["nombre"],
+                        "codigo": in_ccod,
+                        "nombre": in_cnom,
+                        "categoria": in_ccat,
+                        "marca_modelo": in_cmm,
+                        "num_serie": in_cser,
+                        "cantidad": in_ccant,
+                        "estado": in_cest,
+                        "valor_unitario": in_cval,
+                        "fecha_entrega": in_cfen,
+                        "notas": in_cnot,
+                    }, item_id=ed_it["id"] if ed_it else None)
+                    if ok_ci:
+                        st.session_state["ch_feedback_msg"] = f"✅ {msg_ci}"
+                        st.rerun()
+                    else:
+                        st.error(msg_ci)
+                if ed_it and b2.button("🗑️ Quitar de la Caja", use_container_width=True, key=f"cj_dl_{sk}"):
+                    db_module.delete_item_caja_herramienta(ed_it["id"])
+                    st.session_state["ch_feedback_msg"] = f"🗑️ Se retiró '{ed_it['nombre']}' de la caja de {tec_sel['nombre']}."
+                    st.rerun()
+
+    # =========================================================================
+    # BLOQUE DOCUMENTO DE RESPONSABILIDAD (DESCARGAR PDF -> FIRMAR -> SUBIR)
+    # =========================================================================
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown(f"**📄 Documento de Responsabilidad (Acta de Resguardo) — {tec_sel['nombre']}**")
+
+        av_cur = res_sel["acta_vigente"]
+        if cod_f == "vigente" and av_cur:
+            ver_pdf = av_cur["version_num"]
+        elif av_cur:
+            ver_pdf = av_cur["version_num"] + 1
+        else:
+            ver_pdf = 1
+
+        col_doc1, col_doc2 = st.columns([1.05, 1.35], gap="medium")
+
+        with col_doc1:
+            st.markdown(f"**1. Descargar Acta para Firma (`v{ver_pdf}`)**")
+            st.caption(
+                "Descarga el listado completo con cláusula de custodia y bloques de firma. "
+                "Una vez firmada por el técnico y el supervisor, súbela en el paso 2."
+            )
+            if items_caja and charts_module is not None:
+                pdf_acta_bytes = charts_module.build_pdf_acta_resguardo_herramientas(
+                    tecnico_info=tec_sel,
+                    items_caja=items_caja,
+                    version_acta=ver_pdf,
+                    moneda_sim=moneda_sim,
+                    supervisor_nombre=(user or {}).get("name", ""),
+                )
+                st.download_button(
+                    f"📥 Descargar Acta de Resguardo PDF (v{ver_pdf})",
+                    data=pdf_acta_bytes,
+                    file_name=f"Acta_Resguardo_{tec_sel['nombre'].replace(' ', '_')}_v{ver_pdf}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key=f"dl_acta_pdf_{sel_tid}_{ver_pdf}",
+                )
+            else:
+                st.button(
+                    "📥 Descargar Acta de Resguardo PDF",
+                    disabled=True,
+                    use_container_width=True,
+                    help="Asigna primero al menos una herramienta a esta caja",
+                    key=f"dl_acta_pdf_dis_{sel_tid}",
+                )
+
+        with col_doc2:
+            st.markdown("**2. Cargar Documento Firmado (PDF o Foto)**")
+            if not can_edit:
+                st.info("🔒 Solo Mantenimiento o Administración puede subir documentos firmados.")
+            else:
+                up_acta = st.file_uploader(
+                    "Sube el acta escaneada (PDF) o foto desde celular (JPG/PNG — máx. 5 MB)",
+                    type=["pdf", "png", "jpg", "jpeg"],
+                    key=f"up_acta_file_{sel_tid}",
+                )
+                nota_acta = st.text_input(
+                    "Nota de entrega / actualización (opcional)",
+                    placeholder="Ej. Entrega inicial de ingreso / Se agregó pinza amperimétrica",
+                    key=f"up_acta_nota_{sel_tid}",
+                )
+                if st.button(
+                    "💾 Guardar Documento Firmado en el Portal",
+                    type="primary",
+                    disabled=(up_acta is None or not items_caja),
+                    use_container_width=True,
+                    key=f"btn_save_acta_{sel_tid}",
+                ):
+                    ok_a, msg_a = db_module.guardar_acta_firmada_caja(
+                        tecnico_id=sel_tid,
+                        tecnico_nombre=tec_sel["nombre"],
+                        nombre_archivo=up_acta.name,
+                        mime_type=up_acta.type or "application/pdf",
+                        file_bytes=up_acta.getvalue(),
+                        subido_por=(user or {}).get("name", ""),
+                        notas=nota_acta,
+                    )
+                    if ok_a:
+                        st.session_state["ch_feedback_msg"] = f"✅ {msg_a}"
+                        st.rerun()
+                    else:
+                        st.error(msg_a)
+
+        # Visualización / Descarga del Acta Firmada Vigente y Versiones Anteriores
+        if actas_tec:
+            st.divider()
+            acta_top_meta = actas_tec[0]
+            acta_top_full = db_module.get_acta_caja_por_id(acta_top_meta["id"])
+            if acta_top_full and acta_top_full.get("contenido_b64"):
+                raw_bytes = base64.b64decode(acta_top_full["contenido_b64"])
+                vc1, vc2 = st.columns([2.2, 1.1], vertical_alignment="center")
+                vc1.markdown(
+                    f"📎 **Última Acta Firmada Guardada (`v{acta_top_full['version_num']}`):** "
+                    f"`{acta_top_full['nombre_archivo']}` • Subida: `{acta_top_full['fecha_subida']}` "
+                    f"• {acta_top_full['total_items']} herr. ({moneda_sim}{float(acta_top_full['valor_total']):,.2f})"
+                    + (f"  \n_{acta_top_full['notas']}_" if acta_top_full.get("notas") else "")
+                )
+                vc2.download_button(
+                    f"⬇️ Descargar Firmada (v{acta_top_full['version_num']})",
+                    data=raw_bytes,
+                    file_name=acta_top_full["nombre_archivo"],
+                    mime=acta_top_full.get("mime_type") or "application/pdf",
+                    use_container_width=True,
+                    key=f"dl_signed_top_{acta_top_full['id']}",
+                )
+                if str(acta_top_full.get("mime_type") or "").startswith("image/"):
+                    with st.expander("🖼️ Ver vista previa del documento firmado", expanded=False):
+                        st.image(raw_bytes, caption=f"Acta firmada v{acta_top_full['version_num']} — {tec_sel['nombre']}", use_container_width=True)
+
+            if len(actas_tec) > 1:
+                with st.expander(f"📚 Historial de Actas Anteriores ({len(actas_tec) - 1} versión(es) previa(s))", expanded=False):
+                    for ac_old in actas_tec[1:]:
+                        ac_full = db_module.get_acta_caja_por_id(ac_old["id"])
+                        oc1, oc2, oc3 = st.columns([2.6, 1.0, 0.5], vertical_alignment="center")
+                        oc1.markdown(
+                            f"• **v{ac_old['version_num']}** — `{ac_old['nombre_archivo']}` ({ac_old['fecha_subida']}) "
+                            f"• {ac_old['total_items']} herr. • {moneda_sim}{ac_old['valor_total']:,.2f}"
+                        )
+                        if ac_full and ac_full.get("contenido_b64"):
+                            oc2.download_button(
+                                "⬇️ Descargar",
+                                data=base64.b64decode(ac_full["contenido_b64"]),
+                                file_name=ac_full["nombre_archivo"],
+                                mime=ac_full.get("mime_type") or "application/pdf",
+                                use_container_width=True,
+                                key=f"dl_signed_old_{ac_old['id']}",
+                            )
+                        if is_admin and oc3.button("🗑️", key=f"del_acta_old_{ac_old['id']}", help="Eliminar versión histórica"):
+                            db_module.delete_acta_caja(ac_old["id"])
+                            st.rerun()
+
+
+def _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim):
+    tecs_all = db_module.get_tecnicos_planta(solo_activos=False)
+    if not tecs_all:
+        st.info("No hay técnicos registrados todavía.")
+        return
+
+    tecs_map = {int(t["id"]): t for t in tecs_all}
+
+    # --- 1. FORMULARIO DE NUEVO ARQUEO PERIÓDICO ---
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        st.markdown("**📋 Realizar Nuevo Arqueo / Auditoría de Caja de Herramientas**")
+        st.caption(
+            "Selecciona el técnico para cargar automáticamente todas las herramientas fijas bajo su custodia, "
+            "confirma su estado físico uno por uno y guarda el registro auditable."
+        )
+
+        sel_tid_arq = st.selectbox(
+            "👷 Técnico a Auditar",
+            list(tecs_map.keys()),
+            format_func=lambda tid: f"👷 {tecs_map[tid]['nombre']} ({tecs_map[tid]['especialidad']})",
+            key="arq_sel_tid",
+        )
+        tec_arq = tecs_map[sel_tid_arq]
+        items_arq = db_module.get_caja_herramientas_tecnico(tecnico_id=sel_tid_arq, solo_activas=True)
+
+        if not items_arq:
+            st.warning(f"La caja fija de **{tec_arq['nombre']}** no tiene herramientas asignadas. Agrégalas en la pestaña **🧰 Cajas Fijas por Técnico y Actas**.")
+        elif not can_edit:
+            st.info("🔒 Solo Supervisión de Mantenimiento o Administración puede registrar arqueos.")
+        else:
+            st.markdown(f"**Verificación Física ({len(items_arq)} herramienta(s) en caja de {tec_arq['nombre']}):**")
+            detalle_form = []
+            for idx_i, it in enumerate(items_arq):
+                iid = it["id"]
+                rc1, rc2, rc3 = st.columns([2.3, 1.15, 1.35], vertical_alignment="center")
+                mm_t = f" — _{it['marca_modelo']}_" if it.get("marca_modelo") else ""
+                rc1.markdown(
+                    f"**{idx_i + 1}. `{it['codigo']}` {it['nombre']}**{mm_t} "
+                    f"(Cant: `{it['cantidad']:g}` • Valor: `{moneda_sim}{it['valor_subtotal']:,.2f}`)"
+                )
+                cur_est = it.get("estado") if it.get("estado") in db_module.ESTADOS_CAJA_HERRAMIENTA else "Conforme"
+                est_sel = rc2.selectbox(
+                    "Estado",
+                    db_module.ESTADOS_CAJA_HERRAMIENTA,
+                    index=db_module.ESTADOS_CAJA_HERRAMIENTA.index(cur_est),
+                    format_func=_estado_caja_badge,
+                    label_visibility="collapsed",
+                    key=f"arq_est_{sel_tid_arq}_{iid}",
+                )
+                nota_i = rc3.text_input(
+                    "Nota",
+                    placeholder="Observación (opc.)...",
+                    label_visibility="collapsed",
+                    key=f"arq_nt_{sel_tid_arq}_{iid}",
+                )
+                detalle_form.append({
+                    "item_id": iid,
+                    "codigo": it["codigo"],
+                    "nombre": it["nombre"],
+                    "cantidad": it["cantidad"],
+                    "valor_unitario": it["valor_unitario"],
+                    "estado_hallado": est_sel,
+                    "nota": nota_i.strip(),
+                })
+
+            st.divider()
+            obs_gen_arq = st.text_area(
+                "Observaciones Generales del Arqueo / Compromisos de Reposición",
+                placeholder="Ej. Caja ordenada y limpia. Se aprueba reposición de destornillador plano por desgaste normal...",
+                height=72,
+                key=f"arq_obs_{sel_tid_arq}",
+            )
+            ac1, ac2 = st.columns([1.8, 1.2], vertical_alignment="center")
+            chk_upd_est = ac1.checkbox(
+                "Actualizar automáticamente el estado de cada herramienta en la caja con este arqueo",
+                value=True,
+                key=f"arq_upd_{sel_tid_arq}",
+            )
+            if ac2.button("✅ Guardar Arqueo Periódico", type="primary", use_container_width=True, key=f"btn_save_arq_{sel_tid_arq}"):
+                ok_aq, msg_aq, _ = db_module.registrar_arqueo_caja(
+                    tecnico_id=sel_tid_arq,
+                    tecnico_nombre=tec_arq["nombre"],
+                    supervisor=(user or {}).get("name", "Supervisor"),
+                    detalle_lista=detalle_form,
+                    observaciones=obs_gen_arq,
+                    actualizar_estados_caja=chk_upd_est,
+                )
+                if ok_aq:
+                    st.session_state["ch_feedback_msg"] = f"✅ {msg_aq}"
+                    st.rerun()
+                else:
+                    st.error(msg_aq)
+
+    # --- 2. HISTORIAL DE ARQUEOS REALIZADOS ---
+    arqueos_all = db_module.get_arqueos_caja(limite=100)
+    with st.container(border=True):
+        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+        hf1, hf2 = st.columns([2.0, 1.2], vertical_alignment="center")
+        hf1.markdown(f"**📜 Historial de Arqueos Realizados ({len(arqueos_all)})**")
+        tecs_arq_opts = ["Todos"] + sorted(list({a["tecnico_nombre"] for a in arqueos_all}))
+        flt_t_arq = hf2.selectbox("Filtrar por técnico", tecs_arq_opts, label_visibility="collapsed", key="arq_hist_flt")
+
+        arq_vis = [a for a in arqueos_all if flt_t_arq == "Todos" or a["tecnico_nombre"] == flt_t_arq]
+        if arq_vis:
+            df_aq = pd.DataFrame([
+                {
+                    "ID": f"ARQ-{a['id']}",
+                    "Fecha": a["fecha_arqueo"],
+                    "Técnico": a["tecnico_nombre"],
+                    "Supervisor": a["supervisor"] or "-",
+                    "Revisadas": a["total_revisadas"],
+                    "Conformes": a["conformes"],
+                    "Desgaste": a["desgaste"],
+                    "Dañadas": a["danadas"],
+                    "Extraviadas": a["extraviadas"],
+                    "Cumplimiento": f"{a['cumplimiento_pct']:.1f}%",
+                    f"Valor Extrav. ({moneda_sim})": a["valor_extraviado"],
+                }
+                for a in arq_vis
+            ])
+            st.dataframe(df_aq, use_container_width=True, hide_index=True)
+
+            if charts_module is not None:
+                st.download_button(
+                    "📥 Exportar Historial de Arqueos a Excel (.xlsx)",
+                    data=charts_module.build_excel_buffer(list(df_aq.columns), df_aq.values.tolist(), "Arqueos_Herramientas"),
+                    file_name="Historial_Arqueos_Herramientas.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="dl_arq_xlsx",
+                )
+
+            st.markdown("**🔎 Detalle y Reporte PDF por Arqueo:**")
+            for a_rec in arq_vis[:15]:
+                ico_a = "🔴" if a_rec["extraviadas"] > 0 else ("🟡" if a_rec["danadas"] > 0 else "🟢")
+                with st.expander(
+                    f"{ico_a} ARQ-{a_rec['id']} • {a_rec['fecha_arqueo']} — {a_rec['tecnico_nombre']} "
+                    f"({a_rec['cumplimiento_pct']:.1f}% • {a_rec['extraviadas']} ext. / {a_rec['danadas']} dañ.)",
+                    expanded=False,
+                ):
+                    if a_rec.get("observaciones"):
+                        st.caption(f"📝 **Observaciones:** {a_rec['observaciones']}")
+                    if a_rec.get("detalle"):
+                        df_det = pd.DataFrame([
+                            {
+                                "Código": d.get("codigo", "-"),
+                                "Herramienta": d.get("nombre", "-"),
+                                "Cant.": d.get("cantidad", 1),
+                                "Estado Hallado": _estado_caja_badge(d.get("estado_hallado", "Conforme")),
+                                "Observación": d.get("nota") or "-",
+                            }
+                            for d in a_rec["detalle"]
+                        ])
+                        st.dataframe(df_det, use_container_width=True, hide_index=True)
+                    if charts_module is not None:
+                        pdf_aq = charts_module.build_pdf_arqueo_herramientas(
+                            a_rec,
+                            tecnico_info=tecs_map.get(int(a_rec["tecnico_id"])),
+                            moneda_sim=moneda_sim,
+                        )
+                        st.download_button(
+                            f"📥 Descargar Reporte de Arqueo PDF (ARQ-{a_rec['id']})",
+                            data=pdf_aq,
+                            file_name=f"Arqueo_{a_rec['id']}_{a_rec['tecnico_nombre'].replace(' ', '_')}.pdf",
+                            mime="application/pdf",
+                            use_container_width=True,
+                            key=f"dl_arq_pdf_{a_rec['id']}",
+                        )
+        else:
+            st.caption("Aún no se han registrado arqueos periódicos de cajas de herramientas.")
+
+
+def render_control_herramientas_tab(
+    db_module,
+    logic_module,
+    charts_module=None,
+    is_admin: bool = False,
+    can_edit: bool = False,
+    user: dict | None = None,
+) -> None:
+    st.subheader("🧰 Control de Herramientas e Instrumentos de Taller")
+
+    if st.session_state.get("ch_feedback_msg"):
+        st.success(st.session_state.pop("ch_feedback_msg"))
+    if st.session_state.get("ch_error_msg"):
+        st.error(st.session_state.pop("ch_error_msg"))
+
+    hoy = date.today()
+    herr_all = db_module.get_herramientas_inventario()
+    tecs_act = [t["nombre"] for t in db_module.get_tecnicos_planta(solo_activos=True)]
+    pres_cur = db_module.get_presupuesto_anio(str(hoy.year))
+    moneda_sim = pres_cur.get("simbolo") or "$"
+
+    tab_alm, tab_cajas, tab_arq = st.tabs([
+        "🏬 Almacén y Préstamos Temporales",
+        "🧰 Cajas Fijas por Técnico y Actas",
+        "📋 Arqueos Periódicos (Auditoría)",
+    ])
+
+    with tab_alm:
+        _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act)
+
+    with tab_cajas:
+        _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim)
+
+    with tab_arq:
+        _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim)
 
 
 # ==============================================================================
