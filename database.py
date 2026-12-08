@@ -1157,6 +1157,8 @@ def _migrar_columnas_tecnicos(c, db_type):
         ("fecha_ingreso", "TEXT", "''"),
         ("certificaciones_json", "TEXT", "'[]'"),
         ("tarifa_hora", "REAL", "0.0"),
+        ("usuario_vinculado", "TEXT", "''"),
+        ("pin_firma", "TEXT", "''"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -7501,7 +7503,7 @@ def mover_plan_item_a_slot_disponible(
 def get_tecnicos_planta(solo_activos=False):
     conn, _ = get_connection()
     c = conn.cursor()
-    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora"
+    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma"
     if solo_activos:
         c.execute(f"SELECT {cols_q} FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
     else:
@@ -7529,6 +7531,8 @@ def get_tecnicos_planta(solo_activos=False):
             "fecha_ingreso": (r[9] or "").strip(),
             "certificaciones": certs if isinstance(certs, list) else [],
             "tarifa_hora": float(r[11] or 0.0),
+            "usuario_vinculado": (r[12] or "").strip(),
+            "pin_firma": (r[13] or "").strip(),
         })
     conn.close()
     return rows
@@ -7547,6 +7551,8 @@ def save_tecnico_planta(
     fecha_ingreso=None,
     certificaciones=None,
     tarifa_hora=None,
+    usuario_vinculado=None,
+    pin_firma=None,
 ):
     nom = (nombre or "").strip()
     if not nom:
@@ -7559,32 +7565,37 @@ def save_tecnico_planta(
     if tecnico_id is not None:
         # Preservar ficha ampliada existente si no se pasan explícitamente
         c.execute(
-            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora FROM tecnicos_planta WHERE id = {ph}",
+            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma FROM tecnicos_planta WHERE id = {ph}",
             (int(tecnico_id),)
         )
-        prev = c.fetchone() or ("", "", "", "", "[]", 0.0)
+        prev = c.fetchone() or ("", "", "", "", "[]", 0.0, "", "")
         cod_v = prev[0] if codigo_empleado is None else str(codigo_empleado).strip()
         tel_v = prev[1] if telefono is None else str(telefono).strip()
         mail_v = prev[2] if email is None else str(email).strip()
         fing_v = prev[3] if fecha_ingreso is None else str(fecha_ingreso).strip()
         cert_json = prev[4] if certificaciones is None else json.dumps(certificaciones or [], ensure_ascii=False)
         tar_v = float(prev[5] or 0.0) if tarifa_hora is None else max(0.0, float(tarifa_hora or 0.0))
+        usr_v = (prev[6] or "").strip() if usuario_vinculado is None else str(usuario_vinculado).strip()
+        pin_v = (prev[7] or "").strip() if pin_firma is None else str(pin_firma).strip()
         c.execute(f"""
             UPDATE tecnicos_planta
             SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph},
                 codigo_empleado = {ph}, telefono = {ph}, email = {ph}, fecha_ingreso = {ph}, certificaciones_json = {ph},
-                tarifa_hora = {ph}
+                tarifa_hora = {ph}, usuario_vinculado = {ph}, pin_firma = {ph}
             WHERE id = {ph}
-        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, tar_v, int(tecnico_id)))
+        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, tar_v, usr_v, pin_v, int(tecnico_id)))
         msg = f"Técnico '{nom}' actualizado correctamente."
     else:
         cert_json = json.dumps(certificaciones or [], ensure_ascii=False)
         tar_v = max(0.0, float(tarifa_hora or 0.0))
+        usr_v = str(usuario_vinculado or "").strip()
+        pin_v = str(pin_firma or "").strip()
         c.execute(f"""
             INSERT INTO tecnicos_planta (
                 nombre, especialidad, turno, activo, ausencias_json,
-                codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora
-            ) VALUES ({', '.join([ph]*11)})
+                codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora,
+                usuario_vinculado, pin_firma
+            ) VALUES ({', '.join([ph]*13)})
         """, (
             nom, esp, turno, int(activo), aus_json,
             str(codigo_empleado or "").strip(),
@@ -7593,11 +7604,115 @@ def save_tecnico_planta(
             str(fecha_ingreso or "").strip(),
             cert_json,
             tar_v,
+            usr_v,
+            pin_v,
         ))
         msg = f"Técnico '{nom}' ({esp}) agregado al equipo."
     conn.commit()
     conn.close()
     return True, msg
+
+
+def update_credenciales_firma_tecnico(tecnico_id, codigo_empleado, usuario_vinculado="", pin_firma=""):
+    """Actualiza el código de empleado, usuario del portal vinculado y/o PIN de 4 dígitos para firma digital."""
+    pin_c = (pin_firma or "").strip()
+    if pin_c and (len(pin_c) != 4 or not pin_c.isdigit()):
+        return False, "El PIN de firma debe tener exactamente 4 dígitos numéricos (o déjalo vacío para usar el PIN del usuario vinculado)."
+    cod_c = (codigo_empleado or "").strip()
+    usr_c = (usuario_vinculado or "").strip()
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(
+        f"UPDATE tecnicos_planta SET codigo_empleado = {ph}, usuario_vinculado = {ph}, pin_firma = {ph} WHERE id = {ph}",
+        (cod_c, usr_c, pin_c, int(tecnico_id))
+    )
+    upd = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    if upd == 0:
+        return False, "Técnico no encontrado."
+    return True, "Credenciales de firma digital actualizadas correctamente."
+
+
+def construir_firma_digital_tecnico(tecnico_nombre, tecnico_obj=None, session_user=None):
+    """Construye la cadena oficial de firma digital (solo lectura) con Nombre + Código de Empleado (+ @usuario)."""
+    nom = (tecnico_obj.get("nombre") if tecnico_obj else tecnico_nombre) or ""
+    nom = nom.strip()
+    cod = (tecnico_obj.get("codigo_empleado") or "").strip() if tecnico_obj else ""
+    usr = (tecnico_obj.get("usuario_vinculado") or "").strip() if tecnico_obj else ""
+    if not usr and session_user and (session_user.get("name") or "").strip().lower() == nom.lower():
+        usr = (session_user.get("username") or "").strip()
+    partes = [nom] if nom else ["Técnico"]
+    if cod:
+        partes.append(f"Cód: {cod}")
+    else:
+        partes.append("Sin Cód. Emp.")
+    if usr:
+        partes.append(f"@{usr}")
+    return " • ".join(partes)
+
+
+def validar_pin_firma_tecnico(tecnico_nombre, pin_ingresado, session_user=None):
+    """
+    Valida la identidad del técnico que firma una inspección digital mediante su PIN personal de 4 dígitos
+    (evitando que un usuario firme a nombre de otro compañero en una tablet compartida).
+    Orden de verificación:
+      1. PIN de firma dedicado en tecnicos_planta (pin_firma).
+      2. Contraseña/PIN del usuario del portal vinculado (usuario_vinculado en users).
+      3. Coincidencia exacta por nombre completo en users.
+      4. Si el técnico seleccionado es el usuario en sesión, valida contra su propia credencial en users.
+    Retorna (ok: bool, mensaje: str, firma_oficial: str).
+    """
+    pin_in = (pin_ingresado or "").strip()
+    if not pin_in:
+        return False, "🔑 Ingresa tu PIN personal de 4 dígitos para validar la firma digital.", ""
+
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_nom_l = (tecnico_nombre or "").strip().lower()
+    t_obj = next((t for t in tecs if (t.get("nombre") or "").strip().lower() == t_nom_l), None)
+
+    firma_oficial = construir_firma_digital_tecnico(tecnico_nombre, tecnico_obj=t_obj, session_user=session_user)
+
+    # 1. PIN dedicado en la ficha del técnico
+    if t_obj and (t_obj.get("pin_firma") or "").strip():
+        if pin_in == t_obj["pin_firma"].strip():
+            return True, "PIN de firma verificado.", firma_oficial
+        return False, "❌ PIN incorrecto para el técnico seleccionado. Verifica tu clave personal de 4 dígitos.", ""
+
+    # 2. Usuario del portal explícitamente vinculado
+    if t_obj and (t_obj.get("usuario_vinculado") or "").strip():
+        u_vinc = t_obj["usuario_vinculado"].strip()
+        if authenticate_user(u_vinc, pin_in):
+            return True, f"PIN verificado con usuario @{u_vinc}.", firma_oficial
+        return False, f"❌ PIN incorrecto para **{t_obj['nombre']}** (`@{u_vinc}`). No se permite firmar por otro técnico.", ""
+
+    # 3. Coincidencia automática por nombre exacto en tabla users
+    users_all = get_all_users()
+    u_match = next((u for u in users_all if (u.get("name") or "").strip().lower() == t_nom_l), None)
+    if u_match:
+        if authenticate_user(u_match["username"], pin_in):
+            f_aut = construir_firma_digital_tecnico(
+                tecnico_nombre,
+                tecnico_obj={**(t_obj or {"nombre": tecnico_nombre}), "usuario_vinculado": u_match["username"]},
+                session_user=session_user,
+            )
+            return True, f"PIN verificado con usuario @{u_match['username']}.", f_aut
+        return False, f"❌ PIN incorrecto para **{tecnico_nombre}** (`@{u_match['username']}`).", ""
+
+    # 4. Si el técnico seleccionado es el usuario en sesión (ej. Admin Principal)
+    if session_user and (session_user.get("name") or "").strip().lower() == t_nom_l:
+        if authenticate_user(session_user["username"], pin_in):
+            return True, "Credencial de sesión verificada.", firma_oficial
+        return False, "❌ PIN / contraseña incorrecta para tu usuario actual.", ""
+
+    # 5. Sin PIN ni usuario vinculado: bloquear y guiar al Admin
+    return (
+        False,
+        f"⚠️ **{tecnico_nombre}** aún no tiene un **PIN de 4 dígitos** ni un **Usuario vinculado** configurado. "
+        "Un Administrador puede asignarlo en segundos desde la sub-pestaña **🛠️ Plantillas y Documentos → 🔐 Credenciales de Firma**.",
+        "",
+    )
 
 
 def add_certificacion_tecnico(tecnico_id, nombre_cert, fecha_vencimiento, entidad=""):
@@ -10756,7 +10871,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_sede_maestra", "delete_sede_maestra", "asignar_sede_a_area",
     "add_subcomponente_maquina", "delete_subcomponente_maquina", "registrar_lectura_uso_maquina",
     "save_herramienta", "delete_herramienta", "asignar_devolver_herramienta",
-    "delete_checklist_plantilla", "registrar_inspeccion_digital",
+    "delete_checklist_plantilla", "registrar_inspeccion_digital", "update_credenciales_firma_tecnico",
     "habilitar_edicion_inspeccion", "actualizar_inspeccion_corregida",
 )
 

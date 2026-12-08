@@ -337,19 +337,42 @@ def render_inspeccion_equipos_tab(
                             resp_corr.append({"tarea": r_prev.get("tarea", ""), "estado": st_new, "nota": nt_new.strip()})
 
                         obs_corr = st.text_area("Observaciones Generales", value=rec_ed.get("observaciones", ""), height=75, key=f"corr_obs_{edit_exec_id}")
-                        firma_corr = st.text_input("✍️ Firma Digital de Corrección *", value=(user or {}).get("name", rec_ed.get("firma_digital", "")), key=f"corr_fir_{edit_exec_id}")
+                        tecs_corr_all = db_module.get_tecnicos_planta(solo_activos=True)
+                        tecs_corr_map = {t["nombre"]: t for t in tecs_corr_all}
+                        tecs_corr_opts = list(tecs_corr_map.keys())
+                        u_corr_nom = (user or {}).get("name", rec_ed.get("tecnico", "Técnico"))
+                        if rec_ed.get("tecnico") and rec_ed["tecnico"] not in tecs_corr_opts:
+                            tecs_corr_opts.insert(0, rec_ed["tecnico"])
+                        if u_corr_nom and u_corr_nom not in tecs_corr_opts:
+                            tecs_corr_opts.insert(0, u_corr_nom)
+                        idx_tc_def = tecs_corr_opts.index(rec_ed["tecnico"]) if rec_ed.get("tecnico") in tecs_corr_opts else 0
+
+                        csg1, csg2, csg3 = st.columns([1.3, 1.5, 0.9])
+                        sel_tec_corr = csg1.selectbox("👷 Técnico que Corrige *", tecs_corr_opts, index=idx_tc_def, key=f"corr_tec_{edit_exec_id}")
+                        firma_corr_auto = db_module.construir_firma_digital_tecnico(
+                            sel_tec_corr, tecnico_obj=tecs_corr_map.get(sel_tec_corr), session_user=user
+                        )
+                        csg2.text_input("✍️ Firma Digital (Automática)", value=firma_corr_auto, disabled=True, key=f"corr_fir_ro_{edit_exec_id}_{sel_tec_corr}")
+                        pin_corr = csg3.text_input("🔑 PIN Firma (4 dígitos) *", type="password", max_chars=12, placeholder="••••", key=f"corr_pin_{edit_exec_id}")
+
                         bc1, bc2 = st.columns([1.6, 0.8])
                         if bc1.button("⬆️ Subir Corrección y Re-Bloquear Documento", type="primary", use_container_width=True, key=f"btn_save_corr_{edit_exec_id}"):
-                            ok_c, msg_c = db_module.actualizar_inspeccion_corregida(
-                                edit_exec_id, resp_corr, obs_corr, firma_corr, (user or {}).get("name", rec_ed["tecnico"])
+                            ok_pin_c, msg_pin_c, firma_oficial_c = db_module.validar_pin_firma_tecnico(
+                                sel_tec_corr, pin_corr, session_user=user
                             )
-                            if ok_c:
-                                st.session_state.pop("insp_edit_exec_id", None)
-                                st.session_state["insp_last_pdf_id"] = edit_exec_id
-                                st.session_state["insp_feedback_msg"] = msg_c
-                                st.rerun()
+                            if not ok_pin_c:
+                                st.error(msg_pin_c)
                             else:
-                                st.error(msg_c)
+                                ok_c, msg_c = db_module.actualizar_inspeccion_corregida(
+                                    edit_exec_id, resp_corr, obs_corr, firma_oficial_c, sel_tec_corr
+                                )
+                                if ok_c:
+                                    st.session_state.pop("insp_edit_exec_id", None)
+                                    st.session_state["insp_last_pdf_id"] = edit_exec_id
+                                    st.session_state["insp_feedback_msg"] = msg_c
+                                    st.rerun()
+                                else:
+                                    st.error(msg_c)
                         if bc2.button("Cancelar", use_container_width=True, key=f"btn_can_corr_{edit_exec_id}"):
                             st.session_state.pop("insp_edit_exec_id", None)
                             st.rerun()
@@ -439,55 +462,100 @@ def render_inspeccion_equipos_tab(
                             cam_photo = fc1.camera_input("📷 Tomar foto en vivo (Tablet / Celular)", key="insp_cam_photo")
                             up_photos = fc2.file_uploader("🖼️ O adjuntar foto(s) desde galería", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True, key="insp_up_photos")
 
-                        # Firma digital y botón Subir
+                        # Firma digital automática (Nombre + Código) + Validación obligatoria por PIN de 4 dígitos
                         with st.container(border=True):
                             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                            tecs_act = [t["nombre"] for t in db_module.get_tecnicos_planta(solo_activos=True)]
+                            tecs_objs = db_module.get_tecnicos_planta(solo_activos=True)
+                            tecs_map = {t["nombre"]: t for t in tecs_objs}
+                            tecs_act = list(tecs_map.keys())
                             u_nom = (user or {}).get("name", "Técnico")
-                            if u_nom not in tecs_act:
-                                tecs_act.insert(0, u_nom)
-                            sg1, sg2 = st.columns(2)
-                            sel_tec_i = sg1.selectbox("👷 Técnico que Inspecciona *", tecs_act, key="insp_tec_exec")
-                            firma_i = sg2.text_input("✍️ Firma Digital (Nombre / Código) *", value=u_nom, key="insp_firma_dig")
+                            u_usr = (user or {}).get("username", "")
+
+                            # Auto-seleccionar el técnico vinculado al usuario en sesión (si existe)
+                            idx_tec_def = 0
+                            for idx_t, t_o in enumerate(tecs_objs):
+                                if u_usr and (t_o.get("usuario_vinculado") or "").strip().lower() == u_usr.strip().lower():
+                                    idx_tec_def = idx_t
+                                    break
+                                if u_nom and (t_o.get("nombre") or "").strip().lower() == u_nom.strip().lower():
+                                    idx_tec_def = idx_t
+                                    break
+                            if u_nom and u_nom not in tecs_act:
+                                tecs_act.append(u_nom)
+
+                            sg1, sg2, sg3 = st.columns([1.3, 1.55, 0.95])
+                            sel_tec_i = sg1.selectbox("👷 Técnico que Inspecciona *", tecs_act, index=idx_tec_def, key="insp_tec_exec")
+                            t_sel_obj = tecs_map.get(sel_tec_i)
+                            firma_auto_i = db_module.construir_firma_digital_tecnico(
+                                sel_tec_i, tecnico_obj=t_sel_obj, session_user=user
+                            )
+                            sg2.text_input(
+                                "✍️ Firma Digital (Automática — Solo Lectura)",
+                                value=firma_auto_i,
+                                disabled=True,
+                                key=f"insp_firma_ro_{sel_tec_i}",
+                            )
+                            pin_firma_i = sg3.text_input(
+                                "🔑 PIN Personal (4 dígitos) *",
+                                type="password",
+                                max_chars=12,
+                                placeholder="••••",
+                                help="Ingresa el PIN personal del técnico seleccionado para validar que es quien realiza la inspección.",
+                                key="insp_pin_firma",
+                            )
+
+                            # Aviso útil si el técnico seleccionado aún no tiene PIN ni usuario vinculado
+                            if t_sel_obj and not (t_sel_obj.get("pin_firma") or "").strip() and not (t_sel_obj.get("usuario_vinculado") or "").strip():
+                                st.caption(
+                                    f"⚠️ **{sel_tec_i}** aún no tiene PIN de firma ni usuario vinculado. "
+                                    "Configúralo en **🛠️ Plantillas y Documentos → 🔐 Credenciales de Firma** (o vincula su cuenta de usuario)."
+                                )
+
                             obs_i = st.text_area("Observaciones Generales (opcional)", placeholder="Hallazgos adicionales, recomendaciones...", height=70, key="insp_obs_gen")
 
-                            if st.button("⬆️ Subir Inspección al Sistema (Visible al Instante)", type="primary", use_container_width=True, key="btn_subir_insp_dig"):
-                                fotos_payload = []
-                                if cam_photo is not None:
-                                    fotos_payload.append({
-                                        "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
-                                        "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
-                                    })
-                                for upf in (up_photos or []):
-                                    if len(fotos_payload) >= 2:
-                                        break
-                                    fotos_payload.append({
-                                        "data_uri": _comprimir_foto_b64(upf.getvalue()),
-                                        "caption": upf.name,
-                                    })
-
-                                ok_i, msg_i, new_id, _ = db_module.registrar_inspeccion_digital(
-                                    area=sel_area,
-                                    sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
-                                    equipo=eq_sel_obj["nombre"],
-                                    codigo_equipo=eq_sel_obj.get("codigo", ""),
-                                    tipo_inspeccion=sel_tipo,
-                                    titulo_checklist=tpl_cur["titulo"],
-                                    tecnico=sel_tec_i,
-                                    firma_digital=firma_i,
-                                    respuestas_lista=respuestas_form,
-                                    observaciones=obs_i,
-                                    fotos_lista=fotos_payload,
-                                    crear_ticket_si_falla=crear_tkt_auto,
-                                    prioridad_ticket=prio_tkt_auto,
-                                    solicitante_usuario=u_nom,
+                            if st.button("⬆️ Validar PIN y Subir Inspección al Sistema", type="primary", use_container_width=True, key="btn_subir_insp_dig"):
+                                ok_pin, msg_pin, firma_oficial = db_module.validar_pin_firma_tecnico(
+                                    sel_tec_i, pin_firma_i, session_user=user
                                 )
-                                if ok_i:
-                                    st.session_state["insp_last_pdf_id"] = new_id
-                                    st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
-                                    st.rerun()
+                                if not ok_pin:
+                                    st.error(msg_pin)
                                 else:
-                                    st.error(msg_i)
+                                    fotos_payload = []
+                                    if cam_photo is not None:
+                                        fotos_payload.append({
+                                            "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
+                                            "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
+                                        })
+                                    for upf in (up_photos or []):
+                                        if len(fotos_payload) >= 2:
+                                            break
+                                        fotos_payload.append({
+                                            "data_uri": _comprimir_foto_b64(upf.getvalue()),
+                                            "caption": upf.name,
+                                        })
+
+                                    ok_i, msg_i, new_id, _ = db_module.registrar_inspeccion_digital(
+                                        area=sel_area,
+                                        sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
+                                        equipo=eq_sel_obj["nombre"],
+                                        codigo_equipo=eq_sel_obj.get("codigo", ""),
+                                        tipo_inspeccion=sel_tipo,
+                                        titulo_checklist=tpl_cur["titulo"],
+                                        tecnico=sel_tec_i,
+                                        firma_digital=firma_oficial,
+                                        respuestas_lista=respuestas_form,
+                                        observaciones=obs_i,
+                                        fotos_lista=fotos_payload,
+                                        crear_ticket_si_falla=crear_tkt_auto,
+                                        prioridad_ticket=prio_tkt_auto,
+                                        solicitante_usuario=u_nom,
+                                    )
+                                    if ok_i:
+                                        st.session_state["insp_last_pdf_id"] = new_id
+                                        st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
+                                        st.rerun()
+                                    else:
+                                        st.error(msg_i)
 
     # =========================================================================
     # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (EN TIEMPO REAL + DESBLOQUEO ADMIN)
@@ -639,6 +707,53 @@ def render_inspeccion_equipos_tab(
     # =========================================================================
     if "tpls" in tab_map:
         with tab_map["tpls"]:
+            if is_admin:
+                with st.expander("🔐 Credenciales de Firma Digital por Técnico (Código de Empleado, Usuario y PIN 4 dígitos)", expanded=False):
+                    st.caption(
+                        "Configura aquí el **Código de Empleado** y vincula cada técnico a su **Usuario del Portal** (usará su mismo PIN de acceso) "
+                        "o asígnale un **PIN de firma de 4 dígitos** exclusivo. Así nadie podrá firmar una inspección a nombre de otro compañero."
+                    )
+                    tecs_cred = db_module.get_tecnicos_planta(solo_activos=False)
+                    users_cred = db_module.get_all_users()
+                    usr_opts = [""] + [u["username"] for u in users_cred]
+                    usr_lbls = {"": "Sin usuario vinculado"}
+                    for u_c in users_cred:
+                        usr_lbls[u_c["username"]] = f"@{u_c['username']} ({u_c['name']})"
+
+                    for tc in tecs_cred:
+                        tid_c = tc["id"]
+                        r1, r2, r3, r4, r5 = st.columns([1.45, 0.9, 1.45, 0.85, 0.65], vertical_alignment="bottom")
+                        r1.markdown(f"👷 **{tc['nombre']}**  \n<span style='font-size:11.5px; color:#64748b;'>{tc['especialidad']}</span>", unsafe_allow_html=True)
+                        in_cod = r2.text_input("Cód. Emp.", value=tc.get("codigo_empleado", ""), placeholder="EMP-001", key=f"cred_cod_{tid_c}")
+                        cur_uv = tc.get("usuario_vinculado", "")
+                        if cur_uv and cur_uv not in usr_opts:
+                            usr_opts.append(cur_uv)
+                            usr_lbls[cur_uv] = f"@{cur_uv}"
+                        in_usr = r3.selectbox(
+                            "Usuario Vinculado",
+                            usr_opts,
+                            index=usr_opts.index(cur_uv) if cur_uv in usr_opts else 0,
+                            format_func=lambda k: usr_lbls.get(k, k),
+                            key=f"cred_usr_{tid_c}",
+                        )
+                        in_pin = r4.text_input(
+                            "PIN 4 díg.",
+                            value=tc.get("pin_firma", ""),
+                            type="password",
+                            max_chars=4,
+                            placeholder="Opcional",
+                            help="4 dígitos numéricos. Si lo dejas vacío, se validará con el PIN del Usuario Vinculado.",
+                            key=f"cred_pin_{tid_c}",
+                        )
+                        if r5.button("💾", use_container_width=True, key=f"cred_sv_{tid_c}", help="Guardar credenciales de firma"):
+                            ok_cr, msg_cr = db_module.update_credenciales_firma_tecnico(tid_c, in_cod, in_usr, in_pin)
+                            if ok_cr:
+                                st.session_state["insp_feedback_msg"] = f"✅ {tc['nombre']}: {msg_cr}"
+                                st.rerun()
+                            else:
+                                st.error(msg_cr)
+                st.divider()
+
             tpls_all = db_module.get_checklist_plantillas()
             st.markdown(f"**📚 Hojas de Inspección y Checklists Configurados ({len(tpls_all)})**")
             for t in tpls_all:
