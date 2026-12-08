@@ -642,9 +642,34 @@ def get_anios_disponibles(matriz=None):
 ESPECIALIDADES_TECNICOS = [
     "Eléctrica",
     "Mecánica",
-    "Instrumentación",
+    "Mecatrónica",
+    "Electromecánica",
+    "Frigorista / Refrigeración",
     "HVAC / Servicios",
+    "Instrumentación / Automatización",
+    "Calderas / Vapor",
+    "Soldadura / Metalmecánica",
+    "Auxiliar de Mantenimiento",
     "Multidisciplinario",
+]
+
+TURNOS_TECNICOS = [
+    "L–V Diurno (08:00–17:00)",
+    "L–V + Fin de Semana (Bajo programación)",
+    "Mixto / Rotativo",
+    "Nocturno",
+    "Fin de Semana / Guardia",
+]
+
+MOTIVOS_AUSENCIA = [
+    "Vacaciones",
+    "Permiso programado",
+    "Licencia médica",
+    "Capacitación / Curso",
+    "Compensatorio / Día libre",
+    "Permiso personal / Calamidad",
+    "Comisión / Viaje técnico",
+    "Otro (especificar)",
 ]
 
 PRIORIDADES_TICKET = ["Crítica", "Alta", "Media", "Baja"]
@@ -7627,7 +7652,7 @@ def save_tecnico_planta(
     nom = (nombre or "").strip()
     if not nom:
         return False, "Ingresa el nombre del técnico."
-    esp = especialidad if especialidad in ESPECIALIDADES_TECNICOS else "Multidisciplinario"
+    esp = (str(especialidad or "").strip()) or "Multidisciplinario"
     aus_json = json.dumps(ausencias or [], ensure_ascii=False)
     conn, db_type = get_connection()
     c = conn.cursor()

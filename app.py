@@ -2265,6 +2265,7 @@ def modal_gestion_activos():
             st.session_state["add_tec_nom"] = ""
             st.session_state["add_tec_cod"] = ""
             st.session_state["add_tec_usr"] = ""
+            st.session_state["add_tec_esp_custom"] = ""
 
         st.markdown("**👷 Equipo Técnico de Mantenimiento (Ficha, Código de Empleado y Ausencias)**")
         st.caption(
@@ -2277,12 +2278,27 @@ def modal_gestion_activos():
         for u_pt in users_portal_t:
             usr_lbls_t[u_pt["username"]] = f"@{u_pt['username']} ({u_pt['name']})"
 
-        turnos_opts_t = ["Diurno 08:00-17:00", "Mixto", "Fin de Semana"]
+        esp_opts_t = list(db.ESPECIALIDADES_TECNICOS) + ["➕ Otra especialidad..."]
+        turnos_opts_t = list(db.TURNOS_TECNICOS)
 
-        tc_c1, tc_c2, tc_c3 = st.columns([1.6, 1.25, 1.15])
+        tc_c1, tc_c2, tc_c3 = st.columns([1.45, 1.3, 1.25])
         new_t_nom = tc_c1.text_input("Nombre del Técnico *", placeholder="Ej. Luis Felipe Montas", key="add_tec_nom")
-        new_t_esp = tc_c2.selectbox("Especialidad *", db.ESPECIALIDADES_TECNICOS, key="add_tec_esp")
-        new_t_tur = tc_c3.selectbox("Turno", turnos_opts_t, key="add_tec_tur")
+        new_t_esp_sel = tc_c2.selectbox("Especialidad *", esp_opts_t, key="add_tec_esp")
+        new_t_tur = tc_c3.selectbox(
+            "Turno",
+            turnos_opts_t,
+            help="Usa 'L–V + Fin de Semana (Bajo programación)' para técnicos que cubren días de semana y fines de semana cuando hay trabajos programados.",
+            key="add_tec_tur",
+        )
+
+        if new_t_esp_sel == "➕ Otra especialidad...":
+            new_t_esp = st.text_input(
+                "Especifica la especialidad *",
+                placeholder="Ej. Hidráulica, Neumática, Pintura Industrial, Electrónica...",
+                key="add_tec_esp_custom",
+            ).strip()
+        else:
+            new_t_esp = new_t_esp_sel
 
         tc_f1, tc_f2 = st.columns([1.2, 1.8])
         new_t_cod = tc_f1.text_input(
@@ -2302,6 +2318,8 @@ def modal_gestion_activos():
         if st.button("➕ Agregar Técnico al Equipo", type="primary", use_container_width=True, key="btn_add_tec_planta"):
             if not (new_t_nom or "").strip():
                 st.error("Ingresa el nombre del técnico.")
+            elif not (new_t_esp or "").strip():
+                st.error("Especifica la especialidad del técnico.")
             elif not (new_t_cod or "").strip():
                 st.error("Ingresa el Código de Empleado para identificar de forma única al técnico.")
             else:
@@ -2335,15 +2353,28 @@ def modal_gestion_activos():
                 aus_list = t_obj.get("ausencias") or []
                 aus_tag = f" • 🏖️ {len(aus_list)} ausencia(s)" if aus_list else ""
                 with st.expander(f"👷 {t_obj['nombre']}{cod_tag} — {t_obj['especialidad']} ({est_lbl}{usr_tag}{aus_tag})", expanded=False):
-                    te1, te2, te3, te4 = st.columns([1.45, 1.15, 1.0, 0.7])
+                    te1, te2, te3, te4 = st.columns([1.35, 1.2, 1.15, 0.65])
                     ed_tn = te1.text_input("Nombre", value=t_obj["nombre"], key=f"ed_t_nom_{tid}")
-                    idx_esp = db.ESPECIALIDADES_TECNICOS.index(t_obj["especialidad"]) if t_obj["especialidad"] in db.ESPECIALIDADES_TECNICOS else 0
-                    ed_te = te2.selectbox("Especialidad", db.ESPECIALIDADES_TECNICOS, index=idx_esp, key=f"ed_t_esp_{tid}")
+                    esp_opts_ed = list(db.ESPECIALIDADES_TECNICOS)
+                    if t_obj["especialidad"] and t_obj["especialidad"] not in esp_opts_ed:
+                        esp_opts_ed.append(t_obj["especialidad"])
+                    esp_opts_ed.append("➕ Otra especialidad...")
+                    idx_esp = esp_opts_ed.index(t_obj["especialidad"]) if t_obj["especialidad"] in esp_opts_ed else 0
+                    ed_te_sel = te2.selectbox("Especialidad", esp_opts_ed, index=idx_esp, key=f"ed_t_esp_{tid}")
                     tur_opts_ed = list(turnos_opts_t)
                     if t_obj["turno"] and t_obj["turno"] not in tur_opts_ed:
                         tur_opts_ed.append(t_obj["turno"])
                     ed_tur = te3.selectbox("Turno", tur_opts_ed, index=tur_opts_ed.index(t_obj["turno"]) if t_obj["turno"] in tur_opts_ed else 0, key=f"ed_t_tur_{tid}")
                     ed_ta = te4.checkbox("Activo", value=bool(t_obj["activo"]), key=f"ed_t_act_{tid}")
+
+                    if ed_te_sel == "➕ Otra especialidad...":
+                        ed_te = st.text_input(
+                            "Especifica la nueva especialidad *",
+                            placeholder="Ej. Hidráulica, Pintura Industrial...",
+                            key=f"ed_t_esp_custom_{tid}",
+                        ).strip()
+                    else:
+                        ed_te = ed_te_sel
 
                     tf1, tf2 = st.columns([1.2, 1.8])
                     ed_cod = tf1.text_input("Código de Empleado", value=cod_t_cur, placeholder="Ej. EMP-014", key=f"ed_t_cod_{tid}")
@@ -2361,21 +2392,24 @@ def modal_gestion_activos():
 
                     tb1, tb2 = st.columns([1.4, 0.8])
                     if tb1.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"sv_t_{tid}"):
-                        ok_ut, msg_ut = db.save_tecnico_planta(
-                            ed_tn,
-                            ed_te,
-                            ed_tur,
-                            1 if ed_ta else 0,
-                            aus_list,
-                            tecnico_id=tid,
-                            codigo_empleado=ed_cod,
-                            usuario_vinculado=ed_usr,
-                        )
-                        if ok_ut:
-                            st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
-                            st.rerun()
+                        if not (ed_te or "").strip():
+                            st.error("Especifica la especialidad del técnico.")
                         else:
-                            st.error(msg_ut)
+                            ok_ut, msg_ut = db.save_tecnico_planta(
+                                ed_tn,
+                                ed_te,
+                                ed_tur,
+                                1 if ed_ta else 0,
+                                aus_list,
+                                tecnico_id=tid,
+                                codigo_empleado=ed_cod,
+                                usuario_vinculado=ed_usr,
+                            )
+                            if ok_ut:
+                                st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
+                                st.rerun()
+                            else:
+                                st.error(f"⚠️ {msg_ut}")
                     if tb2.button("🗑️ Eliminar", use_container_width=True, key=f"del_t_{tid}"):
                         db.delete_tecnico_planta(tid)
                         st.session_state["master_edit_msg"] = f"🗑️ Técnico '{t_obj['nombre']}' eliminado."
@@ -2392,12 +2426,20 @@ def modal_gestion_activos():
                     else:
                         st.caption("Sin ausencias registradas.")
 
-                    au1, au2, au3, au4 = st.columns([1.1, 1.1, 1.3, 0.9], vertical_alignment="bottom")
+                    au1, au2, au3, au4 = st.columns([1.0, 1.0, 1.45, 0.85], vertical_alignment="bottom")
                     f_au1 = au1.date_input("Desde", value=date.today(), key=f"au_d1_{tid}")
                     f_au2 = au2.date_input("Hasta", value=date.today(), key=f"au_d2_{tid}")
-                    mot_au = au3.text_input("Motivo", value="Vacaciones", key=f"au_mot_{tid}")
+                    mot_au_sel = au3.selectbox("Motivo", db.MOTIVOS_AUSENCIA, key=f"au_mot_sel_{tid}")
+                    if mot_au_sel == "Otro (especificar)":
+                        mot_au_final = st.text_input(
+                            "Especifica el motivo de ausencia",
+                            placeholder="Ej. Asunto judicial, paternidad, mudanza...",
+                            key=f"au_mot_otro_{tid}",
+                        ).strip() or "Otro"
+                    else:
+                        mot_au_final = mot_au_sel
                     if au4.button("➕ Añadir", use_container_width=True, key=f"btn_add_aus_{tid}"):
-                        db.add_ausencia_tecnico(tid, f_au1.strftime("%Y-%m-%d"), f_au2.strftime("%Y-%m-%d"), mot_au)
+                        db.add_ausencia_tecnico(tid, f_au1.strftime("%Y-%m-%d"), f_au2.strftime("%Y-%m-%d"), mot_au_final)
                         st.rerun()
 
     elif seccion == "🖼️ Logo":
