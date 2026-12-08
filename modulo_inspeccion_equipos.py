@@ -546,37 +546,75 @@ def render_inspeccion_equipos_tab(
                             eq_sel_obj = eqs_f[eq_opts.index(sel_eq_lbl)]
 
                     if eq_sel_obj:
-                        # Filtrar plantillas según la función/perfil del equipo seleccionado (evita mostrar Calderas para una Tableteadora)
+                        # Herencia en 2 niveles: 1) Específica de este equipo -> 2) Reutilizable por Familia/Perfil -> 3) General motor
                         tpls_tipo_all = db_module.get_checklist_plantillas(tipo_inspeccion=sel_tipo)
                         if not tpls_tipo_all:
                             tpls_tipo_all = db_module.get_checklist_plantillas()
                         perf_eq = _inferir_perfil_equipo(eq_sel_obj, sel_area)
+                        eq_nom_l = (eq_sel_obj.get("nombre") or "").strip().lower()
+                        eq_cod_l = (eq_sel_obj.get("codigo") or "").strip().lower()
+                        area_sel_l = (sel_area or "").strip().lower()
                         eq_uid = (eq_sel_obj.get("codigo") or eq_sel_obj["nombre"]).strip()
 
-                        tpls_exact = [t for t in tpls_tipo_all if (t.get("clave_perfil") or "").strip().lower() == perf_eq]
-                        tpls_gen = [t for t in tpls_tipo_all if (t.get("clave_perfil") or "").strip().lower() == "motor"]
+                        def _es_especifica_de_este_eq(t_obj: dict) -> bool:
+                            te = (t_obj.get("equipo_asignado") or "").strip().lower()
+                            tc = (t_obj.get("codigo_equipo_asignado") or "").strip().lower()
+                            ta = (t_obj.get("area_asignada") or "").strip().lower()
+                            if not te and not tc:
+                                return False
+                            if tc and eq_cod_l and tc == eq_cod_l:
+                                return True
+                            if te and eq_nom_l and te == eq_nom_l and (not ta or not area_sel_l or ta == area_sel_l):
+                                return True
+                            return False
 
-                        if tpls_exact:
-                            tpls_compat = list(tpls_exact)
-                            if perf_eq != "motor":
-                                for tg in tpls_gen:
-                                    if tg["id"] not in {x["id"] for x in tpls_compat}:
-                                        tpls_compat.append(tg)
-                        elif tpls_gen:
-                            tpls_compat = list(tpls_gen)
-                        else:
+                        def _es_generica_familia(t_obj: dict) -> bool:
+                            return not (t_obj.get("equipo_asignado") or "").strip() and not (t_obj.get("codigo_equipo_asignado") or "").strip()
+
+                        tpls_esp = [t for t in tpls_tipo_all if _es_especifica_de_este_eq(t)]
+                        tpls_perf = [
+                            t for t in tpls_tipo_all
+                            if _es_generica_familia(t) and (t.get("clave_perfil") or "").strip().lower() == perf_eq
+                        ]
+                        tpls_gen = [
+                            t for t in tpls_tipo_all
+                            if _es_generica_familia(t) and (t.get("clave_perfil") or "").strip().lower() == "motor"
+                        ]
+
+                        tpls_compat = []
+                        seen_ids = set()
+                        for grp in (tpls_esp, tpls_perf, tpls_gen):
+                            for tg in grp:
+                                if tg["id"] not in seen_ids:
+                                    tpls_compat.append(tg)
+                                    seen_ids.add(tg["id"])
+                        if not tpls_compat:
                             tpls_compat = list(tpls_tipo_all)
 
                         tc1, tc2 = st.columns([2.6, 1.1], vertical_alignment="bottom")
                         ver_otros_perfiles = tc2.checkbox(
-                            "Ver otros tipos de equipo",
+                            "Ver todas las plantillas",
                             value=False,
-                            help="Actívalo solo si necesitas usar una plantilla perteneciente a otro tipo de maquinaria.",
+                            help="Actívalo solo si necesitas usar una plantilla perteneciente a otro equipo o perfil.",
                             key=f"insp_all_tpls_{sel_tipo}_{eq_uid}",
                         )
                         tpls_mostrar = tpls_tipo_all if ver_otros_perfiles else tpls_compat
-                        idx_sug = next((i for i, t in enumerate(tpls_mostrar) if (t.get("clave_perfil") or "").strip().lower() == perf_eq), 0)
-                        tpl_titles = [f"{t['titulo']} ({len(t['items'])} pts)" for t in tpls_mostrar]
+
+                        def _fmt_tpl_tablet(t_obj: dict) -> str:
+                            if _es_especifica_de_este_eq(t_obj):
+                                tag_a = "🎯 [Específica] "
+                            elif not _es_generica_familia(t_obj):
+                                tag_a = f"🎯 [{t_obj.get('codigo_equipo_asignado') or t_obj.get('equipo_asignado')}] "
+                            else:
+                                tag_a = "🧩 [Familia] "
+                            return f"{tag_a}{t_obj['titulo']} ({len(t_obj['items'])} pts)"
+
+                        # Priorizar primero la específica de este equipo, luego su perfil
+                        idx_sug = next((i for i, t in enumerate(tpls_mostrar) if _es_especifica_de_este_eq(t)), None)
+                        if idx_sug is None:
+                            idx_sug = next((i for i, t in enumerate(tpls_mostrar) if _es_generica_familia(t) and (t.get("clave_perfil") or "").strip().lower() == perf_eq), 0)
+
+                        tpl_titles = [_fmt_tpl_tablet(t) for t in tpls_mostrar]
                         sel_tpl_i = tc1.selectbox(
                             f"📄 Hoja de Inspección / Checklist * (Perfil: {perf_eq})",
                             range(len(tpls_mostrar)),
@@ -585,6 +623,10 @@ def render_inspeccion_equipos_tab(
                             key=f"insp_sel_tpl_{sel_tipo}_{perf_eq}_{eq_uid}_{int(ver_otros_perfiles)}",
                         )
                         tpl_cur = tpls_mostrar[sel_tpl_i]
+                        if _es_especifica_de_este_eq(tpl_cur):
+                            st.caption("🎯 **Plantilla específica** asignada directamente a este equipo.")
+                        elif _es_generica_familia(tpl_cur):
+                            st.caption(f"🧩 **Plantilla reutilizable por familia/perfil** (`{tpl_cur['clave_perfil']}`).")
                         if tpl_cur.get("documento_ref"):
                             st.info(f"📎 **Documento / Instructivo de referencia:** {tpl_cur['documento_ref']}")
 
@@ -621,12 +663,14 @@ def render_inspeccion_equipos_tab(
                         if st.session_state.pop("insp_reset_fotos_form", False):
                             st.session_state["insp_cam_activa"] = False
                             st.session_state["insp_cam_fotos"] = []
+                            st.session_state["insp_up_excluded"] = []
                             st.session_state["insp_cam_ver"] = st.session_state.get("insp_cam_ver", 0) + 1
                             st.session_state["insp_up_ver"] = st.session_state.get("insp_up_ver", 0) + 1
                         if st.session_state.pop("insp_close_cam_req", False):
                             st.session_state["insp_cam_activa"] = False
 
                         cam_fotos_guardadas = list(st.session_state.get("insp_cam_fotos") or [])
+                        up_excluded = set(st.session_state.get("insp_up_excluded") or [])
                         cam_ver = int(st.session_state.get("insp_cam_ver", 0))
                         up_ver = int(st.session_state.get("insp_up_ver", 0))
 
@@ -660,7 +704,7 @@ def render_inspeccion_equipos_tab(
                                             st.success("✅ **Foto capturada en memoria.** Lista para adjuntarse al subir la inspección.")
                                             cb1, cb2 = st.columns(2)
                                             if cb1.button(
-                                                "💾 Confirmar y apagar cámara",
+                                                "💾 Confirmar y apagar",
                                                 type="primary",
                                                 use_container_width=True,
                                                 key=f"btn_conf_cam_off_{cam_ver}",
@@ -695,12 +739,16 @@ def render_inspeccion_equipos_tab(
 
                             with fc2:
                                 st.markdown("**🖼️ Subir foto(s) desde galería / PC**")
-                                up_photos = st.file_uploader(
+                                up_photos_raw = st.file_uploader(
                                     "Selecciona hasta 2 imágenes (JPG, PNG, WEBP)",
                                     type=["jpg", "jpeg", "png", "webp"],
                                     accept_multiple_files=True,
                                     key=f"insp_up_photos_{up_ver}",
                                 )
+                                up_photos = [
+                                    u for u in (up_photos_raw or [])
+                                    if f"{up_ver}:{u.name}:{getattr(u, 'size', len(u.getvalue()))}" not in up_excluded
+                                ]
 
                             # Construir vista previa consolidada de todas las fotos que se adjuntarán al subir
                             preview_fotos = []
@@ -719,17 +767,19 @@ def render_inspeccion_equipos_tab(
                                     "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
                                     "tag": "📷 Cámara (captura actual)",
                                 })
-                            for upf in (up_photos or []):
+                            for upf in up_photos:
                                 if len(preview_fotos) >= 2:
                                     break
+                                raw_u = upf.getvalue()
                                 preview_fotos.append({
                                     "origen": "galeria",
-                                    "bytes": upf.getvalue(),
+                                    "up_uid": f"{up_ver}:{upf.name}:{getattr(upf, 'size', len(raw_u))}",
+                                    "bytes": raw_u,
                                     "caption": upf.name,
                                     "tag": "🖼️ Galería",
                                 })
 
-                            total_candidatas = len(cam_fotos_guardadas) + (1 if cam_photo is not None else 0) + len(up_photos or [])
+                            total_candidatas = len(cam_fotos_guardadas) + (1 if cam_photo is not None else 0) + len(up_photos)
                             if preview_fotos:
                                 st.divider()
                                 st.markdown(f"**✅ Evidencia lista para subir con esta inspección ({len(preview_fotos)}/2):**")
@@ -743,6 +793,19 @@ def render_inspeccion_equipos_tab(
                                             if st.button("🗑️ Quitar foto", key=f"btn_rm_cam_f_{pv['idx_cf']}_{cam_ver}", use_container_width=True):
                                                 nueva_lista_cf = [x for j, x in enumerate(cam_fotos_guardadas) if j != pv["idx_cf"]]
                                                 st.session_state["insp_cam_fotos"] = nueva_lista_cf
+                                                st.rerun()
+                                        elif pv["origen"] == "cam_activa":
+                                            if st.button("🗑️ Quitar foto", key=f"btn_rm_cam_act_{cam_ver}", use_container_width=True):
+                                                st.session_state["insp_cam_ver"] = cam_ver + 1
+                                                st.rerun()
+                                        elif pv["origen"] == "galeria":
+                                            if st.button("🗑️ Quitar foto", key=f"btn_rm_gal_{idx_pv}_{up_ver}", use_container_width=True):
+                                                if len(up_photos) <= 1:
+                                                    st.session_state["insp_up_excluded"] = []
+                                                    st.session_state["insp_up_ver"] = up_ver + 1
+                                                else:
+                                                    up_excluded.add(pv["up_uid"])
+                                                    st.session_state["insp_up_excluded"] = list(up_excluded)
                                                 st.rerun()
                                 st.caption(
                                     "ℹ️ Las capturas **no se guardan en carpetas de tu dispositivo**; permanecen en memoria temporal "
@@ -1103,7 +1166,9 @@ def render_inspeccion_equipos_tab(
                 st.session_state["ntpl_doc"] = ""
                 st.session_state["ntpl_pts"] = ""
                 st.session_state["ntpl_frec"] = "ALL"
+                st.session_state["ntpl_alcance"] = "familia"
                 st.session_state.pop("ntpl_dup_banner", None)
+                st.session_state["ntpl_open_create"] = False
 
             dup_payload = st.session_state.pop("ntpl_dup_payload", None)
             if dup_payload:
@@ -1115,50 +1180,352 @@ def render_inspeccion_equipos_tab(
                 st.session_state["ntpl_tit"] = f"{dup_payload.get('titulo', '')} (Copia)"
                 st.session_state["ntpl_doc"] = dup_payload.get("documento_ref", "")
                 st.session_state["ntpl_pts"] = "\n".join(dup_payload.get("items") or [])
-                st.session_state["ntpl_dup_banner"] = f"📋 Plantilla **{dup_payload.get('titulo', '')}** cargada abajo como copia. Ajusta el título o los puntos y pulsa Guardar."
+                if (dup_payload.get("equipo_asignado") or "").strip():
+                    st.session_state["ntpl_alcance"] = "equipo"
+                    if dup_payload.get("area_asignada") in base_areas:
+                        st.session_state["ntpl_area_eq"] = dup_payload["area_asignada"]
+                else:
+                    st.session_state["ntpl_alcance"] = "familia"
+                st.session_state["ntpl_dup_banner"] = (
+                    f"📋 Plantilla **{dup_payload.get('titulo', '')}** cargada aquí como copia. "
+                    "Ajusta el alcance, título o puntos y pulsa Guardar."
+                )
+                st.session_state["ntpl_open_create"] = True
 
             perfiles = db_module.get_all_perfiles()
             p_keys = list(perfiles.keys())
 
+            def _catalogo_equipos_de_area(area_nom: str) -> list[dict]:
+                return list((cfg.get("equiposPorArea") or {}).get(area_nom, []))
+
+            # -----------------------------------------------------------------
+            # 1. CREAR NUEVA PLANTILLA (ARRIBA, COLAPSABLE PARA CERO SCROLL)
+            # -----------------------------------------------------------------
+            if is_admin:
+                abrir_crear = bool(st.session_state.get("ntpl_open_create", False) or st.session_state.get("ntpl_dup_banner"))
+                with st.expander("➕ Crear Nueva Hoja de Inspección / Checklist", expanded=abrir_crear):
+                    if st.session_state.get("ntpl_dup_banner"):
+                        st.info(st.session_state["ntpl_dup_banner"])
+                    st.caption(
+                        "💡 **Regla 80/20 recomendada:** usa **🧩 Por Familia / Perfil** para equipos repetitivos "
+                        "(motores, bombas, compresores similares) y **🎯 Específica para un Equipo** solo para máquinas críticas o con SOP propio."
+                    )
+                    if st.session_state.get("ntpl_alcance") not in ("familia", "equipo"):
+                        st.session_state["ntpl_alcance"] = "familia"
+                    n_alcance = st.radio(
+                        "Alcance de la Plantilla *",
+                        ["familia", "equipo"],
+                        format_func=lambda k: "🧩 Reutilizable por Familia / Perfil (aplica a todos los equipos de ese perfil)" if k == "familia" else "🎯 Específica para un Equipo concreto (vinculada por Área y Máquina)",
+                        horizontal=True,
+                        key="ntpl_alcance",
+                    )
+
+                    n_area_asig = ""
+                    n_eq_asig = ""
+                    n_cod_asig = ""
+                    perf_sug_eq = None
+                    if n_alcance == "equipo":
+                        if not base_areas:
+                            st.warning("No hay áreas/equipos registrados en el catálogo maestro.")
+                        else:
+                            if st.session_state.get("ntpl_area_eq") not in base_areas:
+                                st.session_state["ntpl_area_eq"] = base_areas[0]
+                            ea1, ea2 = st.columns([1.15, 1.85])
+                            n_area_asig = ea1.selectbox("Área del Equipo *", base_areas, key="ntpl_area_eq")
+                            eqs_cat_n = _catalogo_equipos_de_area(n_area_asig)
+                            if not eqs_cat_n:
+                                ea2.warning("Sin equipos registrados en esta área.")
+                            else:
+                                eq_lbls_n = [f"{e['nombre']} ({e['codigo']})" if e.get("codigo") else e["nombre"] for e in eqs_cat_n]
+                                sel_eq_n_idx = ea2.selectbox(
+                                    "Equipo / Máquina *",
+                                    range(len(eqs_cat_n)),
+                                    format_func=lambda i: eq_lbls_n[i],
+                                    key=f"ntpl_eq_sel_{n_area_asig}",
+                                )
+                                eq_obj_n = eqs_cat_n[sel_eq_n_idx]
+                                n_eq_asig = eq_obj_n["nombre"]
+                                n_cod_asig = (eq_obj_n.get("codigo") or "").strip()
+                                perf_sug_eq = _inferir_perfil_equipo(eq_obj_n, n_area_asig)
+                                if perf_sug_eq in p_keys and st.session_state.get("ntpl_last_eq_bind") != f"{n_area_asig}|{n_eq_asig}":
+                                    st.session_state["ntpl_perf"] = perf_sug_eq
+                                    st.session_state["ntpl_last_eq_bind"] = f"{n_area_asig}|{n_eq_asig}"
+
+                    if st.session_state.get("ntpl_perf") not in p_keys and p_keys:
+                        st.session_state["ntpl_perf"] = p_keys[0]
+                    if st.session_state.get("ntpl_frec") not in FRECUENCIAS_PM_OPTS:
+                        st.session_state["ntpl_frec"] = "ALL"
+
+                    c1, c2, c3 = st.columns([1.1, 1.15, 1.65])
+                    n_tipo = c1.selectbox("Tipo de Inspección *", db_module.TIPOS_INSPECCION_CHECKLIST, key="ntpl_tipo")
+                    n_perf = c2.selectbox(
+                        "Perfil de Equipo *",
+                        p_keys,
+                        format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}",
+                        key="ntpl_perf",
+                    )
+                    ph_tit = f"Ej. {n_tipo} — {n_eq_asig}" if n_eq_asig else "Ej. Ronda Diaria — Chiller / Sala Limpia"
+                    n_tit = c3.text_input("Título de la Hoja *", placeholder=ph_tit, key="ntpl_tit")
+
+                    if n_tipo == "Preventivo":
+                        nf1, nf2 = st.columns([1.25, 2.55])
+                        n_frec = nf1.selectbox(
+                            "Frecuencia Plan PM *",
+                            FRECUENCIAS_PM_OPTS,
+                            format_func=lambda k: FRECUENCIAS_PM_LABELS.get(k, k),
+                            help="Vincula automáticamente esta plantilla a los equipos con esa frecuencia en el Plan de Mantenimiento.",
+                            key="ntpl_frec",
+                        )
+                        n_doc = nf2.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+                    else:
+                        n_frec = "D" if n_tipo == "Inspección Diaria" else "C"
+                        n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+
+                    n_pts = st.text_area(
+                        "Puntos de verificación (uno por línea) *",
+                        height=150,
+                        placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...",
+                        key="ntpl_pts",
+                    )
+                    bc_sv, bc_cl = st.columns([2.2, 0.8])
+                    if bc_sv.button("💾 Guardar Nueva Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
+                        if n_alcance == "equipo" and not n_eq_asig:
+                            st.error("Selecciona un Área y un Equipo del catálogo maestro para una plantilla específica.")
+                        else:
+                            lineas = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
+                            ok_s, msg_s = db_module.save_checklist_plantilla(
+                                n_perf,
+                                n_tit,
+                                lineas,
+                                frecuencia=n_frec,
+                                tipo_inspeccion=n_tipo,
+                                documento_ref=n_doc,
+                                area_asignada=n_area_asig if n_alcance == "equipo" else "",
+                                equipo_asignado=n_eq_asig if n_alcance == "equipo" else "",
+                                codigo_equipo_asignado=n_cod_asig if n_alcance == "equipo" else "",
+                            )
+                            if ok_s:
+                                st.session_state["ntpl_reset_form"] = True
+                                st.session_state["insp_feedback_msg"] = f"✅ {msg_s}"
+                                st.rerun()
+                            else:
+                                st.error(msg_s)
+                    if bc_cl.button("🧹 Limpiar", use_container_width=True, key="btn_clear_ntpl_insp"):
+                        st.session_state["ntpl_reset_form"] = True
+                        st.rerun()
+
+            # -----------------------------------------------------------------
+            # 2. CATÁLOGO ORGANIZADO: FILTROS + TABLA COMPACTA + PANEL ÚNICO
+            # -----------------------------------------------------------------
             tpls_all = db_module.get_checklist_plantillas()
-            st.markdown(f"**📚 Hojas de Inspección y Checklists Configurados ({len(tpls_all)})**")
-            if st.session_state.get("ntpl_dup_banner"):
-                st.info(st.session_state["ntpl_dup_banner"])
+            n_tot_tpl = len(tpls_all)
+            n_esp_tpl = sum(1 for t in tpls_all if (t.get("equipo_asignado") or "").strip() or (t.get("codigo_equipo_asignado") or "").strip())
+            n_fam_tpl = n_tot_tpl - n_esp_tpl
 
-            edit_tpl_id = st.session_state.get("insp_edit_tpl_id")
+            st.markdown(f"**📚 Hojas de Inspección y Checklists Configurados ({n_tot_tpl})**")
+            st.caption(
+                f"🧩 **{n_fam_tpl}** reutilizables por Familia/Perfil &nbsp;•&nbsp; "
+                f"🎯 **{n_esp_tpl}** específicas de Equipo &nbsp;•&nbsp; "
+                "Usa los filtros o el buscador para localizar y editar cualquier hoja en segundos."
+            )
 
+            # Barra de filtros y búsqueda instantánea
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                fr1, fr2, fr3, fr4 = st.columns([1.05, 1.05, 1.15, 1.0])
+                flt_tpl_tipo = fr1.selectbox("Tipo", ["Todos"] + db_module.TIPOS_INSPECCION_CHECKLIST, key="tpl_flt_tipo")
+                flt_tpl_alc = fr2.selectbox("Alcance", ["Todos", "🎯 Equipo específico", "🧩 Familia / Perfil"], key="tpl_flt_alc")
+
+                areas_en_tpls = sorted({(t.get("area_asignada") or "").strip() for t in tpls_all if (t.get("area_asignada") or "").strip()})
+                areas_flt_opts = ["Todas"] + sorted(set(base_areas) | set(areas_en_tpls))
+                flt_tpl_area = fr3.selectbox("Área asignada", areas_flt_opts, key="tpl_flt_area")
+
+                perfs_en_tpls = sorted({(t.get("clave_perfil") or "").strip() for t in tpls_all if (t.get("clave_perfil") or "").strip()})
+                flt_tpl_perf = fr4.selectbox(
+                    "Perfil",
+                    ["Todos"] + perfs_en_tpls,
+                    format_func=lambda k: "Todos" if k == "Todos" else (f"{perfiles[k]['icono']} {perfiles[k]['nombre']}" if k in perfiles else k),
+                    key="tpl_flt_perf",
+                )
+
+                fs1, fs2 = st.columns([1.05, 3.2])
+                flt_tpl_frec = fs1.selectbox("Frecuencia", ["Todas", "ALL", "W", "M", "B", "T", "S", "A", "D", "C"], key="tpl_flt_frec")
+                flt_tpl_q = fs2.text_input(
+                    "🔎 Buscar plantilla (título, equipo, código, área, SOP o texto de un punto)",
+                    placeholder="Ej. Caldera, TAB-01, SOP-MANT-014, presión...",
+                    key="tpl_flt_q",
+                ).strip().lower()
+
+            tpls_filt = []
             for t in tpls_all:
-                tid_cur = t["id"]
-                es_editando = bool(is_admin and edit_tpl_id == tid_cur)
-                frec_cur = (t.get("frecuencia") or "ALL").strip().upper()
-                frec_badge = f" • Frec.: `{frec_cur}`" if t.get("tipo_inspeccion") == "Preventivo" else ""
-                with st.expander(
-                    f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}`{frec_badge} ({len(t['items'])} puntos)",
-                    expanded=es_editando,
-                ):
+                es_esp_t = bool((t.get("equipo_asignado") or "").strip() or (t.get("codigo_equipo_asignado") or "").strip())
+                if flt_tpl_tipo != "Todos" and t.get("tipo_inspeccion") != flt_tpl_tipo:
+                    continue
+                if flt_tpl_alc == "🎯 Equipo específico" and not es_esp_t:
+                    continue
+                if flt_tpl_alc == "🧩 Familia / Perfil" and es_esp_t:
+                    continue
+                if flt_tpl_area != "Todas" and (t.get("area_asignada") or "").strip() != flt_tpl_area:
+                    continue
+                if flt_tpl_perf != "Todos" and (t.get("clave_perfil") or "").strip() != flt_tpl_perf:
+                    continue
+                frec_t = (t.get("frecuencia") or "ALL").strip().upper()
+                if flt_tpl_frec != "Todas" and frec_t != flt_tpl_frec:
+                    continue
+                if flt_tpl_q:
+                    blob_t = " ".join([
+                        str(t.get("id", "")),
+                        t.get("titulo", ""),
+                        t.get("tipo_inspeccion", ""),
+                        t.get("clave_perfil", ""),
+                        t.get("area_asignada", ""),
+                        t.get("equipo_asignado", ""),
+                        t.get("codigo_equipo_asignado", ""),
+                        t.get("documento_ref", ""),
+                        " ".join(t.get("items") or []),
+                    ]).lower()
+                    if flt_tpl_q not in blob_t:
+                        continue
+                tpls_filt.append(t)
+
+            if not tpls_filt:
+                st.info("No se encontraron plantillas que coincidan con los filtros actuales. Ajusta los filtros o crea una nueva plantilla arriba.")
+            else:
+                # Tabla resumen compacta (escala cómodamente a 200+ plantillas sin scroll infinito)
+                tabla_rows = []
+                for t in tpls_filt:
+                    es_esp_t = bool((t.get("equipo_asignado") or "").strip() or (t.get("codigo_equipo_asignado") or "").strip())
+                    eq_disp = (
+                        f"{t['equipo_asignado']} ({t['codigo_equipo_asignado']})"
+                        if t.get("equipo_asignado") and t.get("codigo_equipo_asignado")
+                        else (t.get("equipo_asignado") or t.get("codigo_equipo_asignado") or "Todos del perfil")
+                    )
+                    perf_k = t.get("clave_perfil", "")
+                    perf_disp = f"{perfiles[perf_k]['icono']} {perf_k}" if perf_k in perfiles else perf_k
+                    frec_t = (t.get("frecuencia") or "ALL").strip().upper()
+                    tabla_rows.append({
+                        "ID": f"#{t['id']}",
+                        "Tipo": t["tipo_inspeccion"],
+                        "Alcance": "🎯 Equipo" if es_esp_t else "🧩 Familia",
+                        "Área": t.get("area_asignada") or "Todas",
+                        "Equipo / Cód.": eq_disp,
+                        "Perfil": perf_disp,
+                        "Frec.": frec_t if t["tipo_inspeccion"] == "Preventivo" else ("D" if t["tipo_inspeccion"] == "Inspección Diaria" else "C"),
+                        "Título de la Hoja": t["titulo"],
+                        "SOP / Ref.": t.get("documento_ref") or "-",
+                        "Puntos": len(t.get("items") or []),
+                    })
+
+                df_tpls = pd.DataFrame(tabla_rows)
+                tbl_h = min(380, max(145, 38 + len(df_tpls) * 35))
+                st.caption(f"Mostrando **{len(tpls_filt)}** de **{n_tot_tpl}** plantillas configuradas:")
+                st.dataframe(df_tpls, use_container_width=True, hide_index=True, height=tbl_h)
+
+                # Panel Único de Detalle, Edición, Duplicación y Eliminación
+                st.markdown("**🛠️ Panel de Inspección y Edición de Plantilla Seleccionada**")
+                tpl_ids_filt = [t["id"] for t in tpls_filt]
+                tpl_map_filt = {t["id"]: t for t in tpls_filt}
+
+                def _fmt_sel_tpl(tid_x: int) -> str:
+                    tx = tpl_map_filt[tid_x]
+                    es_e = bool((tx.get("equipo_asignado") or "").strip() or (tx.get("codigo_equipo_asignado") or "").strip())
+                    alc_s = f"🎯 {tx.get('codigo_equipo_asignado') or tx.get('equipo_asignado')}" if es_e else f"🧩 {tx['clave_perfil']}"
+                    return f"#{tid_x} • [{tx['tipo_inspeccion']}] {tx['titulo']} — {alc_s} ({len(tx['items'])} pts)"
+
+                # Mantener seleccionada la plantilla que se estaba editando si sigue en el filtro
+                edit_tpl_id = st.session_state.get("insp_edit_tpl_id")
+                if edit_tpl_id in tpl_ids_filt:
+                    st.session_state["tpl_panel_sel_id"] = edit_tpl_id
+                elif st.session_state.get("tpl_panel_sel_id") not in tpl_ids_filt:
+                    st.session_state["tpl_panel_sel_id"] = tpl_ids_filt[0]
+
+                sel_tid = st.selectbox(
+                    "Seleccionar plantilla para ver, editar, duplicar o eliminar",
+                    tpl_ids_filt,
+                    format_func=_fmt_sel_tpl,
+                    key="tpl_panel_sel_id",
+                )
+                t_cur = tpl_map_filt[sel_tid]
+                frec_cur = (t_cur.get("frecuencia") or "ALL").strip().upper()
+                es_esp_cur = bool((t_cur.get("equipo_asignado") or "").strip() or (t_cur.get("codigo_equipo_asignado") or "").strip())
+                es_editando = bool(is_admin and edit_tpl_id == sel_tid)
+
+                with st.container(border=True):
+                    st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+
                     if es_editando:
                         st.info(
-                            f"✏️ **Editando plantilla #{tid_cur}** — Conserva los puntos existentes, edita los que necesites "
+                            f"✏️ **Editando plantilla #{sel_tid}** — Conserva los puntos existentes, edita los que necesites "
                             "o agrega nuevas líneas al final. Las inspecciones ya firmadas en el pasado no se alteran."
                         )
+                        ed_alc_def = "equipo" if es_esp_cur else "familia"
+                        ed_alcance = st.radio(
+                            "Alcance de la Plantilla *",
+                            ["familia", "equipo"],
+                            index=1 if ed_alc_def == "equipo" else 0,
+                            format_func=lambda k: "🧩 Reutilizable por Familia / Perfil" if k == "familia" else "🎯 Específica para un Equipo concreto",
+                            horizontal=True,
+                            key=f"ed_tpl_alc_{sel_tid}",
+                        )
+
+                        ed_area_asig = ""
+                        ed_eq_asig = ""
+                        ed_cod_asig = ""
+                        if ed_alcance == "equipo":
+                            areas_ed_eq = list(base_areas)
+                            if t_cur.get("area_asignada") and t_cur["area_asignada"] not in areas_ed_eq:
+                                areas_ed_eq.append(t_cur["area_asignada"])
+                            if not areas_ed_eq:
+                                st.warning("No hay áreas registradas en el catálogo maestro.")
+                            else:
+                                idx_ar_ed = areas_ed_eq.index(t_cur["area_asignada"]) if t_cur.get("area_asignada") in areas_ed_eq else 0
+                                ea1, ea2 = st.columns([1.15, 1.85])
+                                ed_area_asig = ea1.selectbox("Área del Equipo *", areas_ed_eq, index=idx_ar_ed, key=f"ed_tpl_area_{sel_tid}")
+                                eqs_cat_ed = list(_catalogo_equipos_de_area(ed_area_asig))
+                                # Conservar el equipo actual si fue renombrado o ya no está en el catálogo
+                                if t_cur.get("equipo_asignado") and ed_area_asig == t_cur.get("area_asignada"):
+                                    if not any(e["nombre"] == t_cur["equipo_asignado"] for e in eqs_cat_ed):
+                                        eqs_cat_ed.insert(0, {"nombre": t_cur["equipo_asignado"], "codigo": t_cur.get("codigo_equipo_asignado", ""), "perfil": t_cur.get("clave_perfil", "motor")})
+                                if not eqs_cat_ed:
+                                    ea2.warning("Sin equipos registrados en esta área.")
+                                else:
+                                    eq_lbls_ed = [f"{e['nombre']} ({e['codigo']})" if e.get("codigo") else e["nombre"] for e in eqs_cat_ed]
+                                    idx_eq_ed = next(
+                                        (
+                                            i for i, e in enumerate(eqs_cat_ed)
+                                            if (t_cur.get("codigo_equipo_asignado") and (e.get("codigo") or "").strip().lower() == t_cur["codigo_equipo_asignado"].lower())
+                                            or (e.get("nombre") or "").strip().lower() == (t_cur.get("equipo_asignado") or "").lower()
+                                        ),
+                                        0,
+                                    )
+                                    sel_eq_ed_i = ea2.selectbox(
+                                        "Equipo / Máquina *",
+                                        range(len(eqs_cat_ed)),
+                                        index=idx_eq_ed,
+                                        format_func=lambda i: eq_lbls_ed[i],
+                                        key=f"ed_tpl_eq_{sel_tid}_{ed_area_asig}",
+                                    )
+                                    ed_eq_asig = eqs_cat_ed[sel_eq_ed_i]["nombre"]
+                                    ed_cod_asig = (eqs_cat_ed[sel_eq_ed_i].get("codigo") or "").strip()
+
                         tipos_opts_ed = list(db_module.TIPOS_INSPECCION_CHECKLIST)
-                        idx_tipo_ed = tipos_opts_ed.index(t["tipo_inspeccion"]) if t["tipo_inspeccion"] in tipos_opts_ed else 0
+                        idx_tipo_ed = tipos_opts_ed.index(t_cur["tipo_inspeccion"]) if t_cur["tipo_inspeccion"] in tipos_opts_ed else 0
 
                         p_keys_ed = list(p_keys)
-                        if t["clave_perfil"] and t["clave_perfil"] not in p_keys_ed:
-                            p_keys_ed.append(t["clave_perfil"])
-                        idx_perf_ed = p_keys_ed.index(t["clave_perfil"]) if t["clave_perfil"] in p_keys_ed else 0
+                        if t_cur["clave_perfil"] and t_cur["clave_perfil"] not in p_keys_ed:
+                            p_keys_ed.append(t_cur["clave_perfil"])
+                        idx_perf_ed = p_keys_ed.index(t_cur["clave_perfil"]) if t_cur["clave_perfil"] in p_keys_ed else 0
 
-                        ec1, ec2, ec3 = st.columns([1.1, 1.1, 1.6])
-                        ed_tipo = ec1.selectbox("Tipo de Inspección *", tipos_opts_ed, index=idx_tipo_ed, key=f"ed_tpl_tipo_{tid_cur}")
+                        ec1, ec2, ec3 = st.columns([1.1, 1.15, 1.65])
+                        ed_tipo = ec1.selectbox("Tipo de Inspección *", tipos_opts_ed, index=idx_tipo_ed, key=f"ed_tpl_tipo_{sel_tid}")
                         ed_perf = ec2.selectbox(
                             "Perfil de Equipo *",
                             p_keys_ed,
                             index=idx_perf_ed,
                             format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}" if k in perfiles else k,
-                            key=f"ed_tpl_perf_{tid_cur}",
+                            key=f"ed_tpl_perf_{sel_tid}",
                         )
-                        ed_tit = ec3.text_input("Título de la Hoja *", value=t["titulo"], key=f"ed_tpl_tit_{tid_cur}")
+                        ed_tit = ec3.text_input("Título de la Hoja *", value=t_cur["titulo"], key=f"ed_tpl_tit_{sel_tid}")
 
                         if ed_tipo == "Preventivo":
                             idx_frec_ed = FRECUENCIAS_PM_OPTS.index(frec_cur) if frec_cur in FRECUENCIAS_PM_OPTS else 0
@@ -1169,112 +1536,117 @@ def render_inspeccion_equipos_tab(
                                 index=idx_frec_ed,
                                 format_func=lambda k: FRECUENCIAS_PM_LABELS.get(k, k),
                                 help="Permite que el Plan de Mantenimiento seleccione automáticamente esta plantilla según la frecuencia del equipo (W, M, B, T, S, A o ALL).",
-                                key=f"ed_tpl_frec_{tid_cur}",
+                                key=f"ed_tpl_frec_{sel_tid}",
                             )
                             ed_doc = ef2.text_input(
                                 "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
-                                value=t.get("documento_ref", ""),
+                                value=t_cur.get("documento_ref", ""),
                                 placeholder="Ej. SOP-MANT-014 / https://...",
-                                key=f"ed_tpl_doc_{tid_cur}",
+                                key=f"ed_tpl_doc_{sel_tid}",
                             )
                         else:
                             ed_frec = "D" if ed_tipo == "Inspección Diaria" else "C"
                             ed_doc = st.text_input(
                                 "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
-                                value=t.get("documento_ref", ""),
+                                value=t_cur.get("documento_ref", ""),
                                 placeholder="Ej. SOP-MANT-014 / https://...",
-                                key=f"ed_tpl_doc_{tid_cur}",
+                                key=f"ed_tpl_doc_{sel_tid}",
                             )
 
-                        pts_altura = max(160, min(420, (len(t["items"]) + 3) * 28))
+                        pts_altura = max(160, min(420, (len(t_cur["items"]) + 3) * 28))
                         ed_pts = st.text_area(
                             "Puntos de verificación (uno por línea — edita existentes o añade nuevos) *",
-                            value="\n".join(t["items"]),
+                            value="\n".join(t_cur["items"]),
                             height=pts_altura,
-                            key=f"ed_tpl_pts_{tid_cur}",
+                            key=f"ed_tpl_pts_{sel_tid}",
                         )
                         eb1, eb2 = st.columns([1.6, 0.9])
-                        if eb1.button("💾 Guardar Cambios de la Plantilla", type="primary", use_container_width=True, key=f"sv_tpl_insp_{tid_cur}"):
-                            lineas_ed = [ln.strip() for ln in ed_pts.splitlines() if ln.strip()]
-                            ok_ed, msg_ed = db_module.save_checklist_plantilla(
-                                ed_perf,
-                                ed_tit,
-                                lineas_ed,
-                                frecuencia=ed_frec,
-                                plantilla_id=tid_cur,
-                                tipo_inspeccion=ed_tipo,
-                                documento_ref=ed_doc,
-                            )
-                            if ok_ed:
-                                st.session_state.pop("insp_edit_tpl_id", None)
-                                st.session_state["insp_feedback_msg"] = f"✅ {msg_ed} ({len(lineas_ed)} puntos)."
-                                st.rerun()
+                        if eb1.button("💾 Guardar Cambios de la Plantilla", type="primary", use_container_width=True, key=f"sv_tpl_insp_{sel_tid}"):
+                            if ed_alcance == "equipo" and not ed_eq_asig:
+                                st.error("Selecciona un Área y un Equipo para una plantilla específica.")
                             else:
-                                st.error(msg_ed)
-                        if eb2.button("❌ Cancelar", use_container_width=True, key=f"cn_tpl_insp_{tid_cur}"):
+                                lineas_ed = [ln.strip() for ln in ed_pts.splitlines() if ln.strip()]
+                                ok_ed, msg_ed = db_module.save_checklist_plantilla(
+                                    ed_perf,
+                                    ed_tit,
+                                    lineas_ed,
+                                    frecuencia=ed_frec,
+                                    plantilla_id=sel_tid,
+                                    tipo_inspeccion=ed_tipo,
+                                    documento_ref=ed_doc,
+                                    area_asignada=ed_area_asig if ed_alcance == "equipo" else "",
+                                    equipo_asignado=ed_eq_asig if ed_alcance == "equipo" else "",
+                                    codigo_equipo_asignado=ed_cod_asig if ed_alcance == "equipo" else "",
+                                )
+                                if ok_ed:
+                                    st.session_state.pop("insp_edit_tpl_id", None)
+                                    st.session_state["insp_feedback_msg"] = f"✅ {msg_ed} ({len(lineas_ed)} puntos)."
+                                    st.rerun()
+                                else:
+                                    st.error(msg_ed)
+                        if eb2.button("❌ Cancelar", use_container_width=True, key=f"cn_tpl_insp_{sel_tid}"):
                             st.session_state.pop("insp_edit_tpl_id", None)
                             st.rerun()
                     else:
-                        if t.get("tipo_inspeccion") == "Preventivo":
-                            st.caption(f"🗓️ **Frecuencia Plan PM:** {FRECUENCIAS_PM_LABELS.get(frec_cur, frec_cur)}")
-                        if t.get("documento_ref"):
-                            st.caption(f"📎 **Documento / Instructivo:** {t['documento_ref']}")
-                        for idx_i, it_txt in enumerate(t["items"], 1):
+                        # Vista limpia de la plantilla seleccionada
+                        perf_lbl_v = (
+                            f"{perfiles[t_cur['clave_perfil']]['icono']} {perfiles[t_cur['clave_perfil']]['nombre']} (`{t_cur['clave_perfil']}`)"
+                            if t_cur["clave_perfil"] in perfiles else f"`{t_cur['clave_perfil']}`"
+                        )
+                        st.markdown(f"#### 📄 {t_cur['titulo']} &nbsp; `#{sel_tid}`")
+                        meta_parts = [f"**Tipo:** {t_cur['tipo_inspeccion']}", f"**Perfil:** {perf_lbl_v}"]
+                        if es_esp_cur:
+                            cod_s = f" (`{t_cur['codigo_equipo_asignado']}`)" if t_cur.get("codigo_equipo_asignado") else ""
+                            ar_s = f"{t_cur['area_asignada']} → " if t_cur.get("area_asignada") else ""
+                            meta_parts.append(f"**Alcance:** 🎯 Equipo específico ({ar_s}**{t_cur['equipo_asignado']}**{cod_s})")
+                        else:
+                            meta_parts.append("**Alcance:** 🧩 Reutilizable por Familia / Perfil")
+                        if t_cur.get("tipo_inspeccion") == "Preventivo":
+                            meta_parts.append(f"**Frecuencia PM:** {FRECUENCIAS_PM_LABELS.get(frec_cur, frec_cur)}")
+                        if t_cur.get("documento_ref"):
+                            meta_parts.append(f"📎 **SOP / Ref.:** `{t_cur['documento_ref']}`")
+                        st.markdown(" &nbsp;|&nbsp; ".join(meta_parts))
+
+                        st.divider()
+                        st.markdown(f"**Puntos de Verificación ({len(t_cur['items'])}):**")
+                        for idx_i, it_txt in enumerate(t_cur["items"], 1):
                             st.markdown(f"{idx_i}. {it_txt}")
+
                         if is_admin:
-                            ab1, ab2, ab3 = st.columns([1.15, 1.0, 1.15])
-                            if ab1.button("✏️ Editar Plantilla", type="primary", use_container_width=True, key=f"ed_btn_tpl_insp_{tid_cur}"):
-                                st.session_state["insp_edit_tpl_id"] = tid_cur
+                            st.divider()
+                            ab1, ab2, ab3 = st.columns([1.2, 1.0, 1.15])
+                            if ab1.button("✏️ Editar Plantilla", type="primary", use_container_width=True, key=f"ed_btn_tpl_insp_{sel_tid}"):
+                                st.session_state["insp_edit_tpl_id"] = sel_tid
+                                st.session_state.pop("insp_del_confirm_tpl_id", None)
                                 st.rerun()
-                            if ab2.button("📋 Duplicar", use_container_width=True, key=f"dup_btn_tpl_insp_{tid_cur}", help="Copia todos los puntos al formulario inferior para crear una hoja nueva sin tocar esta"):
+                            if ab2.button(
+                                "📋 Duplicar",
+                                use_container_width=True,
+                                key=f"dup_btn_tpl_insp_{sel_tid}",
+                                help="Copia todos los puntos al formulario superior '➕ Crear Nueva Hoja' sin tocar esta plantilla",
+                            ):
                                 st.session_state.pop("insp_edit_tpl_id", None)
-                                st.session_state["ntpl_dup_payload"] = t
+                                st.session_state.pop("insp_del_confirm_tpl_id", None)
+                                st.session_state["ntpl_dup_payload"] = t_cur
                                 st.rerun()
-                            if ab3.button("🗑️ Eliminar Plantilla", use_container_width=True, key=f"del_tpl_insp_{tid_cur}"):
-                                if st.session_state.get("insp_edit_tpl_id") == tid_cur:
+                            if ab3.button("🗑️ Eliminar Plantilla", use_container_width=True, key=f"del_tpl_insp_{sel_tid}"):
+                                st.session_state["insp_del_confirm_tpl_id"] = sel_tid
+                                st.rerun()
+
+                            if st.session_state.get("insp_del_confirm_tpl_id") == sel_tid:
+                                st.warning(
+                                    f"⚠️ ¿Confirmas que deseas eliminar la plantilla **#{sel_tid} — {t_cur['titulo']}**? "
+                                    "(Las inspecciones ya firmadas en el historial no se borran)."
+                                )
+                                cd1, cd2 = st.columns(2)
+                                if cd1.button("✅ Sí, eliminar definitivamente", type="primary", use_container_width=True, key=f"yes_del_tpl_{sel_tid}"):
+                                    db_module.delete_checklist_plantilla(sel_tid)
+                                    st.session_state.pop("insp_del_confirm_tpl_id", None)
                                     st.session_state.pop("insp_edit_tpl_id", None)
-                                db_module.delete_checklist_plantilla(tid_cur)
-                                st.session_state["insp_feedback_msg"] = f"🗑️ Plantilla '{t['titulo']}' eliminada."
-                                st.rerun()
-
-            if is_admin:
-                st.divider()
-                st.markdown("**➕ Crear Nueva Hoja de Inspección / Checklist**")
-                if st.session_state.get("ntpl_perf") not in p_keys and p_keys:
-                    st.session_state["ntpl_perf"] = p_keys[0]
-                if st.session_state.get("ntpl_frec") not in FRECUENCIAS_PM_OPTS:
-                    st.session_state["ntpl_frec"] = "ALL"
-
-                c1, c2, c3 = st.columns([1.1, 1.1, 1.6])
-                n_tipo = c1.selectbox("Tipo de Inspección *", db_module.TIPOS_INSPECCION_CHECKLIST, key="ntpl_tipo")
-                n_perf = c2.selectbox("Perfil de Equipo *", p_keys, format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}", key="ntpl_perf")
-                n_tit = c3.text_input("Título de la Hoja *", placeholder="Ej. Ronda Diaria — Chiller / Sala Limpia", key="ntpl_tit")
-
-                if n_tipo == "Preventivo":
-                    nf1, nf2 = st.columns([1.25, 2.55])
-                    n_frec = nf1.selectbox(
-                        "Frecuencia Plan PM *",
-                        FRECUENCIAS_PM_OPTS,
-                        format_func=lambda k: FRECUENCIAS_PM_LABELS.get(k, k),
-                        help="Vincula automáticamente esta plantilla a los equipos con esa frecuencia en el Plan de Mantenimiento.",
-                        key="ntpl_frec",
-                    )
-                    n_doc = nf2.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
-                else:
-                    n_frec = "D" if n_tipo == "Inspección Diaria" else "C"
-                    n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
-
-                n_pts = st.text_area("Puntos de verificación (uno por línea) *", height=150, placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...", key="ntpl_pts")
-                if st.button("💾 Guardar Nueva Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
-                    lineas = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
-                    ok_s, msg_s = db_module.save_checklist_plantilla(
-                        n_perf, n_tit, lineas, frecuencia=n_frec, tipo_inspeccion=n_tipo, documento_ref=n_doc
-                    )
-                    if ok_s:
-                        st.session_state["ntpl_reset_form"] = True
-                        st.session_state["insp_feedback_msg"] = f"✅ {msg_s}"
-                        st.rerun()
-                    else:
-                        st.error(msg_s)
-            else:
-                st.info("🔒 Solo los Administradores pueden crear, editar o eliminar plantillas de inspección.")
+                                    st.session_state["insp_feedback_msg"] = f"🗑️ Plantilla '{t_cur['titulo']}' eliminada."
+                                    st.rerun()
+                                if cd2.button("❌ Cancelar", use_container_width=True, key=f"no_del_tpl_{sel_tid}"):
+                                    st.session_state.pop("insp_del_confirm_tpl_id", None)
+                                    st.rerun()
+                        else:
+                            st.caption("🔒 Solo los Administradores pueden crear, editar o eliminar plantillas de inspección.")

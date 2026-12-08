@@ -1344,6 +1344,9 @@ def _migrar_columnas_checklists(c, db_type):
     for col_name, col_type, default_val in [
         ("tipo_inspeccion", "TEXT", "'Preventivo'"),
         ("documento_ref", "TEXT", "''"),
+        ("area_asignada", "TEXT", "''"),
+        ("equipo_asignado", "TEXT", "''"),
+        ("codigo_equipo_asignado", "TEXT", "''"),
     ]:
         if col_name.lower() not in ex_p:
             c.execute(f"ALTER TABLE checklist_plantillas ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
@@ -6044,6 +6047,25 @@ def update_equipo_maestro_cascada(
     n_blz = _run_upd("balizas_config", include_perfil=True, update_empty_sala=True)
     _run_upd("telemetria_equipos", include_perfil=True, update_empty_sala=True)
 
+    # Sincronizar plantillas de checklist específicas vinculadas a este equipo
+    try:
+        if old_codigo:
+            c.execute(f"""
+                UPDATE checklist_plantillas
+                SET area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph}, clave_perfil = {ph}
+                WHERE LOWER(codigo_equipo_asignado) = LOWER({ph})
+                   OR (area_asignada = {ph} AND equipo_asignado = {ph})
+            """, (new_area, new_nombre, new_codigo, new_perfil, old_codigo, old_area, old_nombre))
+        else:
+            c.execute(f"""
+                UPDATE checklist_plantillas
+                SET area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph}, clave_perfil = {ph}
+                WHERE area_asignada = {ph} AND equipo_asignado = {ph}
+            """, (new_area, new_nombre, new_codigo, new_perfil, old_area, old_nombre))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+
     # Resincronizar matriz y listas de plan para todos los años con programación
     c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
     anios_sync = [r[0] for r in c.fetchall()]
@@ -6215,6 +6237,11 @@ def rename_area_cascada(old_area, new_area):
     for tbl in ("tickets", "historial_fallas", "plan_mantenimiento_items", "balizas_config", "telemetria_equipos"):
         c.execute(f"UPDATE {tbl} SET area = {ph} WHERE area = {ph}", (new_area, old_area))
         conteos[tbl] = max(0, c.rowcount or 0)
+    try:
+        c.execute(f"UPDATE checklist_plantillas SET area_asignada = {ph} WHERE area_asignada = {ph}", (new_area, old_area))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
 
     # Resincronizar plan anual
     c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
@@ -8383,17 +8410,40 @@ def resolver_solicitud_cambio_pm(solicitud_id, accion, resuelto_por, slot_nuevo=
 # AUTONOMÍA COMPLETA: GENERACIÓN AUTOMÁTICA DE OTs + CHECKLISTS DIGITALES PM
 # ==============================================================================
 
+def _ensure_plantillas_cols_once(conn, c, db_type):
+    """Asegura que checklist_plantillas tenga las columnas de alcance por área/equipo incluso si el servidor no reinició cache_resource."""
+    try:
+        _migrar_columnas_checklists(c, db_type)
+        conn.commit()
+    except Exception:
+        pass
+
+
 def get_checklist_plantillas(tipo_inspeccion=None):
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
-    if tipo_inspeccion and tipo_inspeccion != "Todos":
-        c.execute(
-            f"SELECT id, clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref FROM checklist_plantillas WHERE tipo_inspeccion = {ph} ORDER BY clave_perfil ASC, id ASC",
-            (tipo_inspeccion,)
-        )
-    else:
-        c.execute("SELECT id, clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref FROM checklist_plantillas ORDER BY tipo_inspeccion ASC, clave_perfil ASC, id ASC")
+    sql_cols = "id, clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref, area_asignada, equipo_asignado, codigo_equipo_asignado"
+    try:
+        if tipo_inspeccion and tipo_inspeccion != "Todos":
+            c.execute(
+                f"SELECT {sql_cols} FROM checklist_plantillas WHERE tipo_inspeccion = {ph} ORDER BY equipo_asignado DESC, clave_perfil ASC, id ASC",
+                (tipo_inspeccion,)
+            )
+        else:
+            c.execute(f"SELECT {sql_cols} FROM checklist_plantillas ORDER BY tipo_inspeccion ASC, equipo_asignado DESC, clave_perfil ASC, id ASC")
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_plantillas_cols_once(conn, c, db_type)
+        if tipo_inspeccion and tipo_inspeccion != "Todos":
+            c.execute(
+                f"SELECT {sql_cols} FROM checklist_plantillas WHERE tipo_inspeccion = {ph} ORDER BY equipo_asignado DESC, clave_perfil ASC, id ASC",
+                (tipo_inspeccion,)
+            )
+        else:
+            c.execute(f"SELECT {sql_cols} FROM checklist_plantillas ORDER BY tipo_inspeccion ASC, equipo_asignado DESC, clave_perfil ASC, id ASC")
+
     rows = []
     for r in c.fetchall():
         try:
@@ -8408,35 +8458,74 @@ def get_checklist_plantillas(tipo_inspeccion=None):
             "items": its,
             "tipo_inspeccion": (r[5] or "Preventivo").strip() or "Preventivo",
             "documento_ref": (r[6] or "").strip(),
+            "area_asignada": (r[7] or "").strip(),
+            "equipo_asignado": (r[8] or "").strip(),
+            "codigo_equipo_asignado": (r[9] or "").strip(),
         })
     conn.close()
     return rows
 
 
-def save_checklist_plantilla(clave_perfil, titulo, items_lista, frecuencia="ALL", plantilla_id=None, tipo_inspeccion="Preventivo", documento_ref=""):
+def save_checklist_plantilla(
+    clave_perfil,
+    titulo,
+    items_lista,
+    frecuencia="ALL",
+    plantilla_id=None,
+    tipo_inspeccion="Preventivo",
+    documento_ref="",
+    area_asignada="",
+    equipo_asignado="",
+    codigo_equipo_asignado="",
+):
     its_clean = [str(x).strip() for x in (items_lista or []) if str(x).strip()]
     if not (titulo or "").strip() or not its_clean:
         return False, "Ingresa un título y al menos una tarea para el checklist."
     t_insp = tipo_inspeccion if tipo_inspeccion in TIPOS_INSPECCION_CHECKLIST else "Preventivo"
     doc_r = (documento_ref or "").strip()
+    area_a = (area_asignada or "").strip()
+    eq_a = (equipo_asignado or "").strip()
+    cod_a = (codigo_equipo_asignado or "").strip()
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
-    if plantilla_id is not None:
-        c.execute(f"""
-            UPDATE checklist_plantillas
-            SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph},
-                tipo_inspeccion = {ph}, documento_ref = {ph}
-            WHERE id = {ph}
-        """, (clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False), t_insp, doc_r, int(plantilla_id)))
-    else:
-        c.execute(f"""
-            INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref)
-            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
-        """, (clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False), t_insp, doc_r))
+
+    def _exec_save():
+        if plantilla_id is not None:
+            c.execute(f"""
+                UPDATE checklist_plantillas
+                SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph},
+                    tipo_inspeccion = {ph}, documento_ref = {ph},
+                    area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph}
+                WHERE id = {ph}
+            """, (
+                clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
+                t_insp, doc_r, area_a, eq_a, cod_a, int(plantilla_id)
+            ))
+        else:
+            c.execute(f"""
+                INSERT INTO checklist_plantillas (
+                    clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref,
+                    area_asignada, equipo_asignado, codigo_equipo_asignado
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+            """, (
+                clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
+                t_insp, doc_r, area_a, eq_a, cod_a
+            ))
+
+    try:
+        _exec_save()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_plantillas_cols_once(conn, c, db_type)
+        _exec_save()
+
     conn.commit()
     conn.close()
-    return True, f"Plantilla '{titulo.strip()}' ({t_insp}) guardada correctamente."
+    alcance_txt = f" — Equipo: {eq_a}" if eq_a else f" — Perfil: {clave_perfil}"
+    return True, f"Plantilla '{titulo.strip()}' ({t_insp}{alcance_txt}) guardada correctamente."
 
 
 def delete_checklist_plantilla(plantilla_id):
@@ -8449,20 +8538,47 @@ def delete_checklist_plantilla(plantilla_id):
     return True
 
 
+def _es_plantilla_especifica_equipo(tpl, area, equipo, codigo_equipo):
+    """Retorna True si la plantilla está asignada específicamente a ese equipo concreto."""
+    t_eq = (tpl.get("equipo_asignado") or "").strip().lower()
+    t_cod = (tpl.get("codigo_equipo_asignado") or "").strip().lower()
+    t_area = (tpl.get("area_asignada") or "").strip().lower()
+    if not t_eq and not t_cod:
+        return False
+    i_eq = (equipo or "").strip().lower()
+    i_cod = (codigo_equipo or "").strip().lower()
+    i_area = (area or "").strip().lower()
+    if t_cod and i_cod and t_cod == i_cod:
+        return True
+    if t_eq and i_eq and t_eq == i_eq and (not t_area or not i_area or t_area == i_area):
+        return True
+    return False
+
+
 def obtener_checklist_para_item(plan_item):
-    """Selecciona la mejor plantilla de checklist para un equipo según su perfil o nombre."""
-    plantillas = get_checklist_plantillas()
+    """
+    Selecciona la mejor plantilla preventiva para un equipo usando herencia en 2 niveles:
+      1) Plantilla específica asignada a este equipo (+ frecuencia coincidente, luego ALL/cualquiera)
+      2) Plantilla reutilizable por familia/perfil del equipo (+ frecuencia coincidente, luego ALL/cualquiera)
+      3) Respaldo general ('motor')
+    """
+    plantillas = get_checklist_plantillas(tipo_inspeccion="Preventivo")
+    if not plantillas:
+        plantillas = get_checklist_plantillas()
+
     cfg = get_config()
     perfil_eq = ""
-    i_eq = (plan_item.get("equipo") or "").strip().lower()
-    i_cod = (plan_item.get("codigo_equipo") or "").strip().lower()
-    for eq in cfg.get("equiposPorArea", {}).get(plan_item.get("area", ""), []):
-        if (i_cod and (eq.get("codigo") or "").strip().lower() == i_cod) or (eq.get("nombre") or "").strip().lower() == i_eq:
+    i_area = (plan_item.get("area") or "").strip()
+    i_eq = (plan_item.get("equipo") or "").strip()
+    i_cod = (plan_item.get("codigo_equipo") or "").strip()
+
+    for eq in cfg.get("equiposPorArea", {}).get(i_area, []):
+        if (i_cod and (eq.get("codigo") or "").strip().lower() == i_cod.lower()) or (eq.get("nombre") or "").strip().lower() == i_eq.lower():
             perfil_eq = (eq.get("perfil") or "").strip().lower()
             break
 
     if not perfil_eq:
-        blob = _norm_txt_plan(f"{plan_item.get('equipo', '')} {plan_item.get('area', '')}")
+        blob = _norm_txt_plan(f"{i_eq} {i_area}")
         if "caldera" in blob:
             perfil_eq = "caldera"
         elif "compresor" in blob:
@@ -8481,17 +8597,30 @@ def obtener_checklist_para_item(plan_item):
             perfil_eq = "motor"
 
     cods_it = [p.strip().upper() for p in str(plan_item.get("codigo_frec") or "").split("+") if p.strip()]
-    # 1. Exact profile + matching frequency
-    for tpl in plantillas:
-        if tpl["clave_perfil"] == perfil_eq and tpl["frecuencia"].upper() in cods_it:
+
+    # Nivel 1: Plantilla específica para este equipo exacto
+    esp_list = [t for t in plantillas if _es_plantilla_especifica_equipo(t, i_area, i_eq, i_cod)]
+    for tpl in esp_list:
+        if (tpl.get("frecuencia") or "").strip().upper() in cods_it:
             return tpl
-    # 2. Exact profile + ALL
-    for tpl in plantillas:
-        if tpl["clave_perfil"] == perfil_eq:
+    for tpl in esp_list:
+        if (tpl.get("frecuencia") or "ALL").strip().upper() == "ALL":
             return tpl
-    # 3. Fallback motor / first
-    for tpl in plantillas:
-        if tpl["clave_perfil"] == "motor":
+    if esp_list:
+        return esp_list[0]
+
+    # Nivel 2: Plantillas reutilizables por familia/perfil (excluyendo las atadas a otro equipo específico)
+    fam_list = [t for t in plantillas if not (t.get("equipo_asignado") or "").strip() and not (t.get("codigo_equipo_asignado") or "").strip()]
+    for tpl in fam_list:
+        if (tpl.get("clave_perfil") or "").strip().lower() == perfil_eq and (tpl.get("frecuencia") or "").strip().upper() in cods_it:
+            return tpl
+    for tpl in fam_list:
+        if (tpl.get("clave_perfil") or "").strip().lower() == perfil_eq:
+            return tpl
+
+    # Nivel 3: Respaldo general motor / primera disponible
+    for tpl in fam_list:
+        if (tpl.get("clave_perfil") or "").strip().lower() == "motor":
             return tpl
     return plantillas[0] if plantillas else {"titulo": "Checklist Preventivo General", "items": ["Inspección general", "Limpieza y lubricación", "Prueba de funcionamiento"]}
 
