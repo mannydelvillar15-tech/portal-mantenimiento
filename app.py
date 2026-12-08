@@ -561,7 +561,6 @@ WIDGETS_POR_PESTANA = [
         ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
         ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
         ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
-        ("auto_checklists_hist", "📋 Historial y Plantillas de Checklists Digitales PM"),
     ]),
     ("📋 Inspección de Equipos", [
         ("insp_ejecutar", "📱 Realizar Inspección / Checklist (Modo Tablet + Fotos + Auto-Ticket)"),
@@ -2702,7 +2701,7 @@ def modal_historial_accesos():
                 st.rerun()
             if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y QR/Hoja de Vida"):
                 tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[8]}
-                w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs", "auto_checklists_hist"}
+                w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs"}
                 st.session_state["admin_mod_preset_req"] = {
                     "modo_bloqueo": "ocultar",
                     "ocultar_iot_en_maestros": True,
@@ -9392,13 +9391,12 @@ def render_dashboard():
                         st.info("Todavía no hay alertas atendidas en el historial.")
 
     # ==========================================================
-    # PESTAÑA 9: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + CONFIG. AUTO-OT + CHECKLISTS)
+    # PESTAÑA 9: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + CONFIG. AUTO-OT)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[8]:
         ver_a_qr = w_perm.get("auto_qr", True)
         ver_a_rep = w_perm.get("auto_repuestos", True)
         ver_a_not = w_perm.get("auto_notifs", True)
-        ver_a_chk = w_perm.get("auto_checklists_hist", True)
 
         if st.session_state.get("auto_feedback_msg"):
             st.success(st.session_state.pop("auto_feedback_msg"))
@@ -9412,8 +9410,6 @@ def render_dashboard():
             sub_tabs_def.append(("rep", "📦 Repuestos Críticos y Kits PM"))
         if ver_a_not:
             sub_tabs_def.append(("not", "📨 Despacho 48h y Config. Auto-OT"))
-        if ver_a_chk:
-            sub_tabs_def.append(("chk", "📋 Checklists Digitales PM"))
 
         if not sub_tabs_def:
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
@@ -9867,64 +9863,6 @@ def render_dashboard():
 
 
 
-                    # ----------------------------------------------------------
-                    # SUB-TAB D: HISTORIAL Y PLANTILLAS DE CHECKLISTS DIGITALES PM
-                    # ----------------------------------------------------------
-                    elif tk == "chk":
-                        st.markdown("#### 📋 Historial de Checklists Preventivos Ejecutados y Firmados")
-                        chks_hist = db.get_checklist_ejecuciones(limite=40)
-                        if chks_hist:
-                            for ch_e in chks_hist:
-                                hc1, hc2 = st.columns([3.6, 1.0], vertical_alignment="center")
-                                hc1.markdown(
-                                    f"✅ **{ch_e['fecha_ejecucion']}** • **{ch_e['equipo']}** ({ch_e['area']} — {ch_e['tipo_pm']})  \n"
-                                    f"<span style='font-size:12px; color:#475569;'>{ch_e['titulo_checklist']} • Técnico: <b>{ch_e['tecnico']}</b> • Resultado: <b>{ch_e['resultado']}</b> • OT: `{ch_e['ticket_codigo'] or 'Plan Directo'}`</span>",
-                                    unsafe_allow_html=True
-                                )
-                                hc2.download_button(
-                                    "📄 Comprobante PDF",
-                                    data=charts.build_pdf_comprobante_checklist(ch_e),
-                                    file_name=f"Comprobante_PM_{ch_e.get('codigo_equipo') or ch_e['id']}.pdf",
-                                    mime="application/pdf",
-                                    use_container_width=True,
-                                    key=f"dl_hist_chk_{ch_e['id']}"
-                                )
-                        else:
-                            st.info("Todavía no se han ejecutado checklists digitales. Puedes completarlos desde **🗓️ Plan de Mantenimiento → 📋 Checklist PM** en cada equipo.")
-
-                        if is_admin:
-                            st.divider()
-                            st.markdown("#### 🛠️ Personalizar Plantillas de Checklists Preventivos")
-                            tpls_all = db.get_checklist_plantillas()
-                            map_tpl_ed = {f"{t['titulo']} [{t['clave_perfil']} / {t['frecuencia']}]": t for t in tpls_all}
-                            sel_t_ed = st.selectbox("Seleccionar plantilla a editar", ["➕ Crear nueva plantilla"] + list(map_tpl_ed.keys()), key="ed_chk_tpl_sel")
-                            if sel_t_ed == "➕ Crear nueva plantilla":
-                                cur_tpl = {"id": None, "clave_perfil": "motor", "frecuencia": "ALL", "titulo": "", "items": []}
-                            else:
-                                cur_tpl = map_tpl_ed[sel_t_ed]
-
-                            ct1, ct2, ct3 = st.columns([1.8, 1.0, 0.8])
-                            t_tit_in = ct1.text_input("Título de la Plantilla *", value=cur_tpl["titulo"], placeholder="Ej. Checklist Preventivo — Compresor Tornillo", key=f"tpl_tit_{cur_tpl['id']}")
-                            perfs_k = list(db.get_all_perfiles().keys())
-                            idx_pk = perfs_k.index(cur_tpl["clave_perfil"]) if cur_tpl["clave_perfil"] in perfs_k else 0
-                            t_perf_in = ct2.selectbox("Perfil de Equipo", perfs_k, index=idx_pk, key=f"tpl_pf_{cur_tpl['id']}")
-                            frec_opts = ["ALL", "W", "M", "B", "T", "S", "A"]
-                            idx_fr = frec_opts.index(cur_tpl["frecuencia"]) if cur_tpl["frecuencia"] in frec_opts else 0
-                            t_frec_in = ct3.selectbox("Frecuencia", frec_opts, index=idx_fr, key=f"tpl_fr_{cur_tpl['id']}")
-
-                            t_items_txt = st.text_area(
-                                "Puntos de inspección (uno por línea) *",
-                                value="\n".join(cur_tpl.get("items") or []),
-                                height=160,
-                                key=f"tpl_its_{cur_tpl['id']}"
-                            )
-                            if st.button("💾 Guardar Plantilla de Checklist", type="primary", use_container_width=True, key=f"btn_sv_tpl_{cur_tpl['id']}"):
-                                ok_tp, msg_tp = db.save_checklist_plantilla(
-                                    t_perf_in, t_tit_in, t_items_txt.splitlines(),
-                                    frecuencia=t_frec_in, plantilla_id=cur_tpl["id"]
-                                )
-                                st.session_state["auto_feedback_msg" if ok_tp else "auto_error_msg"] = msg_tp
-                                st.rerun()
 
 
     # ==========================================================

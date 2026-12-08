@@ -28,6 +28,19 @@ import streamlit as st
 
 ESTADOS_PUNTO = ["OK", "Observación", "Falla", "N/A"]
 
+FRECUENCIAS_PM_OPTS = ["ALL", "W", "M", "B", "T", "S", "A"]
+FRECUENCIAS_PM_LABELS = {
+    "ALL": "ALL — Todas las frecuencias PM",
+    "W": "W — Semanal",
+    "M": "M — Mensual",
+    "B": "B — Bimestral",
+    "T": "T — Trimestral",
+    "S": "S — Semestral",
+    "A": "A — Anual",
+    "D": "D — Diaria",
+    "C": "C — Correctivo",
+}
+
 
 def _comprimir_foto_b64(raw_bytes: bytes, max_px: int = 960, quality: int = 72) -> str:
     """Comprime una foto capturada desde tablet/celular a JPEG ligero en base64 (data URI)."""
@@ -955,6 +968,7 @@ def render_inspeccion_equipos_tab(
                 st.session_state["ntpl_tit"] = ""
                 st.session_state["ntpl_doc"] = ""
                 st.session_state["ntpl_pts"] = ""
+                st.session_state["ntpl_frec"] = "ALL"
                 st.session_state.pop("ntpl_dup_banner", None)
 
             dup_payload = st.session_state.pop("ntpl_dup_payload", None)
@@ -962,6 +976,8 @@ def render_inspeccion_equipos_tab(
                 if dup_payload.get("tipo_inspeccion") in db_module.TIPOS_INSPECCION_CHECKLIST:
                     st.session_state["ntpl_tipo"] = dup_payload["tipo_inspeccion"]
                 st.session_state["ntpl_perf"] = dup_payload.get("clave_perfil", "motor")
+                dup_fr = (dup_payload.get("frecuencia") or "ALL").strip().upper()
+                st.session_state["ntpl_frec"] = dup_fr if dup_fr in FRECUENCIAS_PM_OPTS else "ALL"
                 st.session_state["ntpl_tit"] = f"{dup_payload.get('titulo', '')} (Copia)"
                 st.session_state["ntpl_doc"] = dup_payload.get("documento_ref", "")
                 st.session_state["ntpl_pts"] = "\n".join(dup_payload.get("items") or [])
@@ -980,8 +996,10 @@ def render_inspeccion_equipos_tab(
             for t in tpls_all:
                 tid_cur = t["id"]
                 es_editando = bool(is_admin and edit_tpl_id == tid_cur)
+                frec_cur = (t.get("frecuencia") or "ALL").strip().upper()
+                frec_badge = f" • Frec.: `{frec_cur}`" if t.get("tipo_inspeccion") == "Preventivo" else ""
                 with st.expander(
-                    f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}` ({len(t['items'])} puntos)",
+                    f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}`{frec_badge} ({len(t['items'])} puntos)",
                     expanded=es_editando,
                 ):
                     if es_editando:
@@ -1007,12 +1025,33 @@ def render_inspeccion_equipos_tab(
                             key=f"ed_tpl_perf_{tid_cur}",
                         )
                         ed_tit = ec3.text_input("Título de la Hoja *", value=t["titulo"], key=f"ed_tpl_tit_{tid_cur}")
-                        ed_doc = st.text_input(
-                            "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
-                            value=t.get("documento_ref", ""),
-                            placeholder="Ej. SOP-MANT-014 / https://...",
-                            key=f"ed_tpl_doc_{tid_cur}",
-                        )
+
+                        if ed_tipo == "Preventivo":
+                            idx_frec_ed = FRECUENCIAS_PM_OPTS.index(frec_cur) if frec_cur in FRECUENCIAS_PM_OPTS else 0
+                            ef1, ef2 = st.columns([1.25, 2.55])
+                            ed_frec = ef1.selectbox(
+                                "Frecuencia Plan PM *",
+                                FRECUENCIAS_PM_OPTS,
+                                index=idx_frec_ed,
+                                format_func=lambda k: FRECUENCIAS_PM_LABELS.get(k, k),
+                                help="Permite que el Plan de Mantenimiento seleccione automáticamente esta plantilla según la frecuencia del equipo (W, M, B, T, S, A o ALL).",
+                                key=f"ed_tpl_frec_{tid_cur}",
+                            )
+                            ed_doc = ef2.text_input(
+                                "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
+                                value=t.get("documento_ref", ""),
+                                placeholder="Ej. SOP-MANT-014 / https://...",
+                                key=f"ed_tpl_doc_{tid_cur}",
+                            )
+                        else:
+                            ed_frec = "D" if ed_tipo == "Inspección Diaria" else "C"
+                            ed_doc = st.text_input(
+                                "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
+                                value=t.get("documento_ref", ""),
+                                placeholder="Ej. SOP-MANT-014 / https://...",
+                                key=f"ed_tpl_doc_{tid_cur}",
+                            )
+
                         pts_altura = max(160, min(420, (len(t["items"]) + 3) * 28))
                         ed_pts = st.text_area(
                             "Puntos de verificación (uno por línea — edita existentes o añade nuevos) *",
@@ -1023,14 +1062,11 @@ def render_inspeccion_equipos_tab(
                         eb1, eb2 = st.columns([1.6, 0.9])
                         if eb1.button("💾 Guardar Cambios de la Plantilla", type="primary", use_container_width=True, key=f"sv_tpl_insp_{tid_cur}"):
                             lineas_ed = [ln.strip() for ln in ed_pts.splitlines() if ln.strip()]
-                            frec_ed = t.get("frecuencia") or ("D" if ed_tipo == "Inspección Diaria" else ("C" if ed_tipo == "Correctivo" else "ALL"))
-                            if ed_tipo != t["tipo_inspeccion"]:
-                                frec_ed = "D" if ed_tipo == "Inspección Diaria" else ("C" if ed_tipo == "Correctivo" else "ALL")
                             ok_ed, msg_ed = db_module.save_checklist_plantilla(
                                 ed_perf,
                                 ed_tit,
                                 lineas_ed,
-                                frecuencia=frec_ed,
+                                frecuencia=ed_frec,
                                 plantilla_id=tid_cur,
                                 tipo_inspeccion=ed_tipo,
                                 documento_ref=ed_doc,
@@ -1045,6 +1081,8 @@ def render_inspeccion_equipos_tab(
                             st.session_state.pop("insp_edit_tpl_id", None)
                             st.rerun()
                     else:
+                        if t.get("tipo_inspeccion") == "Preventivo":
+                            st.caption(f"🗓️ **Frecuencia Plan PM:** {FRECUENCIAS_PM_LABELS.get(frec_cur, frec_cur)}")
                         if t.get("documento_ref"):
                             st.caption(f"📎 **Documento / Instructivo:** {t['documento_ref']}")
                         for idx_i, it_txt in enumerate(t["items"], 1):
@@ -1070,17 +1108,33 @@ def render_inspeccion_equipos_tab(
                 st.markdown("**➕ Crear Nueva Hoja de Inspección / Checklist**")
                 if st.session_state.get("ntpl_perf") not in p_keys and p_keys:
                     st.session_state["ntpl_perf"] = p_keys[0]
+                if st.session_state.get("ntpl_frec") not in FRECUENCIAS_PM_OPTS:
+                    st.session_state["ntpl_frec"] = "ALL"
+
                 c1, c2, c3 = st.columns([1.1, 1.1, 1.6])
                 n_tipo = c1.selectbox("Tipo de Inspección *", db_module.TIPOS_INSPECCION_CHECKLIST, key="ntpl_tipo")
                 n_perf = c2.selectbox("Perfil de Equipo *", p_keys, format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}", key="ntpl_perf")
                 n_tit = c3.text_input("Título de la Hoja *", placeholder="Ej. Ronda Diaria — Chiller / Sala Limpia", key="ntpl_tit")
-                n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+
+                if n_tipo == "Preventivo":
+                    nf1, nf2 = st.columns([1.25, 2.55])
+                    n_frec = nf1.selectbox(
+                        "Frecuencia Plan PM *",
+                        FRECUENCIAS_PM_OPTS,
+                        format_func=lambda k: FRECUENCIAS_PM_LABELS.get(k, k),
+                        help="Vincula automáticamente esta plantilla a los equipos con esa frecuencia en el Plan de Mantenimiento.",
+                        key="ntpl_frec",
+                    )
+                    n_doc = nf2.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+                else:
+                    n_frec = "D" if n_tipo == "Inspección Diaria" else "C"
+                    n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+
                 n_pts = st.text_area("Puntos de verificación (uno por línea) *", height=150, placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...", key="ntpl_pts")
                 if st.button("💾 Guardar Nueva Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
                     lineas = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
-                    frec_def = "D" if n_tipo == "Inspección Diaria" else ("C" if n_tipo == "Correctivo" else "ALL")
                     ok_s, msg_s = db_module.save_checklist_plantilla(
-                        n_perf, n_tit, lineas, frecuencia=frec_def, tipo_inspeccion=n_tipo, documento_ref=n_doc
+                        n_perf, n_tit, lineas, frecuencia=n_frec, tipo_inspeccion=n_tipo, documento_ref=n_doc
                     )
                     if ok_s:
                         st.session_state["ntpl_reset_form"] = True
