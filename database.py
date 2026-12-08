@@ -7632,6 +7632,31 @@ def save_tecnico_planta(
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
+
+    cod_chk = (str(codigo_empleado).strip() if codigo_empleado is not None else "")
+    if tecnico_id is None:
+        c.execute(f"SELECT id FROM tecnicos_planta WHERE LOWER(TRIM(nombre)) = LOWER({ph})", (nom,))
+        if c.fetchone():
+            conn.close()
+            return False, f"Ya existe un técnico registrado con el nombre '{nom}'."
+        if cod_chk:
+            c.execute(f"SELECT nombre FROM tecnicos_planta WHERE LOWER(TRIM(codigo_empleado)) = LOWER({ph})", (cod_chk,))
+            dup_c = c.fetchone()
+            if dup_c:
+                conn.close()
+                return False, f"El código de empleado '{cod_chk}' ya está asignado a '{dup_c[0]}'."
+    else:
+        c.execute(f"SELECT id FROM tecnicos_planta WHERE LOWER(TRIM(nombre)) = LOWER({ph}) AND id != {ph}", (nom, int(tecnico_id)))
+        if c.fetchone():
+            conn.close()
+            return False, f"Ya existe otro técnico registrado con el nombre '{nom}'."
+        if cod_chk:
+            c.execute(f"SELECT nombre FROM tecnicos_planta WHERE LOWER(TRIM(codigo_empleado)) = LOWER({ph}) AND id != {ph}", (cod_chk, int(tecnico_id)))
+            dup_c = c.fetchone()
+            if dup_c:
+                conn.close()
+                return False, f"El código de empleado '{cod_chk}' ya está asignado a '{dup_c[0]}'."
+
     if tecnico_id is not None:
         # Preservar ficha ampliada existente si no se pasan explícitamente
         c.execute(

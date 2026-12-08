@@ -2260,10 +2260,16 @@ def modal_gestion_activos():
             render_confirmacion_borrado(del_id, f"el departamento '{d}'", _borrar_dept)
 
     elif seccion == "👷 Técnicos":
-        st.markdown("**👷 Equipo Técnico de Mantenimiento (Ficha, Código de Empleado, Firma PIN y Ausencias)**")
+        # Limpiar campos del formulario ANTES de dibujar widgets si se acaba de agregar un técnico
+        if st.session_state.pop("reset_add_tec_form", False):
+            st.session_state["add_tec_nom"] = ""
+            st.session_state["add_tec_cod"] = ""
+            st.session_state["add_tec_usr"] = ""
+
+        st.markdown("**👷 Equipo Técnico de Mantenimiento (Ficha, Código de Empleado y Ausencias)**")
         st.caption(
-            "Registra aquí cada técnico con su **Código de Empleado**, **Usuario del Portal** y/o **PIN de firma de 4 dígitos** "
-            "para que se vincule automáticamente en **Inspección de Equipos**, **Tickets**, **Autoprogramador** y **Control de Herramientas**."
+            "Registra aquí cada técnico con su **Código de Empleado** y vincula su **Usuario del Portal** para que "
+            "firme inspecciones automáticamente usando su mismo **PIN de inicio de sesión** (sin crear claves duplicadas)."
         )
         users_portal_t = db.get_all_users()
         usr_opts_t = [""] + [u["username"] for u in users_portal_t]
@@ -2278,7 +2284,7 @@ def modal_gestion_activos():
         new_t_esp = tc_c2.selectbox("Especialidad *", db.ESPECIALIDADES_TECNICOS, key="add_tec_esp")
         new_t_tur = tc_c3.selectbox("Turno", turnos_opts_t, key="add_tec_tur")
 
-        tc_f1, tc_f2, tc_f3 = st.columns([1.05, 1.55, 1.0])
+        tc_f1, tc_f2 = st.columns([1.2, 1.8])
         new_t_cod = tc_f1.text_input(
             "Código de Empleado *",
             placeholder="Ej. EMP-014",
@@ -2286,40 +2292,28 @@ def modal_gestion_activos():
             key="add_tec_cod",
         )
         new_t_usr = tc_f2.selectbox(
-            "Usuario del Portal Vinculado (opcional)",
+            "Usuario del Portal Vinculado (usa su mismo PIN de acceso)",
             usr_opts_t,
             format_func=lambda k: usr_lbls_t.get(k, k),
-            help="Si vinculas su cuenta de usuario, podrá firmar inspecciones con su mismo PIN de acceso al portal.",
+            help="Vincula la cuenta con la que el técnico inicia sesión en el portal para validar su firma digital con ese mismo PIN.",
             key="add_tec_usr",
-        )
-        new_t_pin = tc_f3.text_input(
-            "🔑 PIN Firma (4 dígitos)",
-            type="password",
-            max_chars=4,
-            placeholder="Ej. 4829",
-            help="PIN personal de 4 dígitos numéricos para firmar inspecciones (opcional si ya vinculaste un usuario).",
-            key="add_tec_pin",
         )
 
         if st.button("➕ Agregar Técnico al Equipo", type="primary", use_container_width=True, key="btn_add_tec_planta"):
-            pin_new_c = (new_t_pin or "").strip()
-            if pin_new_c and (len(pin_new_c) != 4 or not pin_new_c.isdigit()):
-                st.error("El PIN de firma debe tener exactamente 4 dígitos numéricos (o déjalo vacío para usar el PIN del usuario vinculado).")
+            ok_t, msg_t = db.save_tecnico_planta(
+                new_t_nom,
+                new_t_esp,
+                new_t_tur,
+                activo=1,
+                codigo_empleado=new_t_cod,
+                usuario_vinculado=new_t_usr,
+            )
+            if ok_t:
+                st.session_state["reset_add_tec_form"] = True
+                st.session_state["master_edit_msg"] = f"✅ {msg_t}"
+                st.rerun()
             else:
-                ok_t, msg_t = db.save_tecnico_planta(
-                    new_t_nom,
-                    new_t_esp,
-                    new_t_tur,
-                    activo=1,
-                    codigo_empleado=new_t_cod,
-                    usuario_vinculado=new_t_usr,
-                    pin_firma=pin_new_c,
-                )
-                if ok_t:
-                    st.session_state["master_edit_msg"] = f"✅ {msg_t}"
-                    st.rerun()
-                else:
-                    st.error(msg_t)
+                st.error(msg_t)
 
         st.divider()
         tecs_all = db.get_tecnicos_planta(solo_activos=False)
@@ -2331,12 +2325,11 @@ def modal_gestion_activos():
                 est_lbl = "🟢 Activo" if t_obj["activo"] else "⚪ Inactivo"
                 cod_t_cur = (t_obj.get("codigo_empleado") or "").strip()
                 usr_t_cur = (t_obj.get("usuario_vinculado") or "").strip()
-                pin_t_cur = (t_obj.get("pin_firma") or "").strip()
                 cod_tag = f" ({cod_t_cur})" if cod_t_cur else " (Sin Cód. Emp.)"
-                firma_ok_tag = " • 🔐 Firma OK" if (pin_t_cur or usr_t_cur) else " • ⚠️ Sin PIN"
+                usr_tag = f" • 🔗 @{usr_t_cur}" if usr_t_cur else " • ⚠️ Sin usuario vinculado"
                 aus_list = t_obj.get("ausencias") or []
                 aus_tag = f" • 🏖️ {len(aus_list)} ausencia(s)" if aus_list else ""
-                with st.expander(f"👷 {t_obj['nombre']}{cod_tag} — {t_obj['especialidad']} ({est_lbl}{firma_ok_tag}{aus_tag})", expanded=False):
+                with st.expander(f"👷 {t_obj['nombre']}{cod_tag} — {t_obj['especialidad']} ({est_lbl}{usr_tag}{aus_tag})", expanded=False):
                     te1, te2, te3, te4 = st.columns([1.45, 1.15, 1.0, 0.7])
                     ed_tn = te1.text_input("Nombre", value=t_obj["nombre"], key=f"ed_t_nom_{tid}")
                     idx_esp = db.ESPECIALIDADES_TECNICOS.index(t_obj["especialidad"]) if t_obj["especialidad"] in db.ESPECIALIDADES_TECNICOS else 0
@@ -2347,51 +2340,37 @@ def modal_gestion_activos():
                     ed_tur = te3.selectbox("Turno", tur_opts_ed, index=tur_opts_ed.index(t_obj["turno"]) if t_obj["turno"] in tur_opts_ed else 0, key=f"ed_t_tur_{tid}")
                     ed_ta = te4.checkbox("Activo", value=bool(t_obj["activo"]), key=f"ed_t_act_{tid}")
 
-                    tf1, tf2, tf3 = st.columns([1.05, 1.55, 1.0])
+                    tf1, tf2 = st.columns([1.2, 1.8])
                     ed_cod = tf1.text_input("Código de Empleado", value=cod_t_cur, placeholder="Ej. EMP-014", key=f"ed_t_cod_{tid}")
                     usr_opts_ed = list(usr_opts_t)
                     if usr_t_cur and usr_t_cur not in usr_opts_ed:
                         usr_opts_ed.append(usr_t_cur)
                         usr_lbls_t[usr_t_cur] = f"@{usr_t_cur}"
                     ed_usr = tf2.selectbox(
-                        "Usuario del Portal Vinculado",
+                        "Usuario del Portal Vinculado (usa su mismo PIN de acceso)",
                         usr_opts_ed,
                         index=usr_opts_ed.index(usr_t_cur) if usr_t_cur in usr_opts_ed else 0,
                         format_func=lambda k: usr_lbls_t.get(k, k),
                         key=f"ed_t_usr_{tid}",
                     )
-                    ed_pin = tf3.text_input(
-                        "🔑 PIN Firma (4 dígitos)",
-                        value=pin_t_cur,
-                        type="password",
-                        max_chars=4,
-                        placeholder="Opcional",
-                        help="4 dígitos numéricos. Si lo dejas vacío, se validará con el PIN del Usuario Vinculado.",
-                        key=f"ed_t_pin_{tid}",
-                    )
 
                     tb1, tb2 = st.columns([1.4, 0.8])
                     if tb1.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"sv_t_{tid}"):
-                        pin_ed_c = (ed_pin or "").strip()
-                        if pin_ed_c and (len(pin_ed_c) != 4 or not pin_ed_c.isdigit()):
-                            st.error("El PIN de firma debe tener exactamente 4 dígitos numéricos (o déjalo vacío para usar el PIN del usuario vinculado).")
+                        ok_ut, msg_ut = db.save_tecnico_planta(
+                            ed_tn,
+                            ed_te,
+                            ed_tur,
+                            1 if ed_ta else 0,
+                            aus_list,
+                            tecnico_id=tid,
+                            codigo_empleado=ed_cod,
+                            usuario_vinculado=ed_usr,
+                        )
+                        if ok_ut:
+                            st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
+                            st.rerun()
                         else:
-                            ok_ut, msg_ut = db.save_tecnico_planta(
-                                ed_tn,
-                                ed_te,
-                                ed_tur,
-                                1 if ed_ta else 0,
-                                aus_list,
-                                tecnico_id=tid,
-                                codigo_empleado=ed_cod,
-                                usuario_vinculado=ed_usr,
-                                pin_firma=pin_ed_c,
-                            )
-                            if ok_ut:
-                                st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
-                                st.rerun()
-                            else:
-                                st.error(msg_ut)
+                            st.error(msg_ut)
                     if tb2.button("🗑️ Eliminar", use_container_width=True, key=f"del_t_{tid}"):
                         db.delete_tecnico_planta(tid)
                         st.session_state["master_edit_msg"] = f"🗑️ Técnico '{t_obj['nombre']}' eliminado."
