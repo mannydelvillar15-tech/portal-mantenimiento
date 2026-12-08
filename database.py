@@ -721,6 +721,21 @@ _DEFAULT_INSPECCION_DIARIA_PLANTILLAS = [
         ],
     },
     {
+        "clave_perfil": "farmaceutica",
+        "frecuencia": "D",
+        "tipo_inspeccion": "Inspección Diaria",
+        "titulo": "Ronda Diaria — Equipo Farmacéutico / Sala Limpia (GMP)",
+        "documento_ref": "",
+        "items": [
+            "Verificar despeje de línea, limpieza sanitaria exterior y ausencia de contaminación",
+            "Comprobar guardas de seguridad, interlocks de puertas y paros de emergencia",
+            "Verificar presión neumática de línea (FRL) y ausencia de fugas de aire o lubricante NSF H1",
+            "Comprobar estado de sensores, fotoceldas, pantalla HMI y alarmas activas",
+            "Verificar presión diferencial de sala (ΔP), temperatura y humedad dentro de rango GMP",
+            "Escuchar operación mecánica sin ruidos anormales ni vibraciones en punzones / transmisiones",
+        ],
+    },
+    {
         "clave_perfil": "caldera",
         "frecuencia": "D",
         "tipo_inspeccion": "Inspección Diaria",
@@ -745,6 +760,58 @@ _DEFAULT_INSPECCION_DIARIA_PLANTILLAS = [
             "Verificar nivel de aceite lubricante en visor y ausencia de fugas",
             "Comprobar purga automática de condensados en tanque pulmón y filtros de línea",
             "Verificar punto de rocío y operación normal del secador refrigerativo",
+        ],
+    },
+    {
+        "clave_perfil": "generador",
+        "frecuencia": "D",
+        "tipo_inspeccion": "Inspección Diaria",
+        "titulo": "Ronda Diaria — Generador Eléctrico",
+        "documento_ref": "",
+        "items": [
+            "Verificar selector en modo AUTOMÁTICO y ausencia de alarmas en panel EMCP",
+            "Comprobar nivel de combustible, aceite lubricante y refrigerante en mirillas",
+            "Verificar tensión de cargador de baterías (24–27 V DC) y temperatura de precalentador",
+            "Inspeccionar ausencia de fugas bajo el motor y estado del tablero de transferencia (ATS)",
+        ],
+    },
+    {
+        "clave_perfil": "chiller",
+        "frecuencia": "D",
+        "tipo_inspeccion": "Inspección Diaria",
+        "titulo": "Ronda Diaria — Chiller / Sistema HVAC",
+        "documento_ref": "",
+        "items": [
+            "Registrar temperatura de agua helada (suministro/retorno) y ΔT operativo",
+            "Verificar presiones de alta/baja de refrigerante y estado de compresores",
+            "Comprobar ΔP de filtros HEPA / prefiltros y drenaje libre de condensados",
+            "Verificar ausencia de ruidos anormales en ventiladores, bombas y alarmas en controlador",
+        ],
+    },
+    {
+        "clave_perfil": "bomba",
+        "frecuencia": "D",
+        "tipo_inspeccion": "Inspección Diaria",
+        "titulo": "Ronda Diaria — Bomba Centrífuga / Agua de Proceso",
+        "documento_ref": "",
+        "items": [
+            "Registrar presión de succión/descarga y confirmar caudal estable sin cavitación",
+            "Inspeccionar sello mecánico / empaquetadura verificando ausencia de fugas",
+            "Verificar temperatura de rodamientos y ausencia de vibración o ruido anormal",
+            "Comprobar nivel de cisterna/tanque y parámetros normales en tablero o VFD",
+        ],
+    },
+    {
+        "clave_perfil": "motor_vfd",
+        "frecuencia": "D",
+        "tipo_inspeccion": "Inspección Diaria",
+        "titulo": "Ronda Diaria — Motor Trifásico + Variador VFD",
+        "documento_ref": "",
+        "items": [
+            "Registrar frecuencia (Hz), corriente (A) y ausencia de códigos de falla en el VFD",
+            "Verificar funcionamiento de ventiladores del gabinete VFD y limpieza de rejillas",
+            "Comprobar temperatura y vibración normal en rodamientos y carcasa del motor",
+            "Verificar guardas de acople, fijación de base y orden del área",
         ],
     },
     {
@@ -1720,10 +1787,13 @@ def init_db():
     """)
     _migrar_columnas_checklists(c, db_type)
 
-    # Sembrar plantillas iniciales de Inspección Diaria y Correctivo si no existen
-    c.execute("SELECT COUNT(*) FROM checklist_plantillas WHERE tipo_inspeccion = 'Inspección Diaria'")
-    if c.fetchone()[0] == 0:
-        for tpl_d in _DEFAULT_INSPECCION_DIARIA_PLANTILLAS:
+    # Sembrar plantillas iniciales de Inspección Diaria y Correctivo faltantes por perfil
+    for tpl_d in _DEFAULT_INSPECCION_DIARIA_PLANTILLAS:
+        c.execute(
+            f"SELECT COUNT(*) FROM checklist_plantillas WHERE LOWER(clave_perfil) = LOWER({ph}) AND tipo_inspeccion = {ph}",
+            (tpl_d["clave_perfil"], tpl_d["tipo_inspeccion"])
+        )
+        if c.fetchone()[0] == 0:
             c.execute(
                 f"INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
                 (

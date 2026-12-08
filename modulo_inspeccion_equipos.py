@@ -256,6 +256,124 @@ def _badge_integridad(rec: dict) -> str:
     return "🔒 Cerrado v1"
 
 
+def _inferir_perfil_equipo(eq_obj: dict, area: str = "") -> str:
+    perf = (eq_obj.get("perfil") or "").strip().lower()
+    if perf:
+        return perf
+    blob = f"{eq_obj.get('nombre', '')} {eq_obj.get('codigo', '')} {area}".lower()
+    if "caldera" in blob:
+        return "caldera"
+    if "compresor" in blob:
+        return "compresor"
+    if "generador" in blob or "planta elect" in blob:
+        return "generador"
+    if "chiller" in blob or "hvac" in blob:
+        return "chiller"
+    if "vfd" in blob or "variador" in blob:
+        return "motor_vfd"
+    if "bomba" in blob:
+        return "bomba"
+    if any(w in blob for w in ("tableteadora", "autoclave", "balanza", "cabina", "hplc", "blister", "estuchadora", "esteril", "sala limpia")):
+        return "farmaceutica"
+    return "motor"
+
+
+def _parse_fecha_exec(rec: dict) -> date | None:
+    raw = str(rec.get("fecha_ejecucion") or "").strip()[:10]
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except Exception:
+            continue
+    return None
+
+
+def _render_expander_inspeccion(
+    e: dict,
+    cfg: dict,
+    db_module,
+    is_admin: bool,
+    can_edit: bool,
+    user: dict | None,
+    key_prefix: str = "ih",
+) -> None:
+    eid = e["id"]
+    tkt_tag = f" • 🎫 {e['ticket_generado_codigo']}" if e.get("ticket_generado_codigo") else ""
+    hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
+    with st.expander(hdr_e, expanded=False):
+        d1, d2 = st.columns([2.2, 1.1])
+        with d1:
+            st.markdown(
+                f"**Hoja:** {e['titulo_checklist']} &nbsp;|&nbsp; **Área:** {e['area']} "
+                f"&nbsp;|&nbsp; **Técnico:** {e['tecnico']} &nbsp;|&nbsp; **Firma:** `{e['firma_digital']}`"
+            )
+            if e.get("observaciones"):
+                st.caption(f"📝 **Observaciones:** {e['observaciones']}")
+        with d2:
+            st.download_button(
+                f"📥 Descargar PDF (v{e['version_num']})",
+                data=build_inspeccion_pdf(e, cfg=cfg),
+                file_name=f"Inspeccion_{eid}_{e['equipo'].replace(' ', '_')}_v{e['version_num']}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True,
+                key=f"{key_prefix}_dl_pdf_{eid}",
+            )
+
+        df_p = pd.DataFrame([
+            {"#": i + 1, "Punto": r.get("tarea", ""), "Estado": r.get("estado", "OK"), "Nota / Medición": r.get("nota") or "-"}
+            for i, r in enumerate(e.get("respuestas") or [])
+        ])
+        if not df_p.empty:
+            st.dataframe(df_p, use_container_width=True, hide_index=True)
+
+        fotos_e = e.get("fotos") or []
+        if fotos_e:
+            fcols = st.columns(len(fotos_e))
+            for fi, fobj in enumerate(fotos_e):
+                uri = fobj.get("data_uri") if isinstance(fobj, dict) else str(fobj)
+                cap = fobj.get("caption", f"Foto {fi+1}") if isinstance(fobj, dict) else f"Foto {fi+1}"
+                raw_b = _decode_data_uri(uri)
+                if raw_b:
+                    fcols[fi].image(raw_b, caption=cap, use_container_width=True)
+
+        if e.get("historial_ediciones"):
+            st.markdown("**🛡️ Rastro de Auditoría (Correcciones Autorizadas):**")
+            for he in e["historial_ediciones"]:
+                st.caption(
+                    f"• **v{he.get('version')}** ({he.get('fecha_correccion')}) — Corregido por **{he.get('editado_por')}** "
+                    f"| Autorizado por **{he.get('autorizado_por')}** | Motivo: _{he.get('motivo')}_"
+                )
+
+        st.divider()
+        if int(e.get("bloqueado", 1)) == 0:
+            st.info(
+                f"🔓 **Edición habilitada** por **{e['edicion_habilitada_por']}** ({e['fecha_habilitacion_edicion']}) — "
+                f"Motivo: _{e['motivo_edicion']}_"
+            )
+            if can_edit:
+                if st.button("✏️ Abrir y Corregir Ahora", type="primary", key=f"{key_prefix}_btn_go_corr_{eid}"):
+                    st.session_state["insp_edit_exec_id"] = eid
+                    st.rerun()
+        else:
+            if is_admin:
+                u1, u2 = st.columns([2.4, 1.1], vertical_alignment="bottom")
+                mot_un = u1.text_input(
+                    "Motivo obligatorio para habilitar edición al técnico",
+                    placeholder="Ej. Error de digitación en lectura de presión...",
+                    key=f"{key_prefix}_mot_unlk_{eid}",
+                )
+                if u2.button("🔓 Habilitar Edición", use_container_width=True, key=f"{key_prefix}_btn_unlk_{eid}"):
+                    ok_u, msg_u = db_module.habilitar_edicion_inspeccion(eid, (user or {}).get("name", "Admin"), mot_un)
+                    if ok_u:
+                        st.session_state["insp_feedback_msg"] = f"🔓 {msg_u}"
+                        st.rerun()
+                    else:
+                        st.error(msg_u)
+            else:
+                st.caption("🔒 Documento bloqueado para integridad de auditoría. Si requieres corregir un error, solicita al Administrador que habilite la edición.")
+
+
 def render_inspeccion_equipos_tab(
     db_module,
     logic_module,
@@ -415,15 +533,45 @@ def render_inspeccion_equipos_tab(
                             eq_sel_obj = eqs_f[eq_opts.index(sel_eq_lbl)]
 
                     if eq_sel_obj:
-                        # Cargar plantillas filtradas por tipo (o todas si no hay del tipo exacto)
-                        tpls_tipo = db_module.get_checklist_plantillas(tipo_inspeccion=sel_tipo)
-                        if not tpls_tipo:
-                            tpls_tipo = db_module.get_checklist_plantillas()
-                        perf_eq = (eq_sel_obj.get("perfil") or "motor").lower()
-                        idx_sug = next((i for i, t in enumerate(tpls_tipo) if t["clave_perfil"] == perf_eq), 0)
-                        tpl_titles = [f"{t['titulo']} ({len(t['items'])} pts)" for t in tpls_tipo]
-                        sel_tpl_i = st.selectbox("📄 Hoja de Inspección / Checklist *", range(len(tpls_tipo)), index=idx_sug, format_func=lambda i: tpl_titles[i], key="insp_sel_tpl")
-                        tpl_cur = tpls_tipo[sel_tpl_i]
+                        # Filtrar plantillas según la función/perfil del equipo seleccionado (evita mostrar Calderas para una Tableteadora)
+                        tpls_tipo_all = db_module.get_checklist_plantillas(tipo_inspeccion=sel_tipo)
+                        if not tpls_tipo_all:
+                            tpls_tipo_all = db_module.get_checklist_plantillas()
+                        perf_eq = _inferir_perfil_equipo(eq_sel_obj, sel_area)
+                        eq_uid = (eq_sel_obj.get("codigo") or eq_sel_obj["nombre"]).strip()
+
+                        tpls_exact = [t for t in tpls_tipo_all if (t.get("clave_perfil") or "").strip().lower() == perf_eq]
+                        tpls_gen = [t for t in tpls_tipo_all if (t.get("clave_perfil") or "").strip().lower() == "motor"]
+
+                        if tpls_exact:
+                            tpls_compat = list(tpls_exact)
+                            if perf_eq != "motor":
+                                for tg in tpls_gen:
+                                    if tg["id"] not in {x["id"] for x in tpls_compat}:
+                                        tpls_compat.append(tg)
+                        elif tpls_gen:
+                            tpls_compat = list(tpls_gen)
+                        else:
+                            tpls_compat = list(tpls_tipo_all)
+
+                        tc1, tc2 = st.columns([2.6, 1.1], vertical_alignment="bottom")
+                        ver_otros_perfiles = tc2.checkbox(
+                            "Ver otros tipos de equipo",
+                            value=False,
+                            help="Actívalo solo si necesitas usar una plantilla perteneciente a otro tipo de maquinaria.",
+                            key=f"insp_all_tpls_{sel_tipo}_{eq_uid}",
+                        )
+                        tpls_mostrar = tpls_tipo_all if ver_otros_perfiles else tpls_compat
+                        idx_sug = next((i for i, t in enumerate(tpls_mostrar) if (t.get("clave_perfil") or "").strip().lower() == perf_eq), 0)
+                        tpl_titles = [f"{t['titulo']} ({len(t['items'])} pts)" for t in tpls_mostrar]
+                        sel_tpl_i = tc1.selectbox(
+                            f"📄 Hoja de Inspección / Checklist * (Perfil: {perf_eq})",
+                            range(len(tpls_mostrar)),
+                            index=idx_sug,
+                            format_func=lambda i: tpl_titles[i],
+                            key=f"insp_sel_tpl_{sel_tipo}_{perf_eq}_{eq_uid}_{int(ver_otros_perfiles)}",
+                        )
+                        tpl_cur = tpls_mostrar[sel_tpl_i]
                         if tpl_cur.get("documento_ref"):
                             st.info(f"📎 **Documento / Instructivo de referencia:** {tpl_cur['documento_ref']}")
 
@@ -558,36 +706,80 @@ def render_inspeccion_equipos_tab(
                                         st.error(msg_i)
 
     # =========================================================================
-    # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (EN TIEMPO REAL + DESBLOQUEO ADMIN)
+    # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (POR DÍA / MES DÍA-A-DÍA / AÑO)
     # =========================================================================
     if "hist" in tab_map:
         with tab_map["hist"]:
-            all_execs = db_module.get_checklist_ejecuciones(limite=200)
+            all_execs = db_module.get_checklist_ejecuciones(limite=1000)
             if multi_sede_activo:
                 all_execs = [e for e in all_execs if e.get("area") in areas_set]
 
-            # KPIs
-            n_tot = len(all_execs)
-            n_conf = sum(1 for e in all_execs if e.get("resultado") == "Conforme")
-            n_fall = sum(1 for e in all_execs if e.get("resultado") == "Con fallas")
-            n_unlk = sum(1 for e in all_execs if int(e.get("bloqueado", 1)) == 0)
+            hoy_d = date.today()
+            anios_disp = sorted(
+                set(db_module.get_anios_disponibles()) | {str(e.get("anio")) for e in all_execs if e.get("anio")},
+                reverse=True,
+            )
+            idx_anio_def = anios_disp.index(str(hoy_d.year)) if str(hoy_d.year) in anios_disp else 0
+            meses_nombres = list(db_module.NOMBRES_MESES)
 
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("📋 Total Registros", n_tot, "En tiempo real")
-            k2.metric("🟢 Conformes", n_conf, f"{round((n_conf/n_tot)*100) if n_tot else 100}%")
-            k3.metric("🔴 Con Fallas", n_fall, "Revisar OTs vinculadas")
-            k4.metric("🔓 Habilitados p/ Edición", n_unlk, "Autorizados por Admin")
-
-            # Filtros
+            # Filtros de Periodo + Operativos
             with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                p1, p2, p3, p4 = st.columns([1.35, 1.0, 1.0, 1.15])
+                modo_periodo = p1.selectbox(
+                    "🗓️ Ver Historial",
+                    ["Por Mes (día por día)", "Por Día", "Por Año", "Todo el Historial"],
+                    key="ih_modo_periodo",
+                )
+                sel_dia_f = None
+                sel_mes_f = None
+                sel_anio_f = str(hoy_d.year)
+
+                if modo_periodo == "Por Día":
+                    sel_dia_f = p2.date_input("📅 Fecha exacta", value=hoy_d, key="ih_sel_dia")
+                    p3.markdown("<div style='padding-top:28px; font-size:12.5px; color:#475569;'>Mostrando registros de ese día.</div>", unsafe_allow_html=True)
+                    p4.empty()
+                elif modo_periodo == "Por Mes (día por día)":
+                    sel_anio_f = p2.selectbox("📆 Año", anios_disp, index=idx_anio_def, key="ih_sel_anio_m")
+                    sel_mes_f = p3.selectbox("🗓️ Mes", meses_nombres, index=hoy_d.month - 1, key="ih_sel_mes_m")
+                    orden_dias = p4.selectbox("Orden de días", ["Más reciente primero", "Del día 1 al 31"], key="ih_ord_dias")
+                elif modo_periodo == "Por Año":
+                    sel_anio_f = p2.selectbox("📆 Año", anios_disp, index=idx_anio_def, key="ih_sel_anio_y")
+                    p3.markdown("<div style='padding-top:28px; font-size:12.5px; color:#475569;'>Resumen anual por mes.</div>", unsafe_allow_html=True)
+                    p4.empty()
+                else:
+                    p2.markdown("<div style='padding-top:28px; font-size:12.5px; color:#475569;'>Todos los registros históricos.</div>", unsafe_allow_html=True)
+                    p3.empty()
+                    p4.empty()
+
                 hf1, hf2, hf3, hf4 = st.columns([1.0, 1.1, 1.0, 1.3])
                 flt_t = hf1.selectbox("Tipo", ["Todos"] + db_module.TIPOS_INSPECCION_CHECKLIST, key="ih_flt_t")
                 flt_a = hf2.selectbox("Área", ["Todas"] + base_areas, key="ih_flt_a")
                 flt_r = hf3.selectbox("Resultado", ["Todos", "Conforme", "Con observaciones", "Con fallas"], key="ih_flt_r")
                 flt_q = hf4.text_input("Buscar equipo / técnico / ticket", placeholder="Ej. Caldera, TKT-012...", key="ih_flt_q").strip().lower()
 
+            # Aplicar filtro de periodo + filtros operativos
             execs_f = []
             for e in all_execs:
+                d_exec = _parse_fecha_exec(e)
+                if modo_periodo == "Por Día":
+                    if d_exec != sel_dia_f:
+                        continue
+                elif modo_periodo == "Por Mes (día por día)":
+                    m_num_sel = meses_nombres.index(sel_mes_f) + 1
+                    if d_exec is not None:
+                        if str(d_exec.year) != str(sel_anio_f) or d_exec.month != m_num_sel:
+                            continue
+                    else:
+                        if str(e.get("anio")) != str(sel_anio_f) or e.get("mes") != sel_mes_f:
+                            continue
+                elif modo_periodo == "Por Año":
+                    if d_exec is not None:
+                        if str(d_exec.year) != str(sel_anio_f):
+                            continue
+                    elif str(e.get("anio")) != str(sel_anio_f):
+                        continue
+
                 if flt_t != "Todos" and e.get("tipo_inspeccion") != flt_t:
                     continue
                 if flt_a != "Todas" and e.get("area") != flt_a:
@@ -600,9 +792,91 @@ def render_inspeccion_equipos_tab(
                         continue
                 execs_f.append(e)
 
+            # KPIs sincronizados al periodo y filtros activos
+            n_tot = len(execs_f)
+            n_conf = sum(1 for e in execs_f if e.get("resultado") == "Conforme")
+            n_fall = sum(1 for e in execs_f if e.get("resultado") == "Con fallas")
+            n_unlk = sum(1 for e in execs_f if int(e.get("bloqueado", 1)) == 0)
+
+            lbl_per = (
+                sel_dia_f.strftime("%d/%m/%Y") if modo_periodo == "Por Día" and sel_dia_f else (
+                    f"{sel_mes_f} {sel_anio_f}" if modo_periodo == "Por Mes (día por día)" else (
+                        f"Año {sel_anio_f}" if modo_periodo == "Por Año" else "Todo el historial"
+                    )
+                )
+            )
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("📋 Registros en Vista", n_tot, lbl_per)
+            k2.metric("🟢 Conformes", n_conf, f"{round((n_conf/n_tot)*100) if n_tot else 100}%")
+            k3.metric("🔴 Con Fallas", n_fall, "Revisar OTs vinculadas")
+            k4.metric("🔓 Habilitados p/ Edición", n_unlk, "Autorizados por Admin")
+
             if not execs_f:
-                st.info("No hay inspecciones ni checklists registrados con los filtros seleccionados.")
+                st.info(f"No hay inspecciones ni checklists registrados para **{lbl_per}** con los filtros seleccionados.")
+            elif modo_periodo == "Por Mes (día por día)":
+                # Agrupar todas las inspecciones del mes por cada día
+                por_dia: dict[str, list[dict]] = {}
+                for e in execs_f:
+                    d_ex = _parse_fecha_exec(e)
+                    k_day = d_ex.strftime("%Y-%m-%d") if d_ex else "Sin fecha"
+                    por_dia.setdefault(k_day, []).append(e)
+
+                dias_keys = sorted(por_dia.keys(), reverse=(orden_dias == "Más reciente primero"))
+
+                # Resumen diario del mes
+                resumen_dias = []
+                for dk in dias_keys:
+                    evs = por_dia[dk]
+                    f_bonita = db_module.formatear_fecha_corta_es(dk) if dk != "Sin fecha" else "Sin fecha"
+                    resumen_dias.append({
+                        "Día": f_bonita,
+                        "Fecha": dk,
+                        "Total": len(evs),
+                        "🟢 Conformes": sum(1 for x in evs if x.get("resultado") == "Conforme"),
+                        "🟡 Obs.": sum(1 for x in evs if x.get("resultado") == "Con observaciones"),
+                        "🔴 Fallas": sum(1 for x in evs if x.get("resultado") == "Con fallas"),
+                        "Equipos Inspeccionados": ", ".join(sorted({x["equipo"] for x in evs}))[:120],
+                    })
+                st.markdown(f"**📆 Resumen Diario — {sel_mes_f} {sel_anio_f} ({len(dias_keys)} día(s) con actividad)**")
+                st.dataframe(pd.DataFrame(resumen_dias), use_container_width=True, hide_index=True)
+
+                st.markdown(f"**🔎 Inspecciones de {sel_mes_f} {sel_anio_f} Agrupadas por Día**")
+                for dk in dias_keys:
+                    evs = por_dia[dk]
+                    f_bonita = db_module.formatear_fecha_corta_es(dk) if dk != "Sin fecha" else "Sin fecha"
+                    c_ok = sum(1 for x in evs if x.get("resultado") == "Conforme")
+                    c_ob = sum(1 for x in evs if x.get("resultado") == "Con observaciones")
+                    c_fa = sum(1 for x in evs if x.get("resultado") == "Con fallas")
+                    with st.container(border=True):
+                        st.markdown(
+                            f"#### 📅 {f_bonita} ({dk}) — {len(evs)} inspección(es) "
+                            f"<span style='font-size:13px; font-weight:600; color:#475569;'>"
+                            f"&nbsp;•&nbsp; 🟢 {c_ok} &nbsp;•&nbsp; 🟡 {c_ob} &nbsp;•&nbsp; 🔴 {c_fa}</span>",
+                            unsafe_allow_html=True,
+                        )
+                        for e in evs:
+                            _render_expander_inspeccion(e, cfg, db_module, is_admin, can_edit, user, key_prefix=f"ih_m_{dk}")
             else:
+                # Si es Por Año, mostrar tabla resumen por mes primero
+                if modo_periodo == "Por Año":
+                    res_meses = []
+                    for m_idx, m_nom in enumerate(meses_nombres, start=1):
+                        evs_m = [
+                            x for x in execs_f
+                            if (_parse_fecha_exec(x).month == m_idx if _parse_fecha_exec(x) else x.get("mes") == m_nom)
+                        ]
+                        if evs_m:
+                            res_meses.append({
+                                "Mes": f"{m_nom} {sel_anio_f}",
+                                "Total": len(evs_m),
+                                "🟢 Conformes": sum(1 for x in evs_m if x.get("resultado") == "Conforme"),
+                                "🟡 Obs.": sum(1 for x in evs_m if x.get("resultado") == "Con observaciones"),
+                                "🔴 Fallas": sum(1 for x in evs_m if x.get("resultado") == "Con fallas"),
+                            })
+                    if res_meses:
+                        st.markdown(f"**📆 Resumen Mensual — Año {sel_anio_f}**")
+                        st.dataframe(pd.DataFrame(res_meses), use_container_width=True, hide_index=True)
+
                 df_hist = pd.DataFrame([
                     {
                         "ID": f"#{e['id']}",
@@ -621,86 +895,8 @@ def render_inspeccion_equipos_tab(
                 st.dataframe(df_hist, use_container_width=True, hide_index=True)
 
                 st.markdown("**🔎 Detalle, Descarga PDF Oficial y Control de Edición (Auditoría)**")
-                for e in execs_f[:25]:
-                    eid = e["id"]
-                    tkt_tag = f" • 🎫 {e['ticket_generado_codigo']}" if e.get("ticket_generado_codigo") else ""
-                    hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
-                    with st.expander(hdr_e, expanded=False):
-                        d1, d2 = st.columns([2.2, 1.1])
-                        with d1:
-                            st.markdown(
-                                f"**Hoja:** {e['titulo_checklist']} &nbsp;|&nbsp; **Área:** {e['area']} "
-                                f"&nbsp;|&nbsp; **Técnico:** {e['tecnico']} &nbsp;|&nbsp; **Firma:** `{e['firma_digital']}`"
-                            )
-                            if e.get("observaciones"):
-                                st.caption(f"📝 **Observaciones:** {e['observaciones']}")
-                        with d2:
-                            st.download_button(
-                                f"📥 Descargar PDF (v{e['version_num']})",
-                                data=build_inspeccion_pdf(e, cfg=cfg),
-                                file_name=f"Inspeccion_{eid}_{e['equipo'].replace(' ', '_')}_v{e['version_num']}.pdf",
-                                mime="application/pdf",
-                                type="primary",
-                                use_container_width=True,
-                                key=f"ih_dl_pdf_{eid}",
-                            )
-
-                        # Puntos de inspección
-                        df_p = pd.DataFrame([
-                            {"#": i + 1, "Punto": r.get("tarea", ""), "Estado": r.get("estado", "OK"), "Nota / Medición": r.get("nota") or "-"}
-                            for i, r in enumerate(e.get("respuestas") or [])
-                        ])
-                        if not df_p.empty:
-                            st.dataframe(df_p, use_container_width=True, hide_index=True)
-
-                        # Fotos adjuntas
-                        fotos_e = e.get("fotos") or []
-                        if fotos_e:
-                            fcols = st.columns(len(fotos_e))
-                            for fi, fobj in enumerate(fotos_e):
-                                uri = fobj.get("data_uri") if isinstance(fobj, dict) else str(fobj)
-                                cap = fobj.get("caption", f"Foto {fi+1}") if isinstance(fobj, dict) else f"Foto {fi+1}"
-                                raw_b = _decode_data_uri(uri)
-                                if raw_b:
-                                    fcols[fi].image(raw_b, caption=cap, use_container_width=True)
-
-                        # Historial de modificaciones
-                        if e.get("historial_ediciones"):
-                            st.markdown("**🛡️ Rastro de Auditoría (Correcciones Autorizadas):**")
-                            for he in e["historial_ediciones"]:
-                                st.caption(
-                                    f"• **v{he.get('version')}** ({he.get('fecha_correccion')}) — Corregido por **{he.get('editado_por')}** "
-                                    f"| Autorizado por **{he.get('autorizado_por')}** | Motivo: _{he.get('motivo')}_"
-                                )
-
-                        # Control anti-manipulación (Desbloqueo Admin / Botón Corregir Técnico)
-                        st.divider()
-                        if int(e.get("bloqueado", 1)) == 0:
-                            st.info(
-                                f"🔓 **Edición habilitada** por **{e['edicion_habilitada_por']}** ({e['fecha_habilitacion_edicion']}) — "
-                                f"Motivo: _{e['motivo_edicion']}_"
-                            )
-                            if can_edit:
-                                if st.button("✏️ Abrir y Corregir Ahora", type="primary", key=f"btn_go_corr_{eid}"):
-                                    st.session_state["insp_edit_exec_id"] = eid
-                                    st.rerun()
-                        else:
-                            if is_admin:
-                                u1, u2 = st.columns([2.4, 1.1], vertical_alignment="bottom")
-                                mot_un = u1.text_input(
-                                    "Motivo obligatorio para habilitar edición al técnico",
-                                    placeholder="Ej. Error de digitación en lectura de presión...",
-                                    key=f"mot_unlk_{eid}",
-                                )
-                                if u2.button("🔓 Habilitar Edición", use_container_width=True, key=f"btn_unlk_{eid}"):
-                                    ok_u, msg_u = db_module.habilitar_edicion_inspeccion(eid, (user or {}).get("name", "Admin"), mot_un)
-                                    if ok_u:
-                                        st.session_state["insp_feedback_msg"] = f"🔓 {msg_u}"
-                                        st.rerun()
-                                    else:
-                                        st.error(msg_u)
-                            else:
-                                st.caption("🔒 Documento bloqueado para integridad de auditoría. Si requieres corregir un error, solicita al Administrador que habilite la edición.")
+                for e in execs_f[:40]:
+                    _render_expander_inspeccion(e, cfg, db_module, is_admin, can_edit, user, key_prefix="ih")
 
     # =========================================================================
     # SUB-TAB 3: 🛠️ PLANTILLAS Y DOCUMENTOS DE INSPECCIÓN
