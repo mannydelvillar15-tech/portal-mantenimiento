@@ -950,41 +950,143 @@ def render_inspeccion_equipos_tab(
                                 st.error(msg_cr)
                 st.divider()
 
+            # Precarga o limpieza del formulario de nueva plantilla ANTES de dibujar widgets
+            if st.session_state.pop("ntpl_reset_form", False):
+                st.session_state["ntpl_tit"] = ""
+                st.session_state["ntpl_doc"] = ""
+                st.session_state["ntpl_pts"] = ""
+                st.session_state.pop("ntpl_dup_banner", None)
+
+            dup_payload = st.session_state.pop("ntpl_dup_payload", None)
+            if dup_payload:
+                if dup_payload.get("tipo_inspeccion") in db_module.TIPOS_INSPECCION_CHECKLIST:
+                    st.session_state["ntpl_tipo"] = dup_payload["tipo_inspeccion"]
+                st.session_state["ntpl_perf"] = dup_payload.get("clave_perfil", "motor")
+                st.session_state["ntpl_tit"] = f"{dup_payload.get('titulo', '')} (Copia)"
+                st.session_state["ntpl_doc"] = dup_payload.get("documento_ref", "")
+                st.session_state["ntpl_pts"] = "\n".join(dup_payload.get("items") or [])
+                st.session_state["ntpl_dup_banner"] = f"📋 Plantilla **{dup_payload.get('titulo', '')}** cargada abajo como copia. Ajusta el título o los puntos y pulsa Guardar."
+
+            perfiles = db_module.get_all_perfiles()
+            p_keys = list(perfiles.keys())
+
             tpls_all = db_module.get_checklist_plantillas()
             st.markdown(f"**📚 Hojas de Inspección y Checklists Configurados ({len(tpls_all)})**")
+            if st.session_state.get("ntpl_dup_banner"):
+                st.info(st.session_state["ntpl_dup_banner"])
+
+            edit_tpl_id = st.session_state.get("insp_edit_tpl_id")
+
             for t in tpls_all:
-                with st.expander(f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}` ({len(t['items'])} puntos)", expanded=False):
-                    if t.get("documento_ref"):
-                        st.caption(f"📎 **Documento / Instructivo:** {t['documento_ref']}")
-                    for idx_i, it_txt in enumerate(t["items"], 1):
-                        st.markdown(f"{idx_i}. {it_txt}")
-                    if is_admin:
-                        if st.button("🗑️ Eliminar Plantilla", key=f"del_tpl_insp_{t['id']}"):
-                            db_module.delete_checklist_plantilla(t["id"])
-                            st.session_state["insp_feedback_msg"] = f"🗑️ Plantilla '{t['titulo']}' eliminada."
+                tid_cur = t["id"]
+                es_editando = bool(is_admin and edit_tpl_id == tid_cur)
+                with st.expander(
+                    f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}` ({len(t['items'])} puntos)",
+                    expanded=es_editando,
+                ):
+                    if es_editando:
+                        st.info(
+                            f"✏️ **Editando plantilla #{tid_cur}** — Conserva los puntos existentes, edita los que necesites "
+                            "o agrega nuevas líneas al final. Las inspecciones ya firmadas en el pasado no se alteran."
+                        )
+                        tipos_opts_ed = list(db_module.TIPOS_INSPECCION_CHECKLIST)
+                        idx_tipo_ed = tipos_opts_ed.index(t["tipo_inspeccion"]) if t["tipo_inspeccion"] in tipos_opts_ed else 0
+
+                        p_keys_ed = list(p_keys)
+                        if t["clave_perfil"] and t["clave_perfil"] not in p_keys_ed:
+                            p_keys_ed.append(t["clave_perfil"])
+                        idx_perf_ed = p_keys_ed.index(t["clave_perfil"]) if t["clave_perfil"] in p_keys_ed else 0
+
+                        ec1, ec2, ec3 = st.columns([1.1, 1.1, 1.6])
+                        ed_tipo = ec1.selectbox("Tipo de Inspección *", tipos_opts_ed, index=idx_tipo_ed, key=f"ed_tpl_tipo_{tid_cur}")
+                        ed_perf = ec2.selectbox(
+                            "Perfil de Equipo *",
+                            p_keys_ed,
+                            index=idx_perf_ed,
+                            format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}" if k in perfiles else k,
+                            key=f"ed_tpl_perf_{tid_cur}",
+                        )
+                        ed_tit = ec3.text_input("Título de la Hoja *", value=t["titulo"], key=f"ed_tpl_tit_{tid_cur}")
+                        ed_doc = st.text_input(
+                            "Documento / Instructivo de Referencia (URL o código SOP, opcional)",
+                            value=t.get("documento_ref", ""),
+                            placeholder="Ej. SOP-MANT-014 / https://...",
+                            key=f"ed_tpl_doc_{tid_cur}",
+                        )
+                        pts_altura = max(160, min(420, (len(t["items"]) + 3) * 28))
+                        ed_pts = st.text_area(
+                            "Puntos de verificación (uno por línea — edita existentes o añade nuevos) *",
+                            value="\n".join(t["items"]),
+                            height=pts_altura,
+                            key=f"ed_tpl_pts_{tid_cur}",
+                        )
+                        eb1, eb2 = st.columns([1.6, 0.9])
+                        if eb1.button("💾 Guardar Cambios de la Plantilla", type="primary", use_container_width=True, key=f"sv_tpl_insp_{tid_cur}"):
+                            lineas_ed = [ln.strip() for ln in ed_pts.splitlines() if ln.strip()]
+                            frec_ed = t.get("frecuencia") or ("D" if ed_tipo == "Inspección Diaria" else ("C" if ed_tipo == "Correctivo" else "ALL"))
+                            if ed_tipo != t["tipo_inspeccion"]:
+                                frec_ed = "D" if ed_tipo == "Inspección Diaria" else ("C" if ed_tipo == "Correctivo" else "ALL")
+                            ok_ed, msg_ed = db_module.save_checklist_plantilla(
+                                ed_perf,
+                                ed_tit,
+                                lineas_ed,
+                                frecuencia=frec_ed,
+                                plantilla_id=tid_cur,
+                                tipo_inspeccion=ed_tipo,
+                                documento_ref=ed_doc,
+                            )
+                            if ok_ed:
+                                st.session_state.pop("insp_edit_tpl_id", None)
+                                st.session_state["insp_feedback_msg"] = f"✅ {msg_ed} ({len(lineas_ed)} puntos)."
+                                st.rerun()
+                            else:
+                                st.error(msg_ed)
+                        if eb2.button("❌ Cancelar", use_container_width=True, key=f"cn_tpl_insp_{tid_cur}"):
+                            st.session_state.pop("insp_edit_tpl_id", None)
                             st.rerun()
+                    else:
+                        if t.get("documento_ref"):
+                            st.caption(f"📎 **Documento / Instructivo:** {t['documento_ref']}")
+                        for idx_i, it_txt in enumerate(t["items"], 1):
+                            st.markdown(f"{idx_i}. {it_txt}")
+                        if is_admin:
+                            ab1, ab2, ab3 = st.columns([1.15, 1.0, 1.15])
+                            if ab1.button("✏️ Editar Plantilla", type="primary", use_container_width=True, key=f"ed_btn_tpl_insp_{tid_cur}"):
+                                st.session_state["insp_edit_tpl_id"] = tid_cur
+                                st.rerun()
+                            if ab2.button("📋 Duplicar", use_container_width=True, key=f"dup_btn_tpl_insp_{tid_cur}", help="Copia todos los puntos al formulario inferior para crear una hoja nueva sin tocar esta"):
+                                st.session_state.pop("insp_edit_tpl_id", None)
+                                st.session_state["ntpl_dup_payload"] = t
+                                st.rerun()
+                            if ab3.button("🗑️ Eliminar Plantilla", use_container_width=True, key=f"del_tpl_insp_{tid_cur}"):
+                                if st.session_state.get("insp_edit_tpl_id") == tid_cur:
+                                    st.session_state.pop("insp_edit_tpl_id", None)
+                                db_module.delete_checklist_plantilla(tid_cur)
+                                st.session_state["insp_feedback_msg"] = f"🗑️ Plantilla '{t['titulo']}' eliminada."
+                                st.rerun()
 
             if is_admin:
                 st.divider()
-                st.markdown("**➕ Crear o Actualizar Hoja de Inspección / Checklist**")
-                perfiles = db_module.get_all_perfiles()
-                p_keys = list(perfiles.keys())
+                st.markdown("**➕ Crear Nueva Hoja de Inspección / Checklist**")
+                if st.session_state.get("ntpl_perf") not in p_keys and p_keys:
+                    st.session_state["ntpl_perf"] = p_keys[0]
                 c1, c2, c3 = st.columns([1.1, 1.1, 1.6])
                 n_tipo = c1.selectbox("Tipo de Inspección *", db_module.TIPOS_INSPECCION_CHECKLIST, key="ntpl_tipo")
                 n_perf = c2.selectbox("Perfil de Equipo *", p_keys, format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}", key="ntpl_perf")
                 n_tit = c3.text_input("Título de la Hoja *", placeholder="Ej. Ronda Diaria — Chiller / Sala Limpia", key="ntpl_tit")
                 n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
-                n_pts = st.text_area("Puntos de verificación (uno por línea) *", height=130, placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...", key="ntpl_pts")
-                if st.button("💾 Guardar Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
+                n_pts = st.text_area("Puntos de verificación (uno por línea) *", height=150, placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...", key="ntpl_pts")
+                if st.button("💾 Guardar Nueva Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
                     lineas = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
                     frec_def = "D" if n_tipo == "Inspección Diaria" else ("C" if n_tipo == "Correctivo" else "ALL")
                     ok_s, msg_s = db_module.save_checklist_plantilla(
                         n_perf, n_tit, lineas, frecuencia=frec_def, tipo_inspeccion=n_tipo, documento_ref=n_doc
                     )
                     if ok_s:
+                        st.session_state["ntpl_reset_form"] = True
                         st.session_state["insp_feedback_msg"] = f"✅ {msg_s}"
                         st.rerun()
                     else:
                         st.error(msg_s)
             else:
-                st.info("🔒 Solo los Administradores pueden crear o eliminar plantillas de inspección.")
+                st.info("🔒 Solo los Administradores pueden crear, editar o eliminar plantillas de inspección.")
