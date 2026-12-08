@@ -617,11 +617,137 @@ def render_inspeccion_equipos_tab(
                                 )
                                 prio_tkt_auto = ft2.selectbox("Prioridad Ticket", db_module.PRIORIDADES_TICKET, index=1, disabled=not crear_tkt_auto, key="insp_auto_tkt_prio")
 
-                        # Evidencia fotográfica desde cámara de tablet o archivo
-                        with st.expander("📸 Evidencia Fotográfica (Cámara de Tablet o Subir Foto — máx. 2)", expanded=(n_fallas_live > 0)):
+                        # Gestión de estado de cámara y fotos ANTES de dibujar widgets
+                        if st.session_state.pop("insp_reset_fotos_form", False):
+                            st.session_state["insp_cam_activa"] = False
+                            st.session_state["insp_cam_fotos"] = []
+                            st.session_state["insp_cam_ver"] = st.session_state.get("insp_cam_ver", 0) + 1
+                            st.session_state["insp_up_ver"] = st.session_state.get("insp_up_ver", 0) + 1
+                        if st.session_state.pop("insp_close_cam_req", False):
+                            st.session_state["insp_cam_activa"] = False
+
+                        cam_fotos_guardadas = list(st.session_state.get("insp_cam_fotos") or [])
+                        cam_ver = int(st.session_state.get("insp_cam_ver", 0))
+                        up_ver = int(st.session_state.get("insp_up_ver", 0))
+
+                        # Evidencia fotográfica desde cámara de tablet o archivo (cámara apagada por defecto)
+                        cam_esta_on = bool(st.session_state.get("insp_cam_activa", False))
+                        exp_fotos_lbl = (
+                            f"📸 Evidencia Fotográfica (Cámara bajo demanda o Galería — {len(cam_fotos_guardadas)}/2 confirmada(s))"
+                            if cam_fotos_guardadas else
+                            "📸 Evidencia Fotográfica (Cámara bajo demanda o Subir Foto — máx. 2)"
+                        )
+                        with st.expander(exp_fotos_lbl, expanded=(n_fallas_live > 0 or cam_esta_on or len(cam_fotos_guardadas) > 0)):
                             fc1, fc2 = st.columns(2)
-                            cam_photo = fc1.camera_input("📷 Tomar foto en vivo (Tablet / Celular)", key="insp_cam_photo")
-                            up_photos = fc2.file_uploader("🖼️ O adjuntar foto(s) desde galería", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True, key="insp_up_photos")
+                            cam_photo = None
+                            with fc1:
+                                st.markdown("**📷 Cámara en vivo (Tablet / PC)**")
+                                cam_activa = st.toggle(
+                                    "Activar cámara para tomar foto",
+                                    value=False,
+                                    key="insp_cam_activa",
+                                    help="La cámara permanece apagada hasta que actives este interruptor.",
+                                )
+                                if cam_activa:
+                                    if len(cam_fotos_guardadas) >= 2:
+                                        st.warning("Ya tienes 2/2 fotos confirmadas de cámara. Quita una abajo si deseas tomar otra.")
+                                    else:
+                                        cam_photo = st.camera_input(
+                                            "Enfoca el equipo y pulsa 'Take Photo'",
+                                            key=f"insp_cam_photo_{cam_ver}",
+                                        )
+                                        if cam_photo is not None:
+                                            st.success("✅ **Foto capturada en memoria.** Lista para adjuntarse al subir la inspección.")
+                                            cb1, cb2 = st.columns(2)
+                                            if cb1.button(
+                                                "💾 Confirmar y apagar cámara",
+                                                type="primary",
+                                                use_container_width=True,
+                                                key=f"btn_conf_cam_off_{cam_ver}",
+                                            ):
+                                                raw_c = cam_photo.getvalue()
+                                                cam_fotos_guardadas.append({
+                                                    "bytes": raw_c,
+                                                    "data_uri": _comprimir_foto_b64(raw_c),
+                                                    "caption": f"Foto cámara #{len(cam_fotos_guardadas) + 1} ({datetime.now().strftime('%H:%M')})",
+                                                })
+                                                st.session_state["insp_cam_fotos"] = cam_fotos_guardadas[:2]
+                                                st.session_state["insp_cam_ver"] = cam_ver + 1
+                                                st.session_state["insp_close_cam_req"] = True
+                                                st.rerun()
+                                            if len(cam_fotos_guardadas) < 1:
+                                                if cb2.button(
+                                                    "📸 Confirmar y tomar 2ª",
+                                                    use_container_width=True,
+                                                    key=f"btn_conf_cam_next_{cam_ver}",
+                                                ):
+                                                    raw_c = cam_photo.getvalue()
+                                                    cam_fotos_guardadas.append({
+                                                        "bytes": raw_c,
+                                                        "data_uri": _comprimir_foto_b64(raw_c),
+                                                        "caption": f"Foto cámara #{len(cam_fotos_guardadas) + 1} ({datetime.now().strftime('%H:%M')})",
+                                                    })
+                                                    st.session_state["insp_cam_fotos"] = cam_fotos_guardadas[:2]
+                                                    st.session_state["insp_cam_ver"] = cam_ver + 1
+                                                    st.rerun()
+                                else:
+                                    st.caption("🔒 Cámara apagada. Activa el interruptor solo cuando vayas a capturar una evidencia.")
+
+                            with fc2:
+                                st.markdown("**🖼️ Subir foto(s) desde galería / PC**")
+                                up_photos = st.file_uploader(
+                                    "Selecciona hasta 2 imágenes (JPG, PNG, WEBP)",
+                                    type=["jpg", "jpeg", "png", "webp"],
+                                    accept_multiple_files=True,
+                                    key=f"insp_up_photos_{up_ver}",
+                                )
+
+                            # Construir vista previa consolidada de todas las fotos que se adjuntarán al subir
+                            preview_fotos = []
+                            for idx_cf, cf in enumerate(cam_fotos_guardadas):
+                                preview_fotos.append({
+                                    "origen": "cam_guardada",
+                                    "idx_cf": idx_cf,
+                                    "bytes": cf["bytes"],
+                                    "caption": cf["caption"],
+                                    "tag": "📷 Cámara (confirmada)",
+                                })
+                            if cam_photo is not None and len(preview_fotos) < 2:
+                                preview_fotos.append({
+                                    "origen": "cam_activa",
+                                    "bytes": cam_photo.getvalue(),
+                                    "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
+                                    "tag": "📷 Cámara (captura actual)",
+                                })
+                            for upf in (up_photos or []):
+                                if len(preview_fotos) >= 2:
+                                    break
+                                preview_fotos.append({
+                                    "origen": "galeria",
+                                    "bytes": upf.getvalue(),
+                                    "caption": upf.name,
+                                    "tag": "🖼️ Galería",
+                                })
+
+                            total_candidatas = len(cam_fotos_guardadas) + (1 if cam_photo is not None else 0) + len(up_photos or [])
+                            if preview_fotos:
+                                st.divider()
+                                st.markdown(f"**✅ Evidencia lista para subir con esta inspección ({len(preview_fotos)}/2):**")
+                                if total_candidatas > 2:
+                                    st.warning("⚠️ El límite es de **2 fotos por inspección**. Solo se adjuntarán las 2 mostradas abajo.")
+                                pcols = st.columns(2)
+                                for idx_pv, pv in enumerate(preview_fotos):
+                                    with pcols[idx_pv]:
+                                        st.image(pv["bytes"], caption=f"{pv['tag']} — {pv['caption']}", use_container_width=True)
+                                        if pv["origen"] == "cam_guardada":
+                                            if st.button("🗑️ Quitar foto", key=f"btn_rm_cam_f_{pv['idx_cf']}_{cam_ver}", use_container_width=True):
+                                                nueva_lista_cf = [x for j, x in enumerate(cam_fotos_guardadas) if j != pv["idx_cf"]]
+                                                st.session_state["insp_cam_fotos"] = nueva_lista_cf
+                                                st.rerun()
+                                st.caption(
+                                    "ℹ️ Las capturas **no se guardan en carpetas de tu dispositivo**; permanecen en memoria temporal "
+                                    "y se comprimen y guardan en la base de datos y en el PDF oficial al pulsar **⬆️ Validar PIN y Subir Inspección al Sistema**."
+                                )
 
                         # Firma digital automática (Nombre + Código) + Validación obligatoria por PIN de 4 dígitos
                         with st.container(border=True):
@@ -682,7 +808,14 @@ def render_inspeccion_equipos_tab(
                                     st.error(msg_pin)
                                 else:
                                     fotos_payload = []
-                                    if cam_photo is not None:
+                                    for cf in cam_fotos_guardadas:
+                                        if len(fotos_payload) >= 2:
+                                            break
+                                        fotos_payload.append({
+                                            "data_uri": cf["data_uri"],
+                                            "caption": cf["caption"],
+                                        })
+                                    if cam_photo is not None and len(fotos_payload) < 2:
                                         fotos_payload.append({
                                             "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
                                             "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
@@ -712,6 +845,7 @@ def render_inspeccion_equipos_tab(
                                         solicitante_usuario=u_nom,
                                     )
                                     if ok_i:
+                                        st.session_state["insp_reset_fotos_form"] = True
                                         st.session_state["insp_last_pdf_id"] = new_id
                                         st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
                                         st.rerun()
