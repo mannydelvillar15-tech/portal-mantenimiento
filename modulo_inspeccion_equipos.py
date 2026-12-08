@@ -1,0 +1,679 @@
+"""
+Energy & Control — Módulo de Inspección de Equipos y Checklists Digitales (Modo Tablet)
+Archivo: modulo_inspeccion_equipos.py
+
+Características principales:
+  1. 📱 Realizar Inspección / Checklist (Modo Tablet):
+     - Rondas Diarias, Mantenimiento Preventivo (PM) y Mantenimiento Correctivo (CM).
+     - Captura de evidencia fotográfica en vivo desde cámara de tablet o carga de archivo (hasta 2 fotos).
+     - Creación automática de Ticket Correctivo si se marca alguna Falla.
+     - Bloqueo inmediato al subir (integridad ALCOA+ / GMP) y visibilidad en tiempo real para Gerencia.
+  2. 📚 Historial y Auditoría (En Tiempo Real):
+     - Filtros avanzados, descarga de PDF oficial con fotos y rastro de auditoría.
+     - Desbloqueo temporal exclusivo para Administradores (Principal / Interno) con motivo obligatorio
+       y re-bloqueo automático al subir la corrección (control de versiones v1, v2...).
+  3. 🛠️ Plantillas y Documentos de Inspección:
+     - Gestión centralizada de hojas de inspección por tipo (Diaria / Preventivo / Correctivo) y perfil.
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import io
+from datetime import date, datetime
+import pandas as pd
+import streamlit as st
+
+
+ESTADOS_PUNTO = ["OK", "Observación", "Falla", "N/A"]
+
+
+def _comprimir_foto_b64(raw_bytes: bytes, max_px: int = 960, quality: int = 72) -> str:
+    """Comprime una foto capturada desde tablet/celular a JPEG ligero en base64 (data URI)."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw_bytes))
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        elif im.mode == "L":
+            im = im.convert("RGB")
+        w, h = im.size
+        if max(w, h) > max_px:
+            scale = max_px / float(max(w, h))
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality, optimize=True)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+    except Exception:
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:image/jpeg;base64,{b64}"
+
+
+def _decode_data_uri(data_uri: str) -> bytes | None:
+    if not data_uri:
+        return None
+    try:
+        if "," in data_uri:
+            return base64.b64decode(data_uri.split(",", 1)[1])
+        return base64.b64decode(data_uri)
+    except Exception:
+        return None
+
+
+def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
+    """Genera un PDF oficial de auditoría con datos, tabla de puntos, fotos adjuntas y rastro de ediciones."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
+    )
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=15 * mm, rightMargin=15 * mm,
+        topMargin=14 * mm, bottomMargin=14 * mm,
+        title=f"Inspeccion_{rec.get('id', '')}_{rec.get('equipo', '')}",
+    )
+
+    styles = getSampleStyleSheet()
+    st_title = ParagraphStyle("EcTitle", parent=styles["Heading1"], fontSize=14, textColor=colors.HexColor("#0f294a"), spaceAfter=2, leading=17)
+    st_sub = ParagraphStyle("EcSub", parent=styles["Normal"], fontSize=9, textColor=colors.HexColor("#475569"), spaceAfter=6)
+    st_sec = ParagraphStyle("EcSec", parent=styles["Heading2"], fontSize=10.5, textColor=colors.HexColor("#0369a1"), spaceBefore=8, spaceAfter=4)
+    st_cell = ParagraphStyle("EcCell", parent=styles["Normal"], fontSize=8.5, leading=10.5, textColor=colors.HexColor("#0f172a"))
+    st_small = ParagraphStyle("EcSmall", parent=styles["Normal"], fontSize=8, leading=10, textColor=colors.HexColor("#334155"))
+
+    story = []
+
+    # Encabezado con logo opcional
+    logo_bytes = _decode_data_uri((cfg or {}).get("logo_data", ""))
+    ver_num = int(rec.get("version_num") or 1)
+    bloq_txt = "CERRADO / BLOQUEADO" if int(rec.get("bloqueado", 1)) == 1 else "HABILITADO PARA CORRECCIÓN"
+    hdr_left = [
+        Paragraph(f"<b>REGISTRO DE {html.escape(str(rec.get('tipo_inspeccion', 'INSPECCIÓN')).upper())} #{rec.get('id', '')}</b>", st_title),
+        Paragraph(
+            f"{html.escape(str(rec.get('titulo_checklist', 'Checklist Digital')))} &nbsp;|&nbsp; "
+            f"Versión: <b>v{ver_num}</b> &nbsp;|&nbsp; Estado: <b>{bloq_txt}</b>",
+            st_sub,
+        ),
+    ]
+    if logo_bytes:
+        try:
+            rl_logo = RLImage(io.BytesIO(logo_bytes), width=32 * mm, height=14 * mm, kind="proportional")
+            t_hdr = Table([[rl_logo, hdr_left]], colWidths=[36 * mm, 144 * mm])
+            t_hdr.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
+            story.append(t_hdr)
+        except Exception:
+            story.extend(hdr_left)
+    else:
+        story.extend(hdr_left)
+
+    story.append(Spacer(1, 3 * mm))
+
+    # Tabla de metadatos
+    tkt_ref = rec.get("ticket_generado_codigo") or rec.get("ticket_codigo") or "-"
+    meta_rows = [
+        [Paragraph("<b>Equipo / Activo:</b>", st_cell), Paragraph(html.escape(str(rec.get("equipo", "-"))), st_cell),
+         Paragraph("<b>Código Equipo:</b>", st_cell), Paragraph(html.escape(str(rec.get("codigo_equipo") or "-")), st_cell)],
+        [Paragraph("<b>Área / Sala:</b>", st_cell), Paragraph(html.escape(f"{rec.get('area', '-')} / {rec.get('sala') or '-'}"), st_cell),
+         Paragraph("<b>Fecha / Hora:</b>", st_cell), Paragraph(html.escape(str(rec.get("fecha_ejecucion", "-"))), st_cell)],
+        [Paragraph("<b>Técnico Ejecutor:</b>", st_cell), Paragraph(html.escape(str(rec.get("tecnico", "-"))), st_cell),
+         Paragraph("<b>Firma Digital:</b>", st_cell), Paragraph(html.escape(str(rec.get("firma_digital", "-"))), st_cell)],
+        [Paragraph("<b>Resultado Global:</b>", st_cell), Paragraph(f"<b>{html.escape(str(rec.get('resultado', 'Conforme')))}</b>", st_cell),
+         Paragraph("<b>Ticket / OT Vinc.:</b>", st_cell), Paragraph(html.escape(str(tkt_ref)), st_cell)],
+    ]
+    t_meta = Table(meta_rows, colWidths=[32 * mm, 63 * mm, 32 * mm, 53 * mm])
+    t_meta.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#f1f5f9")),
+        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#f1f5f9")),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(t_meta)
+    story.append(Spacer(1, 4 * mm))
+
+    # Puntos de inspección
+    story.append(Paragraph("1. Puntos de Inspección y Verificación", st_sec))
+    pts_data = [[
+        Paragraph("<b>#</b>", st_cell),
+        Paragraph("<b>Punto de Verificación</b>", st_cell),
+        Paragraph("<b>Estado</b>", st_cell),
+        Paragraph("<b>Medición / Observación</b>", st_cell),
+    ]]
+    row_styles = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f294a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]
+    for idx_r, resp in enumerate(rec.get("respuestas") or [], start=1):
+        est = str(resp.get("estado") or "OK")
+        est_bg = colors.HexColor("#dcfce7") if est == "OK" else (
+            colors.HexColor("#fef3c7") if est == "Observación" else (
+                colors.HexColor("#fee2e2") if est == "Falla" else colors.HexColor("#f1f5f9")
+            )
+        )
+        pts_data.append([
+            Paragraph(str(idx_r), st_cell),
+            Paragraph(html.escape(str(resp.get("tarea", ""))), st_cell),
+            Paragraph(f"<b>{html.escape(est)}</b>", st_cell),
+            Paragraph(html.escape(str(resp.get("nota") or "-")), st_cell),
+        ])
+        row_styles.append(("BACKGROUND", (2, idx_r), (2, idx_r), est_bg))
+
+    t_pts = Table(pts_data, colWidths=[10 * mm, 92 * mm, 26 * mm, 52 * mm], repeatRows=1)
+    t_pts.setStyle(TableStyle(row_styles))
+    story.append(t_pts)
+
+    if (rec.get("observaciones") or "").strip():
+        story.append(Spacer(1, 3 * mm))
+        story.append(Paragraph("2. Observaciones Generales", st_sec))
+        story.append(Paragraph(html.escape(str(rec["observaciones"])), st_cell))
+
+    # Evidencia fotográfica
+    fotos = rec.get("fotos") or []
+    if fotos:
+        story.append(Spacer(1, 4 * mm))
+        story.append(Paragraph(f"3. Evidencia Fotográfica Adjunta ({len(fotos)})", st_sec))
+        img_cells = []
+        for f_item in fotos[:2]:
+            uri = f_item.get("data_uri") if isinstance(f_item, dict) else str(f_item)
+            cap = f_item.get("caption", "Evidencia de campo") if isinstance(f_item, dict) else "Evidencia de campo"
+            raw_im = _decode_data_uri(uri)
+            if raw_im:
+                try:
+                    rl_im = RLImage(io.BytesIO(raw_im), width=80 * mm, height=58 * mm, kind="proportional")
+                    img_cells.append([rl_im, Paragraph(f"<i>{html.escape(str(cap))}</i>", st_small)])
+                except Exception:
+                    pass
+        if img_cells:
+            t_img = Table([img_cells], colWidths=[88 * mm] * len(img_cells))
+            t_img.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER")]))
+            story.append(t_img)
+
+    # Rastro de auditoría de modificaciones (ALCOA+ / GMP)
+    hist_ed = rec.get("historial_ediciones") or []
+    story.append(Spacer(1, 5 * mm))
+    story.append(Paragraph("Trazabilidad e Integridad del Documento (Auditoría)", st_sec))
+    if hist_ed:
+        ed_rows = [[
+            Paragraph("<b>Ver.</b>", st_small),
+            Paragraph("<b>Autorizado por (Admin)</b>", st_small),
+            Paragraph("<b>Motivo de Habilitación</b>", st_small),
+            Paragraph("<b>Corregido por</b>", st_small),
+            Paragraph("<b>Fecha Corrección</b>", st_small),
+        ]]
+        for h_e in hist_ed:
+            ed_rows.append([
+                Paragraph(f"v{h_e.get('version', '')}", st_small),
+                Paragraph(html.escape(str(h_e.get("autorizado_por", "-"))), st_small),
+                Paragraph(html.escape(str(h_e.get("motivo", "-"))), st_small),
+                Paragraph(html.escape(str(h_e.get("editado_por", "-"))), st_small),
+                Paragraph(html.escape(str(h_e.get("fecha_correccion", "-"))), st_small),
+            ])
+        t_ed = Table(ed_rows, colWidths=[12 * mm, 36 * mm, 64 * mm, 36 * mm, 32 * mm])
+        t_ed.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#fef3c7")),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(t_ed)
+    else:
+        story.append(Paragraph(
+            f"Documento original <b>v1</b> subido y bloqueado electrónicamente el {html.escape(str(rec.get('fecha_ejecucion', '')))} "
+            f"sin modificaciones posteriores.",
+            st_small,
+        ))
+
+    doc.build(story)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _badge_resultado(res: str) -> str:
+    if res == "Con fallas":
+        return "🔴 Con fallas"
+    if res == "Con observaciones":
+        return "🟡 Con observaciones"
+    return "🟢 Conforme"
+
+
+def _badge_integridad(rec: dict) -> str:
+    ver = int(rec.get("version_num") or 1)
+    if int(rec.get("bloqueado", 1)) == 0:
+        return f"🔓 Habilitado (v{ver})"
+    if ver > 1:
+        return f"🔒 Corregido v{ver}"
+    return "🔒 Cerrado v1"
+
+
+def render_inspeccion_equipos_tab(
+    db_module,
+    logic_module,
+    charts_module=None,
+    is_admin: bool = False,
+    can_edit: bool = False,
+    user: dict | None = None,
+    w_perm: dict | None = None,
+    sede_activa: str = "Todas las Sedes",
+    multi_sede_activo: bool = False,
+) -> None:
+    st.subheader("📋 Inspección de Equipos y Checklists Digitales")
+    st.caption(
+        "Ejecución digital en tiempo real desde tablet o PC para **Rondas Diarias**, **Mantenimiento Preventivo** y **Correctivo**, "
+        "con evidencia fotográfica, generación automática de tickets ante fallas y control anti-manipulación para auditorías."
+    )
+
+    if st.session_state.get("insp_feedback_msg"):
+        st.success(st.session_state.pop("insp_feedback_msg"))
+    if st.session_state.get("insp_error_msg"):
+        st.error(st.session_state.pop("insp_error_msg"))
+
+    w_perm = w_perm or {}
+    ver_ejec = w_perm.get("insp_ejecutar", True)
+    ver_hist = w_perm.get("insp_historial", True)
+    ver_tpls = w_perm.get("insp_plantillas", True)
+
+    cfg = db_module.get_config()
+    base_areas = (
+        db_module.get_areas_de_sede(sede_activa, cfg)
+        if multi_sede_activo else
+        list((cfg.get("equiposPorArea") or {}).keys())
+    )
+    areas_set = set(base_areas)
+
+    tabs_defs = []
+    if ver_ejec:
+        tabs_defs.append(("ejec", "📱 Realizar Inspección / Checklist (Tablet)"))
+    if ver_hist:
+        tabs_defs.append(("hist", "📚 Historial y Auditoría (En Tiempo Real)"))
+    if ver_tpls:
+        tabs_defs.append(("tpls", "🛠️ Plantillas y Documentos de Inspección"))
+
+    if not tabs_defs:
+        st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        return
+
+    tabs_ui = st.tabs([lbl for _, lbl in tabs_defs])
+    tab_map = {k: tabs_ui[i] for i, (k, _) in enumerate(tabs_defs)}
+
+    # =========================================================================
+    # SUB-TAB 1: 📱 REALIZAR INSPECCIÓN / CHECKLIST (MODO TABLET + CORRECCIÓN)
+    # =========================================================================
+    if "ejec" in tab_map:
+        with tab_map["ejec"]:
+            if not can_edit:
+                st.warning("🔒 Solo el personal de **Mantenimiento** o **Administradores** puede subir inspecciones digitales. Puedes consultar y descargar los PDFs en **📚 Historial y Auditoría**.")
+            else:
+                # Si el técnico pulsó "✏️ Corregir ahora" sobre un documento desbloqueado por un Admin
+                edit_exec_id = st.session_state.get("insp_edit_exec_id")
+                if edit_exec_id:
+                    rec_ed = db_module.get_checklist_ejecucion_by_id(edit_exec_id)
+                    if not rec_ed or int(rec_ed.get("bloqueado", 1)) == 1:
+                        st.session_state.pop("insp_edit_exec_id", None)
+                        st.rerun()
+                    else:
+                        st.warning(
+                            f"🔓 **Modo Corrección Autorizada — Inspección #{rec_ed['id']} (`{rec_ed['equipo']}`)**  \n"
+                            f"Habilitada por **{rec_ed['edicion_habilitada_por']}** ({rec_ed['fecha_habilitacion_edicion']}) • "
+                            f"Motivo: _{rec_ed['motivo_edicion']}_. Al subir la corrección, el documento pasará a **v{rec_ed['version_num'] + 1}** y se bloqueará automáticamente."
+                        )
+                        resp_corr = []
+                        for idx_c, r_prev in enumerate(rec_ed.get("respuestas") or []):
+                            cc1, cc2, cc3 = st.columns([2.5, 1.0, 1.3], vertical_alignment="center")
+                            cc1.markdown(f"**{idx_c + 1}.** {r_prev.get('tarea', '')}")
+                            idx_st = ESTADOS_PUNTO.index(r_prev.get("estado")) if r_prev.get("estado") in ESTADOS_PUNTO else 0
+                            st_new = cc2.selectbox("Estado", ESTADOS_PUNTO, index=idx_st, label_visibility="collapsed", key=f"corr_st_{edit_exec_id}_{idx_c}")
+                            nt_new = cc3.text_input("Nota", value=r_prev.get("nota", ""), label_visibility="collapsed", key=f"corr_nt_{edit_exec_id}_{idx_c}")
+                            resp_corr.append({"tarea": r_prev.get("tarea", ""), "estado": st_new, "nota": nt_new.strip()})
+
+                        obs_corr = st.text_area("Observaciones Generales", value=rec_ed.get("observaciones", ""), height=75, key=f"corr_obs_{edit_exec_id}")
+                        firma_corr = st.text_input("✍️ Firma Digital de Corrección *", value=(user or {}).get("name", rec_ed.get("firma_digital", "")), key=f"corr_fir_{edit_exec_id}")
+                        bc1, bc2 = st.columns([1.6, 0.8])
+                        if bc1.button("⬆️ Subir Corrección y Re-Bloquear Documento", type="primary", use_container_width=True, key=f"btn_save_corr_{edit_exec_id}"):
+                            ok_c, msg_c = db_module.actualizar_inspeccion_corregida(
+                                edit_exec_id, resp_corr, obs_corr, firma_corr, (user or {}).get("name", rec_ed["tecnico"])
+                            )
+                            if ok_c:
+                                st.session_state.pop("insp_edit_exec_id", None)
+                                st.session_state["insp_last_pdf_id"] = edit_exec_id
+                                st.session_state["insp_feedback_msg"] = msg_c
+                                st.rerun()
+                            else:
+                                st.error(msg_c)
+                        if bc2.button("Cancelar", use_container_width=True, key=f"btn_can_corr_{edit_exec_id}"):
+                            st.session_state.pop("insp_edit_exec_id", None)
+                            st.rerun()
+
+                else:
+                    # Descarga inmediata del último PDF recién subido
+                    last_id = st.session_state.get("insp_last_pdf_id")
+                    if last_id:
+                        last_rec = db_module.get_checklist_ejecucion_by_id(last_id)
+                        if last_rec:
+                            with st.container(border=True):
+                                lc1, lc2 = st.columns([2.2, 1.2], vertical_alignment="center")
+                                lc1.markdown(f"📄 **Último documento subido:** `#{last_rec['id']}` — **{last_rec['equipo']}** ({_badge_resultado(last_rec['resultado'])} • {_badge_integridad(last_rec)})")
+                                lc2.download_button(
+                                    "📥 Descargar PDF de Auditoría",
+                                    data=build_inspeccion_pdf(last_rec, cfg=cfg),
+                                    file_name=f"Inspeccion_{last_rec['id']}_{last_rec['equipo'].replace(' ', '_')}.pdf",
+                                    mime="application/pdf",
+                                    type="primary",
+                                    use_container_width=True,
+                                    key=f"dl_last_insp_{last_id}",
+                                )
+
+                    with st.container(border=True):
+                        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                        st.markdown("**1. Selección de Tipo de Inspección y Equipo**")
+                        s1, s2, s3, s4 = st.columns([1.1, 1.1, 1.1, 1.4])
+                        sel_tipo = s1.selectbox("Tipo de Registro *", db_module.TIPOS_INSPECCION_CHECKLIST, key="insp_sel_tipo")
+                        sel_area = s2.selectbox("Área *", base_areas if base_areas else ["General"], key="insp_sel_area")
+                        salas_a = cfg.get("salasPorArea", {}).get(sel_area, [])
+                        sel_sala = s3.selectbox("Sala / Ubicación", ["Todas"] + salas_a, key="insp_sel_sala")
+                        eqs_a = cfg.get("equiposPorArea", {}).get(sel_area, [])
+                        eqs_f = [e for e in eqs_a if sel_sala == "Todas" or not e.get("sala") or e.get("sala") == sel_sala]
+                        eq_opts = [f"{e['nombre']} ({e['codigo']})" if e.get("codigo") else e["nombre"] for e in eqs_f]
+                        if not eq_opts:
+                            st.warning("No hay equipos registrados en esta área/sala.")
+                            eq_sel_obj = None
+                        else:
+                            sel_eq_lbl = s4.selectbox("Equipo / Máquina *", eq_opts, key="insp_sel_eq")
+                            eq_sel_obj = eqs_f[eq_opts.index(sel_eq_lbl)]
+
+                    if eq_sel_obj:
+                        # Cargar plantillas filtradas por tipo (o todas si no hay del tipo exacto)
+                        tpls_tipo = db_module.get_checklist_plantillas(tipo_inspeccion=sel_tipo)
+                        if not tpls_tipo:
+                            tpls_tipo = db_module.get_checklist_plantillas()
+                        perf_eq = (eq_sel_obj.get("perfil") or "motor").lower()
+                        idx_sug = next((i for i, t in enumerate(tpls_tipo) if t["clave_perfil"] == perf_eq), 0)
+                        tpl_titles = [f"{t['titulo']} ({len(t['items'])} pts)" for t in tpls_tipo]
+                        sel_tpl_i = st.selectbox("📄 Hoja de Inspección / Checklist *", range(len(tpls_tipo)), index=idx_sug, format_func=lambda i: tpl_titles[i], key="insp_sel_tpl")
+                        tpl_cur = tpls_tipo[sel_tpl_i]
+                        if tpl_cur.get("documento_ref"):
+                            st.info(f"📎 **Documento / Instructivo de referencia:** {tpl_cur['documento_ref']}")
+
+                        # Lista de verificación (diseño limpio para tablet)
+                        with st.container(border=True):
+                            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                            st.markdown(f"**2. Puntos de Verificación — {tpl_cur['titulo']}**")
+                            respuestas_form = []
+                            n_fallas_live = 0
+                            for idx_p, tarea in enumerate(tpl_cur.get("items") or []):
+                                pc1, pc2, pc3 = st.columns([2.4, 1.15, 1.35], vertical_alignment="center")
+                                pc1.markdown(f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>", unsafe_allow_html=True)
+                                est_p = pc2.selectbox("Estado", ESTADOS_PUNTO, label_visibility="collapsed", key=f"insp_pt_st_{tpl_cur['id']}_{idx_p}")
+                                if est_p == "Falla":
+                                    n_fallas_live += 1
+                                nota_p = pc3.text_input("Medición / Nota", placeholder="Ej. 6.5 bar / 54 °C / Fuga...", label_visibility="collapsed", key=f"insp_pt_nt_{tpl_cur['id']}_{idx_p}")
+                                respuestas_form.append({"tarea": tarea, "estado": est_p, "nota": nota_p.strip()})
+
+                        # Alerta y creación automática de Ticket Correctivo si se marcó alguna Falla
+                        crear_tkt_auto = False
+                        prio_tkt_auto = "Alta"
+                        if n_fallas_live > 0:
+                            with st.container(border=True):
+                                st.error(f"🚨 Se detectaron **{n_fallas_live} punto(s) en FALLA** en esta inspección.")
+                                ft1, ft2 = st.columns([2.2, 1.0], vertical_alignment="center")
+                                crear_tkt_auto = ft1.checkbox(
+                                    "🎫 Crear automáticamente Ticket Correctivo al subir esta inspección (asignación automática de técnico)",
+                                    value=True,
+                                    key="insp_auto_tkt_chk",
+                                )
+                                prio_tkt_auto = ft2.selectbox("Prioridad Ticket", db_module.PRIORIDADES_TICKET, index=1, disabled=not crear_tkt_auto, key="insp_auto_tkt_prio")
+
+                        # Evidencia fotográfica desde cámara de tablet o archivo
+                        with st.expander("📸 Evidencia Fotográfica (Cámara de Tablet o Subir Foto — máx. 2)", expanded=(n_fallas_live > 0)):
+                            fc1, fc2 = st.columns(2)
+                            cam_photo = fc1.camera_input("📷 Tomar foto en vivo (Tablet / Celular)", key="insp_cam_photo")
+                            up_photos = fc2.file_uploader("🖼️ O adjuntar foto(s) desde galería", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True, key="insp_up_photos")
+
+                        # Firma digital y botón Subir
+                        with st.container(border=True):
+                            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                            tecs_act = [t["nombre"] for t in db_module.get_tecnicos_planta(solo_activos=True)]
+                            u_nom = (user or {}).get("name", "Técnico")
+                            if u_nom not in tecs_act:
+                                tecs_act.insert(0, u_nom)
+                            sg1, sg2 = st.columns(2)
+                            sel_tec_i = sg1.selectbox("👷 Técnico que Inspecciona *", tecs_act, key="insp_tec_exec")
+                            firma_i = sg2.text_input("✍️ Firma Digital (Nombre / Código) *", value=u_nom, key="insp_firma_dig")
+                            obs_i = st.text_area("Observaciones Generales (opcional)", placeholder="Hallazgos adicionales, recomendaciones...", height=70, key="insp_obs_gen")
+
+                            if st.button("⬆️ Subir Inspección al Sistema (Visible al Instante)", type="primary", use_container_width=True, key="btn_subir_insp_dig"):
+                                fotos_payload = []
+                                if cam_photo is not None:
+                                    fotos_payload.append({
+                                        "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
+                                        "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
+                                    })
+                                for upf in (up_photos or []):
+                                    if len(fotos_payload) >= 2:
+                                        break
+                                    fotos_payload.append({
+                                        "data_uri": _comprimir_foto_b64(upf.getvalue()),
+                                        "caption": upf.name,
+                                    })
+
+                                ok_i, msg_i, new_id, _ = db_module.registrar_inspeccion_digital(
+                                    area=sel_area,
+                                    sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
+                                    equipo=eq_sel_obj["nombre"],
+                                    codigo_equipo=eq_sel_obj.get("codigo", ""),
+                                    tipo_inspeccion=sel_tipo,
+                                    titulo_checklist=tpl_cur["titulo"],
+                                    tecnico=sel_tec_i,
+                                    firma_digital=firma_i,
+                                    respuestas_lista=respuestas_form,
+                                    observaciones=obs_i,
+                                    fotos_lista=fotos_payload,
+                                    crear_ticket_si_falla=crear_tkt_auto,
+                                    prioridad_ticket=prio_tkt_auto,
+                                    solicitante_usuario=u_nom,
+                                )
+                                if ok_i:
+                                    st.session_state["insp_last_pdf_id"] = new_id
+                                    st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
+                                    st.rerun()
+                                else:
+                                    st.error(msg_i)
+
+    # =========================================================================
+    # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (EN TIEMPO REAL + DESBLOQUEO ADMIN)
+    # =========================================================================
+    if "hist" in tab_map:
+        with tab_map["hist"]:
+            all_execs = db_module.get_checklist_ejecuciones(limite=200)
+            if multi_sede_activo:
+                all_execs = [e for e in all_execs if e.get("area") in areas_set]
+
+            # KPIs
+            n_tot = len(all_execs)
+            n_conf = sum(1 for e in all_execs if e.get("resultado") == "Conforme")
+            n_fall = sum(1 for e in all_execs if e.get("resultado") == "Con fallas")
+            n_unlk = sum(1 for e in all_execs if int(e.get("bloqueado", 1)) == 0)
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("📋 Total Registros", n_tot, "En tiempo real")
+            k2.metric("🟢 Conformes", n_conf, f"{round((n_conf/n_tot)*100) if n_tot else 100}%")
+            k3.metric("🔴 Con Fallas", n_fall, "Revisar OTs vinculadas")
+            k4.metric("🔓 Habilitados p/ Edición", n_unlk, "Autorizados por Admin")
+
+            # Filtros
+            with st.container(border=True):
+                hf1, hf2, hf3, hf4 = st.columns([1.0, 1.1, 1.0, 1.3])
+                flt_t = hf1.selectbox("Tipo", ["Todos"] + db_module.TIPOS_INSPECCION_CHECKLIST, key="ih_flt_t")
+                flt_a = hf2.selectbox("Área", ["Todas"] + base_areas, key="ih_flt_a")
+                flt_r = hf3.selectbox("Resultado", ["Todos", "Conforme", "Con observaciones", "Con fallas"], key="ih_flt_r")
+                flt_q = hf4.text_input("Buscar equipo / técnico / ticket", placeholder="Ej. Caldera, TKT-012...", key="ih_flt_q").strip().lower()
+
+            execs_f = []
+            for e in all_execs:
+                if flt_t != "Todos" and e.get("tipo_inspeccion") != flt_t:
+                    continue
+                if flt_a != "Todas" and e.get("area") != flt_a:
+                    continue
+                if flt_r != "Todos" and e.get("resultado") != flt_r:
+                    continue
+                if flt_q:
+                    blob = f"{e.get('equipo','')} {e.get('codigo_equipo','')} {e.get('tecnico','')} {e.get('ticket_generado_codigo','')} {e.get('titulo_checklist','')}".lower()
+                    if flt_q not in blob:
+                        continue
+                execs_f.append(e)
+
+            if not execs_f:
+                st.info("No hay inspecciones ni checklists registrados con los filtros seleccionados.")
+            else:
+                df_hist = pd.DataFrame([
+                    {
+                        "ID": f"#{e['id']}",
+                        "Fecha / Hora": e["fecha_ejecucion"],
+                        "Tipo": e["tipo_inspeccion"],
+                        "Área": e["area"],
+                        "Equipo": e["equipo"],
+                        "Técnico": e["tecnico"],
+                        "Resultado": _badge_resultado(e["resultado"]),
+                        "Ticket": e["ticket_generado_codigo"] or e.get("ticket_codigo") or "-",
+                        "Fotos": len(e.get("fotos") or []),
+                        "Integridad": _badge_integridad(e),
+                    }
+                    for e in execs_f
+                ])
+                st.dataframe(df_hist, use_container_width=True, hide_index=True)
+
+                st.markdown("**🔎 Detalle, Descarga PDF Oficial y Control de Edición (Auditoría)**")
+                for e in execs_f[:25]:
+                    eid = e["id"]
+                    tkt_tag = f" • 🎫 {e['ticket_generado_codigo']}" if e.get("ticket_generado_codigo") else ""
+                    hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
+                    with st.expander(hdr_e, expanded=False):
+                        d1, d2 = st.columns([2.2, 1.1])
+                        with d1:
+                            st.markdown(
+                                f"**Hoja:** {e['titulo_checklist']} &nbsp;|&nbsp; **Área:** {e['area']} "
+                                f"&nbsp;|&nbsp; **Técnico:** {e['tecnico']} &nbsp;|&nbsp; **Firma:** `{e['firma_digital']}`"
+                            )
+                            if e.get("observaciones"):
+                                st.caption(f"📝 **Observaciones:** {e['observaciones']}")
+                        with d2:
+                            st.download_button(
+                                f"📥 Descargar PDF (v{e['version_num']})",
+                                data=build_inspeccion_pdf(e, cfg=cfg),
+                                file_name=f"Inspeccion_{eid}_{e['equipo'].replace(' ', '_')}_v{e['version_num']}.pdf",
+                                mime="application/pdf",
+                                type="primary",
+                                use_container_width=True,
+                                key=f"ih_dl_pdf_{eid}",
+                            )
+
+                        # Puntos de inspección
+                        df_p = pd.DataFrame([
+                            {"#": i + 1, "Punto": r.get("tarea", ""), "Estado": r.get("estado", "OK"), "Nota / Medición": r.get("nota") or "-"}
+                            for i, r in enumerate(e.get("respuestas") or [])
+                        ])
+                        if not df_p.empty:
+                            st.dataframe(df_p, use_container_width=True, hide_index=True)
+
+                        # Fotos adjuntas
+                        fotos_e = e.get("fotos") or []
+                        if fotos_e:
+                            fcols = st.columns(len(fotos_e))
+                            for fi, fobj in enumerate(fotos_e):
+                                uri = fobj.get("data_uri") if isinstance(fobj, dict) else str(fobj)
+                                cap = fobj.get("caption", f"Foto {fi+1}") if isinstance(fobj, dict) else f"Foto {fi+1}"
+                                raw_b = _decode_data_uri(uri)
+                                if raw_b:
+                                    fcols[fi].image(raw_b, caption=cap, use_container_width=True)
+
+                        # Historial de modificaciones
+                        if e.get("historial_ediciones"):
+                            st.markdown("**🛡️ Rastro de Auditoría (Correcciones Autorizadas):**")
+                            for he in e["historial_ediciones"]:
+                                st.caption(
+                                    f"• **v{he.get('version')}** ({he.get('fecha_correccion')}) — Corregido por **{he.get('editado_por')}** "
+                                    f"| Autorizado por **{he.get('autorizado_por')}** | Motivo: _{he.get('motivo')}_"
+                                )
+
+                        # Control anti-manipulación (Desbloqueo Admin / Botón Corregir Técnico)
+                        st.divider()
+                        if int(e.get("bloqueado", 1)) == 0:
+                            st.info(
+                                f"🔓 **Edición habilitada** por **{e['edicion_habilitada_por']}** ({e['fecha_habilitacion_edicion']}) — "
+                                f"Motivo: _{e['motivo_edicion']}_"
+                            )
+                            if can_edit:
+                                if st.button("✏️ Abrir y Corregir Ahora", type="primary", key=f"btn_go_corr_{eid}"):
+                                    st.session_state["insp_edit_exec_id"] = eid
+                                    st.rerun()
+                        else:
+                            if is_admin:
+                                u1, u2 = st.columns([2.4, 1.1], vertical_alignment="bottom")
+                                mot_un = u1.text_input(
+                                    "Motivo obligatorio para habilitar edición al técnico",
+                                    placeholder="Ej. Error de digitación en lectura de presión...",
+                                    key=f"mot_unlk_{eid}",
+                                )
+                                if u2.button("🔓 Habilitar Edición", use_container_width=True, key=f"btn_unlk_{eid}"):
+                                    ok_u, msg_u = db_module.habilitar_edicion_inspeccion(eid, (user or {}).get("name", "Admin"), mot_un)
+                                    if ok_u:
+                                        st.session_state["insp_feedback_msg"] = f"🔓 {msg_u}"
+                                        st.rerun()
+                                    else:
+                                        st.error(msg_u)
+                            else:
+                                st.caption("🔒 Documento bloqueado para integridad de auditoría. Si requieres corregir un error, solicita al Administrador que habilite la edición.")
+
+    # =========================================================================
+    # SUB-TAB 3: 🛠️ PLANTILLAS Y DOCUMENTOS DE INSPECCIÓN
+    # =========================================================================
+    if "tpls" in tab_map:
+        with tab_map["tpls"]:
+            tpls_all = db_module.get_checklist_plantillas()
+            st.markdown(f"**📚 Hojas de Inspección y Checklists Configurados ({len(tpls_all)})**")
+            for t in tpls_all:
+                with st.expander(f"[{t['tipo_inspeccion']}] {t['titulo']} — Perfil: `{t['clave_perfil']}` ({len(t['items'])} puntos)", expanded=False):
+                    if t.get("documento_ref"):
+                        st.caption(f"📎 **Documento / Instructivo:** {t['documento_ref']}")
+                    for idx_i, it_txt in enumerate(t["items"], 1):
+                        st.markdown(f"{idx_i}. {it_txt}")
+                    if is_admin:
+                        if st.button("🗑️ Eliminar Plantilla", key=f"del_tpl_insp_{t['id']}"):
+                            db_module.delete_checklist_plantilla(t["id"])
+                            st.session_state["insp_feedback_msg"] = f"🗑️ Plantilla '{t['titulo']}' eliminada."
+                            st.rerun()
+
+            if is_admin:
+                st.divider()
+                st.markdown("**➕ Crear o Actualizar Hoja de Inspección / Checklist**")
+                perfiles = db_module.get_all_perfiles()
+                p_keys = list(perfiles.keys())
+                c1, c2, c3 = st.columns([1.1, 1.1, 1.6])
+                n_tipo = c1.selectbox("Tipo de Inspección *", db_module.TIPOS_INSPECCION_CHECKLIST, key="ntpl_tipo")
+                n_perf = c2.selectbox("Perfil de Equipo *", p_keys, format_func=lambda k: f"{perfiles[k]['icono']} {perfiles[k]['nombre']}", key="ntpl_perf")
+                n_tit = c3.text_input("Título de la Hoja *", placeholder="Ej. Ronda Diaria — Chiller / Sala Limpia", key="ntpl_tit")
+                n_doc = st.text_input("Documento / Instructivo de Referencia (URL o código SOP, opcional)", placeholder="Ej. SOP-MANT-014 / https://...", key="ntpl_doc")
+                n_pts = st.text_area("Puntos de verificación (uno por línea) *", height=130, placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...", key="ntpl_pts")
+                if st.button("💾 Guardar Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
+                    lineas = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
+                    frec_def = "D" if n_tipo == "Inspección Diaria" else ("C" if n_tipo == "Correctivo" else "ALL")
+                    ok_s, msg_s = db_module.save_checklist_plantilla(
+                        n_perf, n_tit, lineas, frecuencia=frec_def, tipo_inspeccion=n_tipo, documento_ref=n_doc
+                    )
+                    if ok_s:
+                        st.session_state["insp_feedback_msg"] = f"✅ {msg_s}"
+                        st.rerun()
+                    else:
+                        st.error(msg_s)
+            else:
+                st.info("🔒 Solo los Administradores pueden crear o eliminar plantillas de inspección.")

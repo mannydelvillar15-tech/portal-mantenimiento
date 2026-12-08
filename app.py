@@ -17,6 +17,7 @@ import modulo_control_personal
 import modulo_control_costos
 import modulo_control_maquinas
 import modulo_guia_herramientas
+import modulo_inspeccion_equipos
 import unicodedata
 import urllib.parse
 
@@ -26,76 +27,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
-
-import plotly.graph_objects as _ec_go
-from streamlit.delta_generator import DeltaGenerator as _ECDeltaGenerator
-
-
-def _ec_extraer_titulo_plotly(figure_or_data):
-    """Extrae el título de cualquier figura Plotly para centrarlo en HTML y ajustar el margen superior."""
-    if not (hasattr(figure_or_data, "layout") and hasattr(figure_or_data, "update_layout")):
-        return None, figure_or_data
-    try:
-        title_obj = getattr(figure_or_data.layout, "title", None)
-        title_txt = getattr(title_obj, "text", None) if title_obj is not None else None
-        if not title_txt or not str(title_txt).strip() or str(title_txt).strip().lower() == "undefined":
-            return None, figure_or_data
-
-        clean_txt = str(title_txt).strip()
-        fig_out = _ec_go.Figure(figure_or_data)
-        fig_out.update_layout(title=None)
-
-        leg = fig_out.layout.legend
-        leg_orient = getattr(leg, "orientation", None)
-        leg_y = getattr(leg, "y", None)
-        has_top_leg = (leg_orient == "h" and (leg_y is None or float(leg_y) >= 0.95))
-        has_ann = bool(getattr(fig_out.layout, "annotations", None))
-        cur_t = getattr(fig_out.layout.margin, "t", None)
-
-        if has_top_leg:
-            new_t = max(48, int(cur_t) - 22) if cur_t is not None else 50
-        elif has_ann:
-            new_t = max(32, int(cur_t) - 24) if cur_t is not None else 36
-        else:
-            new_t = max(18, int(cur_t) - 30) if cur_t is not None else 22
-
-        upd = {"margin": {"t": new_t}}
-        cur_h = getattr(fig_out.layout, "height", None)
-        if cur_h is not None and int(cur_h) >= 260:
-            upd["height"] = max(220, int(cur_h) - 18)
-        fig_out.update_layout(**upd)
-        return clean_txt, fig_out
-    except Exception:
-        return None, figure_or_data
-
-
-if not getattr(st, "_ec_centered_plotly_patched", False):
-    _orig_dg_plotly = _ECDeltaGenerator.plotly_chart
-    _orig_st_plotly = st.plotly_chart
-
-    def _ec_dg_plotly_chart(self, figure_or_data, *args, **kwargs):
-        titulo_html, fig_limpia = _ec_extraer_titulo_plotly(figure_or_data)
-        if titulo_html:
-            self.markdown(
-                f'<div style="text-align:center; font-weight:800; color:#0f294a; '
-                f'font-size:15px; line-height:1.3; margin:2px 0 6px 0;">{titulo_html}</div>',
-                unsafe_allow_html=True,
-            )
-        return _orig_dg_plotly(self, fig_limpia, *args, **kwargs)
-
-    def _ec_st_plotly_chart(figure_or_data, *args, **kwargs):
-        titulo_html, fig_limpia = _ec_extraer_titulo_plotly(figure_or_data)
-        if titulo_html:
-            st.markdown(
-                f'<div style="text-align:center; font-weight:800; color:#0f294a; '
-                f'font-size:15px; line-height:1.3; margin:2px 0 6px 0;">{titulo_html}</div>',
-                unsafe_allow_html=True,
-            )
-        return _orig_st_plotly(fig_limpia, *args, **kwargs)
-
-    _ECDeltaGenerator.plotly_chart = _ec_dg_plotly_chart
-    st.plotly_chart = _ec_st_plotly_chart
-    st._ec_centered_plotly_patched = True
 
 st.markdown("""
     <style>
@@ -546,11 +477,12 @@ SECCIONES_MENU = [
     "🧭 Empieza aquí",
     "🧰 Control de Herramientas",
     "🏢 Control por Sede",
+    "📋 Inspección de Equipos",
 ]
 
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
 ETIQUETAS_MENU = {
-    "🤖 Centro de Autonomía": "📦 Repuestos, Checklists y QR",
+    "🤖 Centro de Autonomía": "📦 Repuestos y QR",
 }
 
 # Organización del menú lateral en 4 bloques lógicos por flujo de trabajo
@@ -562,6 +494,7 @@ GRUPOS_MENU_SIDEBAR = [
         "🚨 Centro de Alarmas",
     ]),
     ("🗓️ Planificación y Ejecución", [
+        "📋 Inspección de Equipos",
         "🗓️ Plan de Mantenimiento",
         "✅ Visor Cumplimiento Prev.",
         "🤖 Centro de Autonomía",
@@ -629,6 +562,11 @@ WIDGETS_POR_PESTANA = [
         ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
         ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
         ("auto_checklists_hist", "📋 Historial y Plantillas de Checklists Digitales PM"),
+    ]),
+    ("📋 Inspección de Equipos", [
+        ("insp_ejecutar", "📱 Realizar Inspección / Checklist (Modo Tablet + Fotos + Auto-Ticket)"),
+        ("insp_historial", "📚 Historial, Auditoría en Tiempo Real y Descarga PDF"),
+        ("insp_plantillas", "🛠️ Plantillas y Documentos de Inspección"),
     ]),
 ]
 
@@ -2726,7 +2664,7 @@ def modal_historial_accesos():
 
             st.markdown("**2. Gráficos, Tablas y Secciones por Pestaña y Departamento** *(control fino)*")
             w_tabs_ui = st.tabs([
-                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "🤖 Autonomía"
+                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "🤖 Autonomía", "📋 Inspección"
             ])
             nuevos_widgets = {}
             for idx_wt, (tab_title, items_w) in enumerate(WIDGETS_POR_PESTANA):
@@ -8470,8 +8408,8 @@ def render_dashboard():
             with st.container(border=True):
                 st.markdown('<div class="ec-donut-marker"></div>', unsafe_allow_html=True)
                 st.markdown(
-                    f'<div style="text-align:center; font-size:1.2rem; font-weight:800; color:#0f294a; margin-bottom:2px;">📊 Relación Mantenimiento</div>'
-                    f'<div style="text-align:center; font-size:0.84rem; color:#475569; margin-bottom:6px;">Distribución de carga de trabajo ({mes_res} - {anio_res})</div>',
+                    f'<div style="font-size:1.2rem; font-weight:800; color:#0f294a; margin-bottom:2px;">📊 Relación Mantenimiento</div>'
+                    f'<div style="font-size:0.84rem; color:#475569; margin-bottom:6px;">Distribución de carga de trabajo ({mes_res} - {anio_res})</div>',
                     unsafe_allow_html=True
                 )
                 st.plotly_chart(
@@ -9934,6 +9872,15 @@ def render_dashboard():
     elif seccion_activa == SECCIONES_MENU[16]:
         modulo_guia_herramientas.render_control_por_sede_tab(
             db, logic, charts_module=charts, is_admin=is_admin, user=user,
+        )
+
+    # ==========================================================
+    # PESTAÑA 18: INSPECCIÓN DE EQUIPOS Y CHECKLISTS DIGITALES
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[17]:
+        modulo_inspeccion_equipos.render_inspeccion_equipos_tab(
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets,
+            user=user, w_perm=w_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
         )
 
 
