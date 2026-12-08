@@ -2300,20 +2300,25 @@ def modal_gestion_activos():
         )
 
         if st.button("➕ Agregar Técnico al Equipo", type="primary", use_container_width=True, key="btn_add_tec_planta"):
-            ok_t, msg_t = db.save_tecnico_planta(
-                new_t_nom,
-                new_t_esp,
-                new_t_tur,
-                activo=1,
-                codigo_empleado=new_t_cod,
-                usuario_vinculado=new_t_usr,
-            )
-            if ok_t:
-                st.session_state["reset_add_tec_form"] = True
-                st.session_state["master_edit_msg"] = f"✅ {msg_t}"
-                st.rerun()
+            if not (new_t_nom or "").strip():
+                st.error("Ingresa el nombre del técnico.")
+            elif not (new_t_cod or "").strip():
+                st.error("Ingresa el Código de Empleado para identificar de forma única al técnico.")
             else:
-                st.error(msg_t)
+                ok_t, msg_t = db.save_tecnico_planta(
+                    new_t_nom,
+                    new_t_esp,
+                    new_t_tur,
+                    activo=1,
+                    codigo_empleado=new_t_cod,
+                    usuario_vinculado=new_t_usr,
+                )
+                if ok_t:
+                    st.session_state["reset_add_tec_form"] = True
+                    st.session_state["master_edit_msg"] = f"✅ {msg_t}"
+                    st.rerun()
+                else:
+                    st.error(f"⚠️ {msg_t}")
 
         st.divider()
         tecs_all = db.get_tecnicos_planta(solo_activos=False)
