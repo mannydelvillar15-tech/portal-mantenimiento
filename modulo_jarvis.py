@@ -28,8 +28,8 @@ import streamlit.components.v1 as components
 
 DEFAULT_GEMINI_MODELS = [
     "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
 ]
 
 
@@ -1066,6 +1066,7 @@ def ejecutar_turno_jarvis(
         if active_model is None:
             resp_ok = False
             resp_data = None
+            first_non_404_err = ""
             for m_cand in models_chain:
                 ok_c, data_c = _llamar_gemini_rest(api_key, m_cand, payload)
                 if ok_c:
@@ -1074,14 +1075,18 @@ def ejecutar_turno_jarvis(
                     resp_ok = True
                     resp_data = data_c
                     break
-                last_err = str(data_c)
+                err_s = f"[{m_cand}] {data_c}"
+                last_err = err_s
+                if "HTTP 404" not in str(data_c) and not first_non_404_err:
+                    first_non_404_err = err_s
                 # Si es error de autenticación/clave inválida, no reintentar otros modelos
-                if "HTTP 400" in last_err and "API_KEY_INVALID" in last_err.upper():
+                if "HTTP 400" in str(data_c) and "API_KEY_INVALID" in str(data_c).upper():
                     break
-                if "HTTP 401" in last_err or "HTTP 403" in last_err:
+                if "HTTP 401" in str(data_c) or "HTTP 403" in str(data_c):
                     break
             if not resp_ok:
-                return {"ok": False, "texto": "", "modelo": modelo_usado, "tools_usadas": tools_usadas, "error": last_err}
+                final_err = first_non_404_err or last_err
+                return {"ok": False, "texto": "", "modelo": modelo_usado, "tools_usadas": tools_usadas, "error": final_err}
         else:
             resp_ok, resp_data = _llamar_gemini_rest(api_key, active_model, payload)
             if not resp_ok:
