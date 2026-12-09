@@ -2249,6 +2249,21 @@ def _render_jarvis_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
             d_acc = pc2.multiselect("Pueden ejecutar acciones (Tickets/RCA/Horóm.)", deptos_all, default=[x for x in (jcfg.get("deptos_acciones") or ["Mantenimiento"]) if x in deptos_all], key="jcfg_dacc")
             d_cos = pc3.multiselect("Pueden consultar Costos/Presupuesto", deptos_all, default=[x for x in (jcfg.get("deptos_costos") or ["Mantenimiento"]) if x in deptos_all], key="jcfg_dcos")
 
+            st.markdown("**🗣️ Palabra de Activación por Voz (Wake Word)**")
+            wc1, wc2 = st.columns([1.0, 1.8])
+            w_word = wc1.text_input(
+                "Palabra principal",
+                value=str(jcfg.get("wake_word") or "Beta"),
+                help="Palabra que dices para activar al asistente desde cualquier pestaña (ej. Beta, Central, Asistente).",
+                key="jcfg_wword",
+            )
+            w_aliases = wc2.text_input(
+                "Alias fonéticos opcionales (separados por coma)",
+                value=str(jcfg.get("wake_aliases") or "veta, asistente, jarvis"),
+                help="Palabras alternativas o equivalentes fonéticos que también activan al asistente.",
+                key="jcfg_waliases",
+            )
+
             st.markdown("**💾 Límite Estricto de Memoria Persistente en Base de Datos**")
             hc1, hc2 = st.columns([1.2, 1.4])
             h_on = hc1.checkbox("Guardar conversaciones en BD (persistente al recargar)", value=bool(jcfg.get("historial_activo", True)), key="jcfg_hon")
@@ -2272,6 +2287,8 @@ def _render_jarvis_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
                     "deptos_costos": d_cos,
                     "historial_activo": bool(h_on),
                     "historial_max_registros": int(h_cap),
+                    "wake_word": (w_word or "Beta").strip() or "Beta",
+                    "wake_aliases": (w_aliases or "").strip(),
                 })
                 st.session_state["jarvis_cfg_msg"] = f"✅ Configuración guardada (límite de historial ajustado a {int(h_cap)} mensajes con auto-purga)."
                 st.rerun()
@@ -2890,7 +2907,7 @@ def render_jarvis_tab(
 # 5. ESCUCHA GLOBAL CONTINUA ("JARVIS" WAKE WORD ESTILO ALEXA EN TODA LA APP)
 # ==============================================================================
 
-def _inject_jarvis_wake_word_js(activo: bool) -> None:
+def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
     """
     Mantiene un escucha continuo de Web Speech API (SpeechRecognition) en window.parent
     optimizado para español (es-ES) con detección instantánea de 'JARVIS':
@@ -2900,6 +2917,21 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
     - Píldora interactiva: hacer clic en ella activa 'Te escucho...' manualmente al instante.
     - Control anti-eco: ignora captura mientras JARVIS está hablando.
     """
+    import unicodedata as _ud_w
+    jc = jcfg or {}
+    wake_main = str(jc.get("wake_word") or "Beta").strip() or "Beta"
+    aliases_raw = str(jc.get("wake_aliases") or "veta, asistente, jarvis")
+    terms_raw = [wake_main] + [x.strip() for x in aliases_raw.split(",") if x.strip()]
+    terms_norm = []
+    for t_w in terms_raw:
+        tn = "".join(c for c in _ud_w.normalize("NFD", t_w.lower()) if _ud_w.category(c) != "Mn")
+        tn = re.sub(r"\s+", r"\s+", re.escape(tn.strip()))
+        if tn and tn not in terms_norm:
+            terms_norm.append(tn)
+    if not terms_norm:
+        terms_norm = ["beta", "veta"]
+    wake_pattern_js = json.dumps(r"\b(" + "|".join(terms_norm) + r")\b[,.:;!?\s-]*(.*)", ensure_ascii=False)
+    wake_lbl_js = json.dumps(wake_main, ensure_ascii=False)
     activo_js = "true" if activo else "false"
     components.html(f"""
     <script>
@@ -2908,6 +2940,8 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             var W = window.parent || window;
             var D = W.document;
             var ENABLED = {activo_js};
+            var WAKE_LABEL = {wake_lbl_js};
+            var WAKE_PATTERN = {wake_pattern_js};
 
             function setPill(state, text) {{
                 var pill = D.getElementById("ec-jarvis-wake-pill");
@@ -2933,7 +2967,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                         if (W.__ecJarvisWake && W.__ecJarvisWake.enabled) {{
                             W.__ecJarvisWake.armedUntil = Date.now() + 11000;
                             playWakeChime();
-                            setPill("armed", "💠 JARVIS: Te escucho...");
+                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
                         }}
                     }};
                     D.body.appendChild(pill);
@@ -2971,7 +3005,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                 if (!clean) return;
                 var inp = D.querySelector('.st-key-jarvis_global_wake_bridge input');
                 if (!inp) return;
-                setPill("sending", "💠 JARVIS: Procesando...");
+                setPill("sending", "💠 " + WAKE_LABEL + ": Procesando...");
                 var payload = String(Date.now()) + "||" + clean;
                 var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
                 nativeSetter.call(inp, payload);
@@ -2982,7 +3016,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                 }}));
                 setTimeout(function() {{
                     if (W.__ecJarvisWake && W.__ecJarvisWake.enabled) {{
-                        setPill("listening", "🎙️ JARVIS Atento");
+                        setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
                     }}
                 }}, 2500);
             }}
@@ -3025,8 +3059,9 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             st.enabled = true;
 
             if (st.running && st.rec) {{
+                st.wakeRe = new RegExp(WAKE_PATTERN, "i");
                 setPill(Date.now() < st.armedUntil ? "armed" : "listening",
-                        Date.now() < st.armedUntil ? "💠 JARVIS: Te escucho..." : "🎙️ JARVIS Atento");
+                        Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
                 return;
             }}
 
@@ -3037,13 +3072,14 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             rec.maxAlternatives = 3;
             st.rec = rec;
 
-            // Variantes fonéticas frecuentes de "JARVIS" en reconocimiento en español + alias "asistente"
-            var wakeRe = /\b(jarvis|yarvis|harvis|jarbis|yarbis|charvis|garvis|jarvi|yarvi|yaris|harvey|djarvis|gervis|jervis|arvis|larvis|marvis|yarbi|harbi|asistente)\b[,.:;!?\\s-]*(.*)/i;
+            // Patrón dinámico configurable desde Admin (por defecto: Beta + alias fonéticos)
+            var wakeRe = new RegExp(WAKE_PATTERN, "i");
+            st.wakeRe = wakeRe;
 
             function findWakeMatch(resItem) {{
                 for (var a = 0; a < resItem.length; a++) {{
                     var raw = (resItem[a].transcript || "").trim();
-                    var m = normText(raw).match(wakeRe);
+                    var m = normText(raw).match(st.wakeRe || wakeRe);
                     if (m) {{
                         return {{ raw: raw, after: (m[2] || "").trim() }};
                     }}
@@ -3054,7 +3090,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             rec.onstart = function() {{
                 st.running = true;
                 setPill(Date.now() < st.armedUntil ? "armed" : "listening",
-                        Date.now() < st.armedUntil ? "💠 JARVIS: Te escucho..." : "🎙️ JARVIS Atento");
+                        Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
             }};
 
             rec.onresult = function(event) {{
@@ -3080,7 +3116,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                                 st.lastChimeAt = now;
                                 playWakeChime();
                             }}
-                            setPill("armed", "💠 JARVIS: Te escucho...");
+                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
                         }}
                         continue;
                     }}
@@ -3104,12 +3140,21 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                                 st.lastChimeAt = now;
                                 playWakeChime();
                             }}
-                            setPill("armed", "💠 JARVIS: Te escucho...");
+                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
                         }}
                     }} else if (now < st.armedUntil) {{
                         st.armedUntil = 0;
                         st.lastSentAt = now;
                         dispatchToStreamlit(bestTranscript);
+                    }} else {{
+                        // Mostrar brevemente qué transcribió el navegador para diagnosticar si dijo JARVIS
+                        var prevTxt = bestTranscript.length > 22 ? bestTranscript.slice(0, 22) + "…" : bestTranscript;
+                        setPill("listening", '🎙️ Oí: "' + prevTxt + '"');
+                        setTimeout(function() {{
+                            if (W.__ecJarvisWake && W.__ecJarvisWake.enabled && Date.now() >= W.__ecJarvisWake.armedUntil) {{
+                                setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
+                            }}
+                        }}, 2200);
                     }}
                 }}
             }};
@@ -3140,7 +3185,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                         try {{ st.rec.start(); }} catch (eW) {{}}
                     }} else if (st.armedUntil > 0 && Date.now() >= st.armedUntil) {{
                         st.armedUntil = 0;
-                        setPill("listening", "🎙️ JARVIS Atento");
+                        setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
                     }}
                 }}, 2500);
             }}
@@ -3157,14 +3202,15 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
 def render_jarvis_sidebar_control() -> None:
     """Renderiza el interruptor 'JARVIS Siempre Activo' en la barra lateral."""
     st.session_state.setdefault("jarvis_always_listening", False)
+    w_lbl = str(st.session_state.get("jarvis_wake_word_lbl") or "Beta").strip() or "Beta"
     st.divider()
     activo = st.toggle(
         "🎙️ JARVIS Siempre Activo",
         key="jarvis_always_listening",
-        help="Mantiene el micrófono escuchando en cualquier pestaña. Di 'JARVIS' seguido de tu consulta o comando (recomendado en Chrome/Edge).",
+        help=f"Mantiene el micrófono escuchando en cualquier pestaña. Di '{w_lbl}' seguido de tu consulta o comando (recomendado en Chrome/Edge).",
     )
     if activo:
-        st.caption('💠 Di **"JARVIS, ..."** en cualquier pestaña.')
+        st.caption(f'💠 Di **"{w_lbl}, ..."** en cualquier pestaña.')
 
 
 def render_jarvis_global_overlay(
@@ -3219,7 +3265,8 @@ def render_jarvis_global_overlay(
         raw_bridge = ""
 
     # Inyectar (o detener) el motor de reconocimiento continuo
-    _inject_jarvis_wake_word_js(activo)
+    st.session_state["jarvis_wake_word_lbl"] = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
+    _inject_jarvis_wake_word_js(activo, jcfg=jcfg)
 
     # Procesar nuevo comando recibido por voz ("TIMESTAMP||COMANDO")
     if activo and raw_bridge and "||" in raw_bridge:

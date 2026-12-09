@@ -12535,6 +12535,8 @@ DEFAULT_JARVIS_CONFIG = {
     "deptos_costos": ["Mantenimiento"],
     "historial_activo": True,
     "historial_max_registros": 100,
+    "wake_word": "Beta",
+    "wake_aliases": "veta, asistente, jarvis",
 }
 
 
@@ -12560,6 +12562,8 @@ def get_jarvis_config(cfg=None):
         val_l = out.get(lk)
         if not isinstance(val_l, list):
             out[lk] = list(DEFAULT_JARVIS_CONFIG[lk])
+    out["wake_word"] = str(out.get("wake_word") or "Beta").strip() or "Beta"
+    out["wake_aliases"] = str(out.get("wake_aliases") or "veta, asistente, jarvis").strip()
     return out
 
 
