@@ -27,6 +27,27 @@ import streamlit as st
 
 
 ESTADOS_PUNTO = ["OK", "Observación", "Falla", "N/A"]
+ESTADOS_PUNTO_OFFLINE = ["— Verificar —", "OK", "Observación", "Falla", "N/A"]
+
+ORIGEN_PUNTO_LABELS = {
+    "AUTO_IOT": "📡 IoT Auto",
+    "AUTO_CON_OBS_TECNICO": "📡 IoT + Contraste",
+    "AUTO_CORREGIDO_TECNICO": "⚠️ Corregido Téc.",
+    "AUDITADO_IOT": "🔄 Auditado IoT",
+    "RESPALDO_OFFLINE": "🟠 Resp. Offline",
+    "SIN_SENSOR": "👤 Manual (Sin sensor)",
+    "MANUAL": "👤 Manual",
+}
+
+ORIGEN_PUNTO_PDF = {
+    "AUTO_IOT": "IoT Auto",
+    "AUTO_CON_OBS_TECNICO": "IoT + Contraste",
+    "AUTO_CORREGIDO_TECNICO": "Corregido Téc.",
+    "AUDITADO_IOT": "Auditado IoT",
+    "RESPALDO_OFFLINE": "Resp. Offline",
+    "SIN_SENSOR": "Manual",
+    "MANUAL": "Manual",
+}
 
 FRECUENCIAS_PM_OPTS = ["ALL", "W", "M", "B", "T", "S", "A"]
 FRECUENCIAS_PM_LABELS = {
@@ -106,10 +127,12 @@ def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
     logo_bytes = _decode_data_uri((cfg or {}).get("logo_data", ""))
     ver_num = int(rec.get("version_num") or 1)
     bloq_txt = "CERRADO / BLOQUEADO" if int(rec.get("bloqueado", 1)) == 1 else "HABILITADO PARA CORRECCIÓN"
+    orig_exec_lbl = str(rec.get("origen_ejecucion") or "Manual")
     hdr_left = [
         Paragraph(f"<b>REGISTRO DE {html.escape(str(rec.get('tipo_inspeccion', 'INSPECCIÓN')).upper())} #{rec.get('id', '')}</b>", st_title),
         Paragraph(
             f"{html.escape(str(rec.get('titulo_checklist', 'Checklist Digital')))} &nbsp;|&nbsp; "
+            f"Modo: <b>{html.escape(orig_exec_lbl)}</b> &nbsp;|&nbsp; "
             f"Versión: <b>v{ver_num}</b> &nbsp;|&nbsp; Estado: <b>{bloq_txt}</b>",
             st_sub,
         ),
@@ -151,13 +174,14 @@ def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
     story.append(t_meta)
     story.append(Spacer(1, 4 * mm))
 
-    # Puntos de inspección
+    # Puntos de inspección (con columna de Origen: IoT Auto / Contraste / Resp. Offline / Manual)
     story.append(Paragraph("1. Puntos de Inspección y Verificación", st_sec))
     pts_data = [[
         Paragraph("<b>#</b>", st_cell),
         Paragraph("<b>Punto de Verificación</b>", st_cell),
+        Paragraph("<b>Origen</b>", st_cell),
         Paragraph("<b>Estado</b>", st_cell),
-        Paragraph("<b>Medición / Observación</b>", st_cell),
+        Paragraph("<b>Medición / Contraste Técnico</b>", st_cell),
     ]]
     row_styles = [
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f294a")),
@@ -169,6 +193,8 @@ def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
     ]
     for idx_r, resp in enumerate(rec.get("respuestas") or [], start=1):
         est = str(resp.get("estado") or "OK")
+        orig_k = str(resp.get("origen_punto") or "MANUAL")
+        orig_txt = ORIGEN_PUNTO_PDF.get(orig_k, "Manual")
         est_bg = colors.HexColor("#dcfce7") if est == "OK" else (
             colors.HexColor("#fef3c7") if est == "Observación" else (
                 colors.HexColor("#fee2e2") if est == "Falla" else colors.HexColor("#f1f5f9")
@@ -177,12 +203,17 @@ def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
         pts_data.append([
             Paragraph(str(idx_r), st_cell),
             Paragraph(html.escape(str(resp.get("tarea", ""))), st_cell),
+            Paragraph(html.escape(orig_txt), st_small),
             Paragraph(f"<b>{html.escape(est)}</b>", st_cell),
             Paragraph(html.escape(str(resp.get("nota") or "-")), st_cell),
         ])
-        row_styles.append(("BACKGROUND", (2, idx_r), (2, idx_r), est_bg))
+        row_styles.append(("BACKGROUND", (3, idx_r), (3, idx_r), est_bg))
+        if orig_k in ("AUTO_CORREGIDO_TECNICO", "RESPALDO_OFFLINE"):
+            row_styles.append(("BACKGROUND", (2, idx_r), (2, idx_r), colors.HexColor("#fef3c7")))
+        elif orig_k in ("AUTO_IOT", "AUTO_CON_OBS_TECNICO", "AUDITADO_IOT"):
+            row_styles.append(("BACKGROUND", (2, idx_r), (2, idx_r), colors.HexColor("#e0f2fe")))
 
-    t_pts = Table(pts_data, colWidths=[10 * mm, 92 * mm, 26 * mm, 52 * mm], repeatRows=1)
+    t_pts = Table(pts_data, colWidths=[8 * mm, 76 * mm, 24 * mm, 22 * mm, 50 * mm], repeatRows=1)
     t_pts.setStyle(TableStyle(row_styles))
     story.append(t_pts)
 
@@ -211,6 +242,35 @@ def build_inspeccion_pdf(rec: dict, cfg: dict | None = None) -> bytes:
             t_img = Table([img_cells], colWidths=[88 * mm] * len(img_cells))
             t_img.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (0, 0), (-1, -1), "CENTER")]))
             story.append(t_img)
+
+    # Trazabilidad de Sensores IoT (si se realizó en modo Híbrido IoT)
+    traz_iot = rec.get("trazabilidad_iot") or []
+    if traz_iot:
+        story.append(Spacer(1, 4 * mm))
+        story.append(Paragraph("Trazabilidad de Sensores Energy & Control IoT", st_sec))
+        iot_rows = [[
+            Paragraph("<b>Baliza / Nodo</b>", st_small),
+            Paragraph("<b>Hardware</b>", st_small),
+            Paragraph("<b>Estado</b>", st_small),
+            Paragraph("<b>Trama #</b>", st_small),
+            Paragraph("<b>Hora / Antigüedad</b>", st_small),
+        ]]
+        for s_t in traz_iot:
+            iot_rows.append([
+                Paragraph(html.escape(str(s_t.get("baliza_id", "-"))), st_small),
+                Paragraph(html.escape(str(s_t.get("hardware", "-"))), st_small),
+                Paragraph(f"<b>{html.escape(str(s_t.get('estado', '-')))}</b>", st_small),
+                Paragraph(html.escape(str(s_t.get("trama_id") or "-")), st_small),
+                Paragraph(html.escape(f"{s_t.get('hora_trama') or '-'} ({s_t.get('antiguedad') or '-'})"), st_small),
+            ])
+        t_iot = Table(iot_rows, colWidths=[38 * mm, 42 * mm, 26 * mm, 20 * mm, 54 * mm])
+        t_iot.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e0f2fe")),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        story.append(t_iot)
 
     # Rastro de auditoría de modificaciones (ALCOA+ / GMP)
     hist_ed = rec.get("historial_ediciones") or []
@@ -311,13 +371,15 @@ def _render_expander_inspeccion(
     key_prefix: str = "ih",
 ) -> None:
     eid = e["id"]
+    orig_e = str(e.get("origen_ejecucion") or "Manual")
+    orig_badge = "📡 Híbrida IoT" if "híbrida" in orig_e.lower() or "autónoma" in orig_e.lower() else "📝 Manual"
     tkt_tag = f" • 🎫 {e['ticket_generado_codigo']}" if e.get("ticket_generado_codigo") else ""
-    hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
+    hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {orig_badge} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
     with st.expander(hdr_e, expanded=False):
         d1, d2 = st.columns([2.2, 1.1])
         with d1:
             st.markdown(
-                f"**Hoja:** {e['titulo_checklist']} &nbsp;|&nbsp; **Área:** {e['area']} "
+                f"**Hoja:** {e['titulo_checklist']} &nbsp;|&nbsp; **Modo:** {orig_badge} &nbsp;|&nbsp; **Área:** {e['area']} "
                 f"&nbsp;|&nbsp; **Técnico:** {e['tecnico']} &nbsp;|&nbsp; **Firma:** `{e['firma_digital']}`"
             )
             if e.get("observaciones"):
@@ -334,11 +396,25 @@ def _render_expander_inspeccion(
             )
 
         df_p = pd.DataFrame([
-            {"#": i + 1, "Punto": r.get("tarea", ""), "Estado": r.get("estado", "OK"), "Nota / Medición": r.get("nota") or "-"}
+            {
+                "#": i + 1,
+                "Punto": r.get("tarea", ""),
+                "Origen": ORIGEN_PUNTO_LABELS.get(str(r.get("origen_punto") or "MANUAL"), "👤 Manual"),
+                "Estado": r.get("estado", "OK"),
+                "Medición / Contraste Técnico": r.get("nota") or "-",
+            }
             for i, r in enumerate(e.get("respuestas") or [])
         ])
         if not df_p.empty:
             st.dataframe(df_p, use_container_width=True, hide_index=True)
+
+        traz_e = e.get("trazabilidad_iot") or []
+        if traz_e:
+            chips_s = " &nbsp;•&nbsp; ".join(
+                f"`{s.get('baliza_id')}` ({s.get('estado')} • trama #{s.get('trama_id') or '-'} • {s.get('antiguedad') or '-'})"
+                for s in traz_e
+            )
+            st.caption(f"📡 **Sensores consultados:** {chips_s}")
 
         fotos_e = e.get("fotos") or []
         if fotos_e:
@@ -385,6 +461,99 @@ def _render_expander_inspeccion(
                         st.error(msg_u)
             else:
                 st.caption("🔒 Documento bloqueado para integridad de auditoría. Si requieres corregir un error, solicita al Administrador que habilite la edición.")
+
+
+def _render_editor_reglas_iot(
+    items_lista: list[str],
+    reglas_iniciales: list[dict] | None,
+    key_prefix: str,
+    db_module,
+) -> list[dict]:
+    """
+    Editor visual por punto para vincular líneas del checklist a métricas en vivo de Energy & Control IoT.
+    Permite elegir Modo (Manual / Automático IoT / Auditado IoT), Métrica y si hereda umbrales del perfil.
+    """
+    modos_keys = list(db_module.MODOS_PUNTO_CHECKLIST.keys())
+    metricas_keys = list(db_module.METRICAS_IOT_CHECKLIST.keys())
+    reglas_map = {int(r["idx"]): r for r in (reglas_iniciales or []) if isinstance(r, dict) and "idx" in r}
+
+    reglas_out = []
+    if not items_lista:
+        st.caption("Escribe al menos un punto de verificación arriba para configurar reglas IoT.")
+        return []
+
+    st.caption(
+        "Vincula cada punto a un sensor **Energy & Control** (Baliza Rev. 2.1, EC-Air, EC-Hydro, EC-Dose o EC-Diff). "
+        "Si un punto queda en **👤 Manual**, siempre lo responderá el técnico en sitio. "
+        "Si un sensor vinculado está **OFFLINE**, el portal exigirá verificación manual automáticamente."
+    )
+    for idx_i, tarea_txt in enumerate(items_lista):
+        r_prev = reglas_map.get(idx_i, {})
+        prev_modo = r_prev.get("modo", "manual")
+        if prev_modo not in modos_keys:
+            prev_modo = "manual"
+        prev_met = r_prev.get("metrica", "")
+        if prev_met not in metricas_keys:
+            prev_met = ""
+        prev_usar_p = bool(r_prev.get("usar_umbrales_perfil", True))
+        prev_u = r_prev.get("umbrales_custom") or {}
+
+        c_t, c_m, c_v = st.columns([2.0, 1.35, 1.95], vertical_alignment="center")
+        resumen_t = (tarea_txt[:78] + "…") if len(tarea_txt) > 78 else tarea_txt
+        c_t.markdown(f"<span style='font-size:12.5px; color:#0f172a;'><b>{idx_i + 1}.</b> {html.escape(resumen_t)}</span>", unsafe_allow_html=True)
+        sel_modo = c_m.selectbox(
+            "Modo",
+            modos_keys,
+            index=modos_keys.index(prev_modo),
+            format_func=lambda k: db_module.MODOS_PUNTO_CHECKLIST[k],
+            label_visibility="collapsed",
+            key=f"{key_prefix}_modo_{idx_i}",
+        )
+        if sel_modo == "manual":
+            c_v.caption("Evaluación 100% manual en sitio")
+            sel_met = ""
+            usar_p = True
+            u_cust = {}
+        else:
+            sel_met = c_v.selectbox(
+                "Métrica IoT",
+                metricas_keys,
+                index=metricas_keys.index(prev_met) if prev_met in metricas_keys else 0,
+                format_func=lambda k: db_module.METRICAS_IOT_CHECKLIST[k],
+                label_visibility="collapsed",
+                key=f"{key_prefix}_met_{idx_i}",
+            )
+            u_cust = {}
+            usar_p = True
+            if sel_met:
+                u1, u2, u3, u4, u5 = st.columns([1.45, 0.8, 0.8, 0.8, 0.8], vertical_alignment="center")
+                usar_p = u1.checkbox(
+                    "Usar umbrales del perfil",
+                    value=prev_usar_p,
+                    key=f"{key_prefix}_up_{idx_i}",
+                    help="Hereda automáticamente los rangos de advertencia y alarma del perfil del equipo.",
+                )
+                if not usar_p:
+                    v_min_ok = u2.text_input("Mín OK", value="" if prev_u.get("min_ok") is None else str(prev_u["min_ok"]), placeholder="opc.", key=f"{key_prefix}_minok_{idx_i}").strip()
+                    v_max_ok = u3.text_input("Máx OK", value="" if prev_u.get("max_ok") is None else str(prev_u["max_ok"]), placeholder="opc.", key=f"{key_prefix}_maxok_{idx_i}").strip()
+                    v_min_ob = u4.text_input("Mín Falla", value="" if prev_u.get("min_obs") is None else str(prev_u["min_obs"]), placeholder="opc.", key=f"{key_prefix}_minob_{idx_i}").strip()
+                    v_max_ob = u5.text_input("Máx Falla", value="" if prev_u.get("max_obs") is None else str(prev_u["max_obs"]), placeholder="opc.", key=f"{key_prefix}_maxob_{idx_i}").strip()
+                    for k_u, raw_u in (("min_ok", v_min_ok), ("max_ok", v_max_ok), ("min_obs", v_min_ob), ("max_obs", v_max_ob)):
+                        if raw_u:
+                            try:
+                                u_cust[k_u] = float(raw_u.replace(",", "."))
+                            except Exception:
+                                pass
+
+        if sel_modo != "manual" and sel_met:
+            reglas_out.append({
+                "idx": idx_i,
+                "modo": sel_modo,
+                "metrica": sel_met,
+                "usar_umbrales_perfil": bool(usar_p),
+                "umbrales_custom": u_cust,
+            })
+    return reglas_out
 
 
 def render_inspeccion_equipos_tab(
@@ -630,20 +799,300 @@ def render_inspeccion_equipos_tab(
                         if tpl_cur.get("documento_ref"):
                             st.info(f"📎 **Documento / Instructivo de referencia:** {tpl_cur['documento_ref']}")
 
-                        # Lista de verificación (diseño limpio para tablet)
-                        with st.container(border=True):
-                            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                            st.markdown(f"**2. Puntos de Verificación — {tpl_cur['titulo']}**")
-                            respuestas_form = []
-                            n_fallas_live = 0
-                            for idx_p, tarea in enumerate(tpl_cur.get("items") or []):
-                                pc1, pc2, pc3 = st.columns([2.4, 1.15, 1.35], vertical_alignment="center")
-                                pc1.markdown(f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>", unsafe_allow_html=True)
-                                est_p = pc2.selectbox("Estado", ESTADOS_PUNTO, label_visibility="collapsed", key=f"insp_pt_st_{tpl_cur['id']}_{idx_p}")
-                                if est_p == "Falla":
-                                    n_fallas_live += 1
-                                nota_p = pc3.text_input("Medición / Nota", placeholder="Ej. 6.5 bar / 54 °C / Fuga...", label_visibility="collapsed", key=f"insp_pt_nt_{tpl_cur['id']}_{idx_p}")
-                                respuestas_form.append({"tarea": tarea, "estado": est_p, "nota": nota_p.strip()})
+                        # Modo de ejecución: Híbrida Autónoma (IoT) vs. Manual Tradicional
+                        hib_cfg = db_module.get_inspeccion_hibrida_config(cfg)
+                        hib_habilitada_empresa = bool(hib_cfg.get("habilitada", True))
+                        permitir_contraste = bool(hib_cfg.get("permitir_contraste_tecnico", True))
+                        reglas_tpl_cur = tpl_cur.get("reglas_iot") or []
+
+                        usar_hibrida_ahora = False
+                        ev_hib = None
+                        if hib_habilitada_empresa:
+                            mh1, mh2 = st.columns([2.2, 1.1], vertical_alignment="center")
+                            idx_mod_def = 0 if hib_cfg.get("modo_default_tablet", "hibrida") == "hibrida" else 1
+                            sel_modo_insp = mh1.radio(
+                                "Modo de Inspección para esta Hoja",
+                                ["hibrida", "manual"],
+                                index=idx_mod_def,
+                                format_func=lambda k: "📡 Híbrida Autónoma (Sensores Energy & Control + Contraste Técnico)" if k == "hibrida" else "📝 Manual Tradicional (Sin sensores IoT)",
+                                horizontal=True,
+                                key=f"insp_modo_exec_{tpl_cur['id']}_{eq_uid}",
+                            )
+                            if sel_modo_insp == "hibrida":
+                                usar_hibrida_ahora = True
+                                if mh2.button("🔄 Actualizar lecturas IoT", use_container_width=True, key=f"btn_ref_iot_{tpl_cur['id']}_{eq_uid}"):
+                                    st.rerun()
+
+                        respuestas_form = []
+                        n_fallas_live = 0
+                        pendientes_offline_idx = []
+                        discrepancias_sin_nota_idx = []
+                        trazabilidad_iot_guardar = []
+                        origen_exec_guardar = "Manual"
+
+                        if usar_hibrida_ahora:
+                            ev_hib = db_module.evaluar_checklist_hibrido_equipo(
+                                sel_area, eq_sel_obj["nombre"], eq_sel_obj.get("codigo", ""), tpl_cur
+                            )
+
+                        # Si está en Híbrida pero el equipo no tiene sensores (o la plantilla no tiene reglas IoT), operar limpio en Manual
+                        if usar_hibrida_ahora and ev_hib and ev_hib["tiene_sensores"] and len(reglas_tpl_cur) > 0:
+                            trazabilidad_iot_guardar = ev_hib.get("trazabilidad_iot") or []
+                            res_h = ev_hib["resumen"]
+                            if res_h["auto_total"] > 0 or res_h["auditados"] > 0 or res_h["offline_fallback"] > 0:
+                                origen_exec_guardar = "Híbrida IoT"
+
+                            # Panel compacto de estado de sensores vinculados
+                            with st.container(border=True):
+                                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                                chips_hw = []
+                                for s_e in ev_hib["sensores"]:
+                                    ic_st = "🟢" if s_e["en_linea"] else "🔴"
+                                    lbl_st = f"EN LÍNEA ({s_e['texto_edad']})" if s_e["en_linea"] else f"OFFLINE ({s_e['texto_edad']})"
+                                    chips_hw.append(f"{ic_st} {s_e['icono']} **`{s_e['baliza_id']}`** — {lbl_st}")
+                                st.markdown(
+                                    f"**📡 Sensores Energy & Control en este equipo ({ev_hib['sensores_online']}/{ev_hib['sensores_total']} en línea):**  \n"
+                                    + " &nbsp;|&nbsp; ".join(chips_hw)
+                                )
+                                st.caption(
+                                    f"🤖 **{res_h['auto_total']}** automático(s) IoT "
+                                    f"(🟢 {res_h['auto_ok']} • 🟡 {res_h['auto_obs']} • 🔴 {res_h['auto_falla']}) &nbsp;•&nbsp; "
+                                    f"🔄 **{res_h['auditados']}** auditado(s) &nbsp;•&nbsp; "
+                                    f"👤 **{res_h['manuales'] + res_h['sin_sensor']}** manual(es) &nbsp;•&nbsp; "
+                                    f"🟠 **{res_h['offline_fallback']}** respaldo OFFLINE"
+                                )
+                                if res_h["offline_fallback"] > 0:
+                                    st.warning(
+                                        f"⚠️ **{res_h['offline_fallback']} punto(s) pasaron a Respaldo Manual Obligatorio** porque su sensor está OFFLINE o sin dato válido. "
+                                        "El sistema nunca marca OK sin telemetría fresca."
+                                    )
+                                elif res_h["elegible_autonoma"]:
+                                    st.success(
+                                        "✅ **100% de los puntos evaluados en vivo por sensores.** "
+                                        "Revisa las lecturas, agrega una observación si notas alguna diferencia en sitio y firma con tu PIN."
+                                    )
+
+                            pts_eval = ev_hib["puntos"]
+                            pts_en_sitio = [p for p in pts_eval if p["origen_punto"] != "AUTO_IOT"]
+                            pts_auto_iot = [p for p in pts_eval if p["origen_punto"] == "AUTO_IOT"]
+                            respuestas_by_idx = {}
+
+                            # BLOQUE A: Puntos que requieren acción o confirmación del técnico en sitio
+                            if pts_en_sitio:
+                                with st.container(border=True):
+                                    st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                                    st.markdown(f"**2A. Puntos de Verificación en Sitio ({len(pts_en_sitio)} — Manuales, Auditados y Respaldo Offline)**")
+                                    for p_ev in pts_en_sitio:
+                                        idx_p = p_ev["idx"]
+                                        tarea = p_ev["tarea"]
+                                        orig_p = p_ev["origen_punto"]
+
+                                        pc1, pc2, pc3 = st.columns([2.35, 1.2, 1.45], vertical_alignment="center")
+                                        if orig_p == "RESPALDO_OFFLINE":
+                                            pc1.markdown(
+                                                f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>  \n"
+                                                f"<span style='font-size:11.8px; color:#b45309; font-weight:700;'>{html.escape(p_ev['aviso'])}</span>",
+                                                unsafe_allow_html=True,
+                                            )
+                                            est_p = pc2.selectbox(
+                                                "Estado",
+                                                ESTADOS_PUNTO_OFFLINE,
+                                                index=0,
+                                                label_visibility="collapsed",
+                                                key=f"insp_pt_st_off_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                            )
+                                            nota_p = pc3.text_input(
+                                                "Medición / Nota",
+                                                placeholder="Lectura manual en sitio (sensor OFFLINE)...",
+                                                label_visibility="collapsed",
+                                                key=f"insp_pt_nt_off_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                            ).strip()
+                                            if est_p == "— Verificar —":
+                                                pendientes_offline_idx.append(idx_p + 1)
+                                            elif est_p == "Falla":
+                                                n_fallas_live += 1
+                                            nota_final = f"[Respaldo OFFLINE {p_ev['baliza_id']}] {nota_p}".strip() if nota_p else f"[Respaldo OFFLINE {p_ev['baliza_id']}] Verificado en sitio"
+                                            respuestas_by_idx[idx_p] = {
+                                                "tarea": tarea,
+                                                "estado": est_p,
+                                                "nota": nota_final,
+                                                "origen_punto": "RESPALDO_OFFLINE",
+                                                "baliza_id": p_ev["baliza_id"],
+                                                "trama_id": p_ev["trama_id"],
+                                                "ts_lectura": p_ev["ts_lectura"],
+                                            }
+                                        elif orig_p == "AUDITADO_IOT":
+                                            ic_au = "🟢" if p_ev["estado_iot"] == "OK" else ("🟡" if p_ev["estado_iot"] == "Observación" else "🔴")
+                                            pc1.markdown(
+                                                f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>  \n"
+                                                f"<span style='font-size:11.8px; color:#0369a1; font-weight:600;'>🔄 En vivo ({ic_au} {html.escape(p_ev['estado_iot'])}): {html.escape(p_ev['resumen_sensor'])}</span>",
+                                                unsafe_allow_html=True,
+                                            )
+                                            idx_def_au = ESTADOS_PUNTO.index(p_ev["estado_iot"]) if p_ev["estado_iot"] in ESTADOS_PUNTO else 0
+                                            est_p = pc2.selectbox(
+                                                "Estado",
+                                                ESTADOS_PUNTO,
+                                                index=idx_def_au,
+                                                label_visibility="collapsed",
+                                                key=f"insp_pt_st_au_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                            )
+                                            if est_p == "Falla":
+                                                n_fallas_live += 1
+                                            nota_p = pc3.text_input(
+                                                "Contraste / Nota",
+                                                placeholder="Opcional: lectura local o hallazgo...",
+                                                label_visibility="collapsed",
+                                                key=f"insp_pt_nt_au_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                            ).strip()
+                                            nota_final = (
+                                                f"Sensor: {p_ev['valor_display']} [{p_ev['baliza_id']}] | Técnico: {nota_p}"
+                                                if nota_p else
+                                                f"Sensor: {p_ev['valor_display']} [{p_ev['baliza_id']}] (Auditado en sitio)"
+                                            )
+                                            respuestas_by_idx[idx_p] = {
+                                                "tarea": tarea,
+                                                "estado": est_p,
+                                                "nota": nota_final,
+                                                "origen_punto": "AUDITADO_IOT",
+                                                "estado_sensor": p_ev["estado_iot"],
+                                                "lectura_sensor": p_ev["resumen_sensor"],
+                                                "observacion_tecnico": nota_p,
+                                                "baliza_id": p_ev["baliza_id"],
+                                                "trama_id": p_ev["trama_id"],
+                                                "ts_lectura": p_ev["ts_lectura"],
+                                            }
+                                        else:
+                                            sub_s = f"  \n<span style='font-size:11.5px; color:#64748b;'>{html.escape(p_ev['aviso'])}</span>" if p_ev.get("aviso") else ""
+                                            pc1.markdown(
+                                                f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>{sub_s}",
+                                                unsafe_allow_html=True,
+                                            )
+                                            est_p = pc2.selectbox("Estado", ESTADOS_PUNTO, label_visibility="collapsed", key=f"insp_pt_st_{tpl_cur['id']}_{eq_uid}_{idx_p}")
+                                            if est_p == "Falla":
+                                                n_fallas_live += 1
+                                            nota_p = pc3.text_input("Medición / Nota", placeholder="Ej. Sin fugas / Normal...", label_visibility="collapsed", key=f"insp_pt_nt_{tpl_cur['id']}_{eq_uid}_{idx_p}").strip()
+                                            respuestas_by_idx[idx_p] = {
+                                                "tarea": tarea,
+                                                "estado": est_p,
+                                                "nota": nota_p,
+                                                "origen_punto": orig_p,
+                                            }
+
+                            # BLOQUE B: Puntos Pre-Evaluados Automáticamente por Energy & Control IoT (con contraste visual del técnico)
+                            if pts_auto_iot:
+                                with st.container(border=True):
+                                    st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                                    st.markdown(f"**2B. Puntos Pre-Evaluados Automáticamente por Sensores IoT ({len(pts_auto_iot)})**")
+                                    st.caption(
+                                        "Lecturas tomadas en vivo del equipo. Si observas en sitio una diferencia entre el instrumento local "
+                                        "y lo que reporta el sensor, puedes anotar tu **observación de contraste** (y ajustar el estado si aplica)."
+                                    )
+                                    for p_ev in pts_auto_iot:
+                                        idx_p = p_ev["idx"]
+                                        tarea = p_ev["tarea"]
+                                        est_iot = p_ev["estado_iot"]
+                                        bg_b, fg_b, ic_b = (
+                                            ("#dcfce7", "#166534", "🟢") if est_iot == "OK" else (
+                                                ("#fef3c7", "#92400e", "🟡") if est_iot == "Observación" else ("#fee2e2", "#991b1b", "🔴")
+                                            )
+                                        )
+                                        ac1, ac2, ac3 = st.columns([2.15, 0.95, 1.9], vertical_alignment="center")
+                                        ac1.markdown(
+                                            f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>  \n"
+                                            f"<span style='font-size:11.8px; color:#0369a1; font-weight:600;'>📡 {html.escape(p_ev['resumen_sensor'])}</span>",
+                                            unsafe_allow_html=True,
+                                        )
+                                        ac2.markdown(
+                                            f"<div style='background:{bg_b}; color:{fg_b}; padding:5px 8px; border-radius:8px; "
+                                            f"text-align:center; font-weight:800; font-size:12px;'>{ic_b} {html.escape(est_iot)} (IoT)</div>",
+                                            unsafe_allow_html=True,
+                                        )
+                                        obs_contraste = ac3.text_input(
+                                            "Contraste visual / Observación",
+                                            placeholder="Opcional: lectura local distinta al sensor...",
+                                            label_visibility="collapsed",
+                                            key=f"insp_iot_obs_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                        ).strip()
+
+                                        est_final = est_iot
+                                        orig_final = "AUTO_CON_OBS_TECNICO" if obs_contraste else "AUTO_IOT"
+
+                                        if permitir_contraste:
+                                            oc1, oc2 = st.columns([1.65, 1.35], vertical_alignment="center")
+                                            chk_disc = oc1.checkbox(
+                                                "⚠️ Reportar discrepancia y ajustar estado manualmente",
+                                                value=False,
+                                                key=f"insp_iot_ov_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                                help="Úsalo si tu lectura visual en sitio contradice el estado evaluado por el sensor (la lectura original del sensor se conserva en auditoría).",
+                                            )
+                                            if chk_disc:
+                                                idx_ov_def = ESTADOS_PUNTO.index(est_iot) if est_iot in ESTADOS_PUNTO else 0
+                                                est_final = oc2.selectbox(
+                                                    "Estado real observado",
+                                                    ESTADOS_PUNTO,
+                                                    index=idx_ov_def,
+                                                    label_visibility="collapsed",
+                                                    key=f"insp_iot_ov_st_{tpl_cur['id']}_{eq_uid}_{idx_p}",
+                                                )
+                                                orig_final = "AUTO_CORREGIDO_TECNICO"
+                                                if not obs_contraste:
+                                                    discrepancias_sin_nota_idx.append(idx_p + 1)
+                                                    st.caption("🔴 Escribe arriba el motivo o lectura local observada para documentar la discrepancia.")
+
+                                        if est_final == "Falla":
+                                            n_fallas_live += 1
+
+                                        if orig_final == "AUTO_CORREGIDO_TECNICO":
+                                            nota_fin = (
+                                                f"Sensor ({est_iot}): {p_ev['valor_display']} [{p_ev['baliza_id']}] | "
+                                                f"DISCREPANCIA TÉCNICO ({est_final}): {obs_contraste}"
+                                            )
+                                        elif obs_contraste:
+                                            nota_fin = (
+                                                f"Sensor: {p_ev['valor_display']} [{p_ev['baliza_id']}] | "
+                                                f"Contraste técnico: {obs_contraste}"
+                                            )
+                                        else:
+                                            nota_fin = f"Auto IoT: {p_ev['resumen_sensor']}"
+
+                                        respuestas_by_idx[idx_p] = {
+                                            "tarea": tarea,
+                                            "estado": est_final,
+                                            "nota": nota_fin,
+                                            "origen_punto": orig_final,
+                                            "estado_sensor": est_iot,
+                                            "lectura_sensor": p_ev["resumen_sensor"],
+                                            "observacion_tecnico": obs_contraste,
+                                            "baliza_id": p_ev["baliza_id"],
+                                            "trama_id": p_ev["trama_id"],
+                                            "ts_lectura": p_ev["ts_lectura"],
+                                        }
+
+                            respuestas_form = [respuestas_by_idx[i] for i in range(len(pts_eval)) if i in respuestas_by_idx]
+
+                        else:
+                            if usar_hibrida_ahora and ev_hib and not ev_hib["tiene_sensores"]:
+                                st.info("ℹ️ Este equipo no tiene sensores Energy & Control vinculados todavía — trabajando en **modo Manual tradicional**.")
+                            elif usar_hibrida_ahora and len(reglas_tpl_cur) == 0:
+                                st.caption("ℹ️ Esta plantilla no tiene reglas IoT configuradas (todos sus puntos son manuales). Puedes vincular sensores en **🛠️ Plantillas y Documentos**.")
+
+                            # Lista de verificación manual tradicional (100% limpia para empresas sin sensores)
+                            with st.container(border=True):
+                                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                                st.markdown(f"**2. Puntos de Verificación — {tpl_cur['titulo']}**")
+                                for idx_p, tarea in enumerate(tpl_cur.get("items") or []):
+                                    pc1, pc2, pc3 = st.columns([2.4, 1.15, 1.35], vertical_alignment="center")
+                                    pc1.markdown(f"<span style='font-size:13.5px; color:#0f172a;'><b>{idx_p + 1}.</b> {html.escape(tarea)}</span>", unsafe_allow_html=True)
+                                    est_p = pc2.selectbox("Estado", ESTADOS_PUNTO, label_visibility="collapsed", key=f"insp_pt_st_{tpl_cur['id']}_{idx_p}")
+                                    if est_p == "Falla":
+                                        n_fallas_live += 1
+                                    nota_p = pc3.text_input("Medición / Nota", placeholder="Ej. 6.5 bar / 54 °C / Fuga...", label_visibility="collapsed", key=f"insp_pt_nt_{tpl_cur['id']}_{idx_p}")
+                                    respuestas_form.append({
+                                        "tarea": tarea,
+                                        "estado": est_p,
+                                        "nota": nota_p.strip(),
+                                        "origen_punto": "MANUAL",
+                                    })
 
                         # Alerta y creación automática de Ticket Correctivo si se marcó alguna Falla
                         crear_tkt_auto = False
@@ -864,56 +1313,69 @@ def render_inspeccion_equipos_tab(
                             obs_i = st.text_area("Observaciones Generales (opcional)", placeholder="Hallazgos adicionales, recomendaciones...", height=70, key="insp_obs_gen")
 
                             if st.button("⬆️ Validar PIN y Subir Inspección al Sistema", type="primary", use_container_width=True, key="btn_subir_insp_dig"):
-                                ok_pin, msg_pin, firma_oficial = db_module.validar_pin_firma_tecnico(
-                                    sel_tec_i, pin_firma_i, session_user=user
-                                )
-                                if not ok_pin:
-                                    st.error(msg_pin)
-                                else:
-                                    fotos_payload = []
-                                    for cf in cam_fotos_guardadas:
-                                        if len(fotos_payload) >= 2:
-                                            break
-                                        fotos_payload.append({
-                                            "data_uri": cf["data_uri"],
-                                            "caption": cf["caption"],
-                                        })
-                                    if cam_photo is not None and len(fotos_payload) < 2:
-                                        fotos_payload.append({
-                                            "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
-                                            "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
-                                        })
-                                    for upf in (up_photos or []):
-                                        if len(fotos_payload) >= 2:
-                                            break
-                                        fotos_payload.append({
-                                            "data_uri": _comprimir_foto_b64(upf.getvalue()),
-                                            "caption": upf.name,
-                                        })
-
-                                    ok_i, msg_i, new_id, _ = db_module.registrar_inspeccion_digital(
-                                        area=sel_area,
-                                        sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
-                                        equipo=eq_sel_obj["nombre"],
-                                        codigo_equipo=eq_sel_obj.get("codigo", ""),
-                                        tipo_inspeccion=sel_tipo,
-                                        titulo_checklist=tpl_cur["titulo"],
-                                        tecnico=sel_tec_i,
-                                        firma_digital=firma_oficial,
-                                        respuestas_lista=respuestas_form,
-                                        observaciones=obs_i,
-                                        fotos_lista=fotos_payload,
-                                        crear_ticket_si_falla=crear_tkt_auto,
-                                        prioridad_ticket=prio_tkt_auto,
-                                        solicitante_usuario=u_nom,
+                                if pendientes_offline_idx:
+                                    st.error(
+                                        f"⚠️ Debes verificar manualmente y seleccionar el estado en los puntos con sensor OFFLINE: "
+                                        f"**#{', #'.join(str(x) for x in pendientes_offline_idx)}**."
                                     )
-                                    if ok_i:
-                                        st.session_state["insp_reset_fotos_form"] = True
-                                        st.session_state["insp_last_pdf_id"] = new_id
-                                        st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
-                                        st.rerun()
+                                elif discrepancias_sin_nota_idx:
+                                    st.error(
+                                        f"⚠️ Marcaste discrepancia con el sensor en los puntos **#{', #'.join(str(x) for x in discrepancias_sin_nota_idx)}**. "
+                                        "Escribe la lectura local observada o el motivo antes de subir la inspección."
+                                    )
+                                else:
+                                    ok_pin, msg_pin, firma_oficial = db_module.validar_pin_firma_tecnico(
+                                        sel_tec_i, pin_firma_i, session_user=user
+                                    )
+                                    if not ok_pin:
+                                        st.error(msg_pin)
                                     else:
-                                        st.error(msg_i)
+                                        fotos_payload = []
+                                        for cf in cam_fotos_guardadas:
+                                            if len(fotos_payload) >= 2:
+                                                break
+                                            fotos_payload.append({
+                                                "data_uri": cf["data_uri"],
+                                                "caption": cf["caption"],
+                                            })
+                                        if cam_photo is not None and len(fotos_payload) < 2:
+                                            fotos_payload.append({
+                                                "data_uri": _comprimir_foto_b64(cam_photo.getvalue()),
+                                                "caption": f"Foto cámara ({datetime.now().strftime('%H:%M')})",
+                                            })
+                                        for upf in (up_photos or []):
+                                            if len(fotos_payload) >= 2:
+                                                break
+                                            fotos_payload.append({
+                                                "data_uri": _comprimir_foto_b64(upf.getvalue()),
+                                                "caption": upf.name,
+                                            })
+
+                                        ok_i, msg_i, new_id, _ = db_module.registrar_inspeccion_digital(
+                                            area=sel_area,
+                                            sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
+                                            equipo=eq_sel_obj["nombre"],
+                                            codigo_equipo=eq_sel_obj.get("codigo", ""),
+                                            tipo_inspeccion=sel_tipo,
+                                            titulo_checklist=tpl_cur["titulo"],
+                                            tecnico=sel_tec_i,
+                                            firma_digital=firma_oficial,
+                                            respuestas_lista=respuestas_form,
+                                            observaciones=obs_i,
+                                            fotos_lista=fotos_payload,
+                                            crear_ticket_si_falla=crear_tkt_auto,
+                                            prioridad_ticket=prio_tkt_auto,
+                                            solicitante_usuario=u_nom,
+                                            origen_ejecucion=origen_exec_guardar,
+                                            trazabilidad_iot=trazabilidad_iot_guardar,
+                                        )
+                                        if ok_i:
+                                            st.session_state["insp_reset_fotos_form"] = True
+                                            st.session_state["insp_last_pdf_id"] = new_id
+                                            st.session_state["insp_feedback_msg"] = f"✅ {msg_i}"
+                                            st.rerun()
+                                        else:
+                                            st.error(msg_i)
 
     # =========================================================================
     # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (POR DÍA / MES DÍA-A-DÍA / AÑO)
@@ -1092,6 +1554,7 @@ def render_inspeccion_equipos_tab(
                         "ID": f"#{e['id']}",
                         "Fecha / Hora": e["fecha_ejecucion"],
                         "Tipo": e["tipo_inspeccion"],
+                        "Modo": "📡 Híbrida IoT" if "híbrida" in str(e.get("origen_ejecucion") or "").lower() else "📝 Manual",
                         "Área": e["area"],
                         "Equipo": e["equipo"],
                         "Técnico": e["tecnico"],
@@ -1158,6 +1621,45 @@ def render_inspeccion_equipos_tab(
                                 st.rerun()
                             else:
                                 st.error(msg_cr)
+
+                hib_cfg_adm = db_module.get_inspeccion_hibrida_config(cfg)
+                with st.expander("⚙️ Modo de Operación de Inspecciones (Híbrida Autónoma IoT vs. 100 % Manual)", expanded=False):
+                    st.caption(
+                        "Define cómo trabajará esta empresa en **📱 Realizar Inspección**: si tiene sensores **Energy & Control** instalados "
+                        "(parcial o totalmente), activa el modo **Híbrido Autónomo** para prellenar puntos en vivo; "
+                        "si la empresa prefiere operar sin sensores, selecciona **100 % Manual** para ocultar toda la capa IoT."
+                    )
+                    hm1, hm2 = st.columns([1.5, 1.5])
+                    in_hib_on = hm1.toggle(
+                        "📡 Habilitar Inspección Híbrida Autónoma con sensores IoT",
+                        value=bool(hib_cfg_adm["habilitada"]),
+                        key="cfg_hib_on",
+                    )
+                    in_hib_contraste = hm2.toggle(
+                        "⚠️ Permitir al técnico reportar discrepancia / ajustar estado de un punto IoT",
+                        value=bool(hib_cfg_adm["permitir_contraste_tecnico"]),
+                        disabled=not in_hib_on,
+                        key="cfg_hib_contraste",
+                        help="Aunque el sensor esté en línea, el técnico puede anotar una observación de contraste y ajustar el estado si el manómetro local discrepa.",
+                    )
+                    in_hib_def = st.radio(
+                        "Modo inicial al abrir la pestaña Tablet",
+                        ["hibrida", "manual"],
+                        index=0 if hib_cfg_adm["modo_default_tablet"] == "hibrida" else 1,
+                        format_func=lambda k: "📡 Iniciar en Híbrida Autónoma (si el equipo tiene sensores)" if k == "hibrida" else "📝 Iniciar en Manual Tradicional (el técnico puede activar Híbrida cuando quiera)",
+                        horizontal=True,
+                        disabled=not in_hib_on,
+                        key="cfg_hib_def",
+                    )
+                    if st.button("💾 Guardar Modo de Inspecciones de la Planta", type="primary", key="btn_sv_hib_cfg"):
+                        ok_hc, msg_hc = db_module.save_inspeccion_hibrida_config(
+                            habilitada=in_hib_on,
+                            permitir_contraste_tecnico=in_hib_contraste,
+                            modo_default_tablet=in_hib_def,
+                        )
+                        if ok_hc:
+                            st.session_state["insp_feedback_msg"] = f"✅ {msg_hc}"
+                            st.rerun()
                 st.divider()
 
             # Precarga o limpieza del formulario de nueva plantilla ANTES de dibujar widgets
@@ -1168,6 +1670,7 @@ def render_inspeccion_equipos_tab(
                 st.session_state["ntpl_frec"] = "ALL"
                 st.session_state["ntpl_alcance"] = "familia"
                 st.session_state.pop("ntpl_dup_banner", None)
+                st.session_state.pop("ntpl_dup_reglas", None)
                 st.session_state["ntpl_open_create"] = False
 
             dup_payload = st.session_state.pop("ntpl_dup_payload", None)
@@ -1180,6 +1683,7 @@ def render_inspeccion_equipos_tab(
                 st.session_state["ntpl_tit"] = f"{dup_payload.get('titulo', '')} (Copia)"
                 st.session_state["ntpl_doc"] = dup_payload.get("documento_ref", "")
                 st.session_state["ntpl_pts"] = "\n".join(dup_payload.get("items") or [])
+                st.session_state["ntpl_dup_reglas"] = list(dup_payload.get("reglas_iot") or [])
                 if (dup_payload.get("equipo_asignado") or "").strip():
                     st.session_state["ntpl_alcance"] = "equipo"
                     if dup_payload.get("area_asignada") in base_areas:
@@ -1287,6 +1791,16 @@ def render_inspeccion_equipos_tab(
                         placeholder="Verificar presión...\nRevisar temperatura...\nComprobar ausencia de fugas...",
                         key="ntpl_pts",
                     )
+                    lineas_n_live = [ln.strip() for ln in n_pts.splitlines() if ln.strip()]
+                    n_reglas_iot = []
+                    if db_module.get_inspeccion_hibrida_config(cfg).get("habilitada", True):
+                        with st.expander(f"📡 Configurar Reglas de Automatización IoT por Punto (Opcional — {len(lineas_n_live)} punto(s))", expanded=False):
+                            n_reglas_iot = _render_editor_reglas_iot(
+                                lineas_n_live,
+                                st.session_state.get("ntpl_dup_reglas") or [],
+                                key_prefix="ntpl_iot",
+                                db_module=db_module,
+                            )
                     bc_sv, bc_cl = st.columns([2.2, 0.8])
                     if bc_sv.button("💾 Guardar Nueva Plantilla de Inspección", type="primary", use_container_width=True, key="btn_save_ntpl_insp"):
                         if n_alcance == "equipo" and not n_eq_asig:
@@ -1303,6 +1817,7 @@ def render_inspeccion_equipos_tab(
                                 area_asignada=n_area_asig if n_alcance == "equipo" else "",
                                 equipo_asignado=n_eq_asig if n_alcance == "equipo" else "",
                                 codigo_equipo_asignado=n_cod_asig if n_alcance == "equipo" else "",
+                                reglas_iot=n_reglas_iot,
                             )
                             if ok_s:
                                 st.session_state["ntpl_reset_form"] = True
@@ -1414,6 +1929,7 @@ def render_inspeccion_equipos_tab(
                         "Título de la Hoja": t["titulo"],
                         "SOP / Ref.": t.get("documento_ref") or "-",
                         "Puntos": len(t.get("items") or []),
+                        "IoT": f"📡 {len(t.get('reglas_iot') or [])}" if (t.get("reglas_iot") or []) else "👤 Manual",
                     })
 
                 df_tpls = pd.DataFrame(tabla_rows)
@@ -1560,6 +2076,17 @@ def render_inspeccion_equipos_tab(
                             height=pts_altura,
                             key=f"ed_tpl_pts_{sel_tid}",
                         )
+                        lineas_ed_live = [ln.strip() for ln in ed_pts.splitlines() if ln.strip()]
+                        ed_reglas_iot = t_cur.get("reglas_iot") or []
+                        if db_module.get_inspeccion_hibrida_config(cfg).get("habilitada", True):
+                            n_iot_cur = len(ed_reglas_iot)
+                            with st.expander(f"📡 Reglas de Automatización IoT por Punto ({n_iot_cur} vinculado(s))", expanded=(n_iot_cur > 0)):
+                                ed_reglas_iot = _render_editor_reglas_iot(
+                                    lineas_ed_live,
+                                    t_cur.get("reglas_iot") or [],
+                                    key_prefix=f"ed_iot_{sel_tid}",
+                                    db_module=db_module,
+                                )
                         eb1, eb2 = st.columns([1.6, 0.9])
                         if eb1.button("💾 Guardar Cambios de la Plantilla", type="primary", use_container_width=True, key=f"sv_tpl_insp_{sel_tid}"):
                             if ed_alcance == "equipo" and not ed_eq_asig:
@@ -1577,6 +2104,7 @@ def render_inspeccion_equipos_tab(
                                     area_asignada=ed_area_asig if ed_alcance == "equipo" else "",
                                     equipo_asignado=ed_eq_asig if ed_alcance == "equipo" else "",
                                     codigo_equipo_asignado=ed_cod_asig if ed_alcance == "equipo" else "",
+                                    reglas_iot=ed_reglas_iot,
                                 )
                                 if ok_ed:
                                     st.session_state.pop("insp_edit_tpl_id", None)
@@ -1608,9 +2136,18 @@ def render_inspeccion_equipos_tab(
                         st.markdown(" &nbsp;|&nbsp; ".join(meta_parts))
 
                         st.divider()
-                        st.markdown(f"**Puntos de Verificación ({len(t_cur['items'])}):**")
+                        reglas_v_map = {int(r["idx"]): r for r in (t_cur.get("reglas_iot") or [])}
+                        n_reg_v = len(reglas_v_map)
+                        iot_hdr_t = f" — 📡 {n_reg_v} punto(s) con vínculo IoT" if n_reg_v else " — 👤 100% Manual"
+                        st.markdown(f"**Puntos de Verificación ({len(t_cur['items'])}{iot_hdr_t}):**")
                         for idx_i, it_txt in enumerate(t_cur["items"], 1):
-                            st.markdown(f"{idx_i}. {it_txt}")
+                            r_v = reglas_v_map.get(idx_i - 1)
+                            if r_v and r_v.get("metrica"):
+                                tag_r = "📡 Auto IoT" if r_v["modo"] == "auto_iot" else "🔄 Auditado IoT"
+                                met_lbl = db_module.METRICAS_IOT_CHECKLIST.get(r_v["metrica"], r_v["metrica"])
+                                st.markdown(f"{idx_i}. {it_txt} &nbsp; `{tag_r}: {met_lbl}`")
+                            else:
+                                st.markdown(f"{idx_i}. {it_txt}")
 
                         if is_admin:
                             st.divider()

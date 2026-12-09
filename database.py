@@ -729,6 +729,99 @@ TIPOS_INSPECCION_CHECKLIST = [
     "Correctivo",
 ]
 
+MODOS_PUNTO_CHECKLIST = {
+    "manual": "👤 Manual (técnico en sitio)",
+    "auto_iot": "📡 Automático IoT (prellenado por sensor)",
+    "auditado_iot": "🔄 Auditado IoT (maniobra física + lectura en vivo)",
+}
+
+METRICAS_IOT_CHECKLIST = {
+    "": "— Sin vínculo IoT (Manual)",
+    "elec_salud_nema": "⚡ Baliza 3Φ — Salud Eléctrica (Voltaje, Corriente, Desbalance NEMA)",
+    "arranques_hr": "🔄 Baliza 3Φ — Arranques / Hora (Ciclado)",
+    "tablero_ambiente": "🌡️ Baliza SHT40 — Ambiente Tablero / Condensación",
+    "ai1": "🎛️ Baliza 4–20 mA — Entrada AI1 (Variable Principal del Perfil)",
+    "ai2": "🎛️ Baliza 4–20 mA — Entrada AI2 (Presión / Secundaria del Perfil)",
+    "ai3": "🎛️ Baliza 4–20 mA — Entrada AI3 (Flujo / Proceso del Perfil)",
+    "ai4": "🎛️ Baliza 4–20 mA — Entrada AI4 (Conductividad / Auxiliar)",
+    "pt100_1": "🌡️ Baliza RTD — Sonda PT100-1 (Temp. Principal)",
+    "pt100_2": "🌡️ Baliza RTD — Sonda PT100-2 (Temp. Secundaria)",
+    "delta_t_pt100": "❄️ Baliza RTD — Temperaturas + Salto Térmico ΔT (PT100-1 / PT100-2)",
+    "di1": "🔌 Baliza Digital — Entrada DI1 (Seguridad / Flujo / LWCO)",
+    "di2": "🔌 Baliza Digital — Entrada DI2 (Alarma / Nivel / Presión)",
+    "di3": "🔌 Baliza Digital — Entrada DI3 (Marcha / Llama / Etapa 1)",
+    "di4": "🔌 Baliza Digital — Entrada DI4 (Bomba / ATS / Auxiliar)",
+    "modbus_vfd_control": "🔗 Baliza RS-485 — Estado Controlador / VFD (Fallas, IGBT, Bus DC)",
+    "modbus_emcp_bateria": "🔋 Baliza RS-485 — Batería Arranque EMCP (24 V DC)",
+    "vibracion_rms": "📳 EC-Air / Baliza — Vibración RMS ISO 20816 (mm/s)",
+    "ec_air_temp": "🌡️ EC-Air — Temp. Superficial Motor TMP117 (°C)",
+    "ec_air_kurtosis": "📈 EC-Air — Curtosis Rodamientos K (FFT)",
+    "hydro_ph": "💧 EC-Hydro — pH del Agua",
+    "hydro_ec": "💧 EC-Hydro — Conductividad y TDS (µS/cm)",
+    "hydro_orp": "💧 EC-Hydro — Potencial Redox ORP (mV)",
+    "hydro_lsi": "🧪 EC-Hydro — Equilibrio Químico LSI (Corrosión / Sarro)",
+    "dose_lpr_mpy": "🧪 EC-Dose — Corrosión LPR (mpy)",
+    "dose_enclavamientos": "🧪 EC-Dose — Enclavamientos (Flow Switch / Nivel Químico / Fail-Safe)",
+    "diff_dp_bar": "⚖️ EC-Diff — Presión Diferencial ΔP (Filtros / Membranas)",
+    "diff_fouling": "⚖️ EC-Diff — Tasa Ensuciamiento (Fouling Rate mbar/d)",
+}
+
+_DEFAULT_REGLAS_IOT_DIARIA_POR_PERFIL = {
+    "caldera": [
+        {"idx": 0, "modo": "auditado_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auto_iot", "metrica": "ai2", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auditado_iot", "metrica": "modbus_vfd_control", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auditado_iot", "metrica": "di4", "usar_umbrales_perfil": True},
+        {"idx": 4, "modo": "auditado_iot", "metrica": "ai4", "usar_umbrales_perfil": True},
+    ],
+    "chiller": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "delta_t_pt100", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auto_iot", "metrica": "ai3", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auditado_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auditado_iot", "metrica": "vibracion_rms", "usar_umbrales_perfil": True},
+    ],
+    "compresor": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auditado_iot", "metrica": "ai2", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auto_iot", "metrica": "di3", "usar_umbrales_perfil": True},
+    ],
+    "generador": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "di2", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auditado_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auto_iot", "metrica": "modbus_emcp_bateria", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auditado_iot", "metrica": "di4", "usar_umbrales_perfil": True},
+    ],
+    "bomba": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auto_iot", "metrica": "vibracion_rms", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auto_iot", "metrica": "elec_salud_nema", "usar_umbrales_perfil": True},
+    ],
+    "motor_vfd": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "modbus_vfd_control", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auditado_iot", "metrica": "di4", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "auto_iot", "metrica": "vibracion_rms", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+    ],
+    "farmaceutica": [
+        {"idx": 0, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auditado_iot", "metrica": "di1", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "auditado_iot", "metrica": "di3", "usar_umbrales_perfil": True},
+        {"idx": 4, "modo": "auto_iot", "metrica": "ai1", "usar_umbrales_perfil": True},
+        {"idx": 5, "modo": "auto_iot", "metrica": "vibracion_rms", "usar_umbrales_perfil": True},
+    ],
+    "motor": [
+        {"idx": 0, "modo": "auto_iot", "metrica": "vibracion_rms", "usar_umbrales_perfil": True},
+        {"idx": 1, "modo": "auto_iot", "metrica": "pt100_1", "usar_umbrales_perfil": True},
+        {"idx": 2, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 3, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+        {"idx": 4, "modo": "auto_iot", "metrica": "elec_salud_nema", "usar_umbrales_perfil": True},
+        {"idx": 5, "modo": "manual", "metrica": "", "usar_umbrales_perfil": True},
+    ],
+}
+
 _DEFAULT_INSPECCION_DIARIA_PLANTILLAS = [
     {
         "clave_perfil": "motor",
@@ -1347,6 +1440,7 @@ def _migrar_columnas_checklists(c, db_type):
         ("area_asignada", "TEXT", "''"),
         ("equipo_asignado", "TEXT", "''"),
         ("codigo_equipo_asignado", "TEXT", "''"),
+        ("reglas_iot_json", "TEXT", "'[]'"),
     ]:
         if col_name.lower() not in ex_p:
             c.execute(f"ALTER TABLE checklist_plantillas ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
@@ -1361,6 +1455,8 @@ def _migrar_columnas_checklists(c, db_type):
         ("historial_ediciones_json", "TEXT", "'[]'"),
         ("fotos_json", "TEXT", "'[]'"),
         ("ticket_generado_codigo", "TEXT", "''"),
+        ("origen_ejecucion", "TEXT", "'Manual'"),
+        ("trazabilidad_iot_json", "TEXT", "'[]'"),
     ]:
         if col_name.lower() not in ex_e:
             c.execute(f"ALTER TABLE checklist_ejecuciones ADD COLUMN {col_name} {col_type} DEFAULT {default_val}")
@@ -1815,21 +1911,37 @@ def init_db():
     """)
     _migrar_columnas_checklists(c, db_type)
 
-    # Sembrar plantillas iniciales de Inspección Diaria y Correctivo faltantes por perfil
+    # Sembrar plantillas iniciales de Inspección Diaria y Correctivo faltantes por perfil (con reglas IoT base)
     for tpl_d in _DEFAULT_INSPECCION_DIARIA_PLANTILLAS:
+        reglas_def = (
+            _DEFAULT_REGLAS_IOT_DIARIA_POR_PERFIL.get(tpl_d["clave_perfil"], [])
+            if tpl_d["tipo_inspeccion"] == "Inspección Diaria"
+            else []
+        )
+        reglas_def_j = json.dumps(reglas_def, ensure_ascii=False)
         c.execute(
-            f"SELECT COUNT(*) FROM checklist_plantillas WHERE LOWER(clave_perfil) = LOWER({ph}) AND tipo_inspeccion = {ph}",
+            f"SELECT id, reglas_iot_json FROM checklist_plantillas WHERE LOWER(clave_perfil) = LOWER({ph}) AND tipo_inspeccion = {ph}",
             (tpl_d["clave_perfil"], tpl_d["tipo_inspeccion"])
         )
-        if c.fetchone()[0] == 0:
+        exist_rows_d = c.fetchall()
+        if not exist_rows_d:
             c.execute(
-                f"INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+                f"INSERT INTO checklist_plantillas (clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref, reglas_iot_json) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
                 (
                     tpl_d["clave_perfil"], tpl_d["frecuencia"], tpl_d["titulo"],
                     json.dumps(tpl_d["items"], ensure_ascii=False),
-                    tpl_d["tipo_inspeccion"], tpl_d.get("documento_ref", "")
+                    tpl_d["tipo_inspeccion"], tpl_d.get("documento_ref", ""),
+                    reglas_def_j,
                 )
             )
+        elif reglas_def:
+            # Si una plantilla semilla existente aún no tiene reglas IoT configuradas, cargar las por defecto sin pisar ediciones
+            for r_id_d, r_iot_j in exist_rows_d:
+                if not (r_iot_j or "").strip() or (r_iot_j or "").strip() == "[]":
+                    c.execute(
+                        f"UPDATE checklist_plantillas SET reglas_iot_json = {ph} WHERE id = {ph}",
+                        (reglas_def_j, int(r_id_d))
+                    )
 
     c.execute(f"""
         CREATE TABLE IF NOT EXISTS repuestos_inventario (
@@ -8419,11 +8531,59 @@ def _ensure_plantillas_cols_once(conn, c, db_type):
         pass
 
 
+def _normalizar_reglas_iot_lista(reglas_raw, n_items=None):
+    """Normaliza la lista de reglas IoT por punto de una plantilla de checklist."""
+    if isinstance(reglas_raw, str):
+        try:
+            reglas_raw = json.loads(reglas_raw or "[]")
+        except Exception:
+            reglas_raw = []
+    if not isinstance(reglas_raw, list):
+        return []
+    out = []
+    seen = set()
+    for r in reglas_raw:
+        if not isinstance(r, dict):
+            continue
+        try:
+            idx = int(r.get("idx"))
+        except Exception:
+            continue
+        if idx < 0 or (n_items is not None and idx >= n_items) or idx in seen:
+            continue
+        seen.add(idx)
+        modo = str(r.get("modo") or "manual").strip().lower()
+        if modo not in MODOS_PUNTO_CHECKLIST:
+            modo = "manual"
+        met = str(r.get("metrica") or "").strip()
+        if met not in METRICAS_IOT_CHECKLIST:
+            met = ""
+        if not met:
+            modo = "manual"
+        u_cust = r.get("umbrales_custom") if isinstance(r.get("umbrales_custom"), dict) else {}
+        u_clean = {}
+        for uk in ("min_ok", "max_ok", "min_obs", "max_obs"):
+            if u_cust.get(uk) is not None and str(u_cust.get(uk)).strip() != "":
+                try:
+                    u_clean[uk] = float(u_cust[uk])
+                except Exception:
+                    pass
+        out.append({
+            "idx": idx,
+            "modo": modo,
+            "metrica": met,
+            "usar_umbrales_perfil": bool(r.get("usar_umbrales_perfil", True)),
+            "umbrales_custom": u_clean,
+        })
+    out.sort(key=lambda x: x["idx"])
+    return out
+
+
 def get_checklist_plantillas(tipo_inspeccion=None):
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
-    sql_cols = "id, clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref, area_asignada, equipo_asignado, codigo_equipo_asignado"
+    sql_cols = "id, clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref, area_asignada, equipo_asignado, codigo_equipo_asignado, reglas_iot_json"
     try:
         if tipo_inspeccion and tipo_inspeccion != "Todos":
             c.execute(
@@ -8450,6 +8610,7 @@ def get_checklist_plantillas(tipo_inspeccion=None):
             its = json.loads(r[4] or "[]")
         except Exception:
             its = []
+        reglas_iot = _normalizar_reglas_iot_lista(r[10] if len(r) > 10 else "[]", n_items=len(its))
         rows.append({
             "id": r[0],
             "clave_perfil": r[1],
@@ -8461,6 +8622,7 @@ def get_checklist_plantillas(tipo_inspeccion=None):
             "area_asignada": (r[7] or "").strip(),
             "equipo_asignado": (r[8] or "").strip(),
             "codigo_equipo_asignado": (r[9] or "").strip(),
+            "reglas_iot": reglas_iot,
         })
     conn.close()
     return rows
@@ -8477,6 +8639,7 @@ def save_checklist_plantilla(
     area_asignada="",
     equipo_asignado="",
     codigo_equipo_asignado="",
+    reglas_iot=None,
 ):
     its_clean = [str(x).strip() for x in (items_lista or []) if str(x).strip()]
     if not (titulo or "").strip() or not its_clean:
@@ -8486,32 +8649,48 @@ def save_checklist_plantilla(
     area_a = (area_asignada or "").strip()
     eq_a = (equipo_asignado or "").strip()
     cod_a = (codigo_equipo_asignado or "").strip()
+    reglas_clean = _normalizar_reglas_iot_lista(reglas_iot, n_items=len(its_clean)) if reglas_iot is not None else None
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
 
     def _exec_save():
         if plantilla_id is not None:
-            c.execute(f"""
-                UPDATE checklist_plantillas
-                SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph},
-                    tipo_inspeccion = {ph}, documento_ref = {ph},
-                    area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph}
-                WHERE id = {ph}
-            """, (
-                clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
-                t_insp, doc_r, area_a, eq_a, cod_a, int(plantilla_id)
-            ))
+            if reglas_clean is not None:
+                c.execute(f"""
+                    UPDATE checklist_plantillas
+                    SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph},
+                        tipo_inspeccion = {ph}, documento_ref = {ph},
+                        area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph},
+                        reglas_iot_json = {ph}
+                    WHERE id = {ph}
+                """, (
+                    clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
+                    t_insp, doc_r, area_a, eq_a, cod_a,
+                    json.dumps(reglas_clean, ensure_ascii=False), int(plantilla_id)
+                ))
+            else:
+                c.execute(f"""
+                    UPDATE checklist_plantillas
+                    SET clave_perfil = {ph}, frecuencia = {ph}, titulo = {ph}, items_json = {ph},
+                        tipo_inspeccion = {ph}, documento_ref = {ph},
+                        area_asignada = {ph}, equipo_asignado = {ph}, codigo_equipo_asignado = {ph}
+                    WHERE id = {ph}
+                """, (
+                    clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
+                    t_insp, doc_r, area_a, eq_a, cod_a, int(plantilla_id)
+                ))
         else:
+            reglas_ins = reglas_clean if reglas_clean is not None else []
             c.execute(f"""
                 INSERT INTO checklist_plantillas (
                     clave_perfil, frecuencia, titulo, items_json, tipo_inspeccion, documento_ref,
-                    area_asignada, equipo_asignado, codigo_equipo_asignado
+                    area_asignada, equipo_asignado, codigo_equipo_asignado, reglas_iot_json
                 )
-                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
             """, (
                 clave_perfil, frecuencia, titulo.strip(), json.dumps(its_clean, ensure_ascii=False),
-                t_insp, doc_r, area_a, eq_a, cod_a
+                t_insp, doc_r, area_a, eq_a, cod_a, json.dumps(reglas_ins, ensure_ascii=False)
             ))
 
     try:
@@ -8846,6 +9025,11 @@ def _hidratar_checklist_exec(d):
     d["motivo_edicion"] = (d.get("motivo_edicion") or "").strip()
     d["fecha_habilitacion_edicion"] = (d.get("fecha_habilitacion_edicion") or "").strip()
     d["ticket_generado_codigo"] = (d.get("ticket_generado_codigo") or "").strip()
+    d["origen_ejecucion"] = (d.get("origen_ejecucion") or "Manual").strip() or "Manual"
+    try:
+        d["trazabilidad_iot"] = json.loads(d.get("trazabilidad_iot_json") or "[]")
+    except Exception:
+        d["trazabilidad_iot"] = []
     return d
 
 
@@ -8900,6 +9084,8 @@ def registrar_inspeccion_digital(
     crear_ticket_si_falla=True,
     prioridad_ticket="Alta",
     solicitante_usuario="",
+    origen_ejecucion="Manual",
+    trazabilidad_iot=None,
 ):
     """
     Registra una Inspección Digital o Checklist (Ronda Diaria, Preventivo o Correctivo) desde tablet/PC:
@@ -8969,27 +9155,41 @@ def registrar_inspeccion_digital(
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
-    c.execute(f"""
-        INSERT INTO checklist_ejecuciones (
-            plan_item_id, ticket_codigo, anio, mes, area, sala, codigo_equipo, equipo,
-            tipo_pm, titulo_checklist, tecnico, firma_digital, fecha_ejecucion,
-            resultado, observaciones, respuestas_json, repuestos_json,
-            tipo_inspeccion, bloqueado, version_num, edicion_habilitada_por,
-            motivo_edicion, fecha_habilitacion_edicion, historial_ediciones_json,
-            fotos_json, ticket_generado_codigo
-        ) VALUES ({', '.join([ph]*26)})
-    """, (
-        None,
-        (ticket_codigo_vinc or ticket_gen_cod or "").strip(),
-        anio_s, mes_s, area, (sala or "").strip(), (codigo_equipo or "").strip(), equipo.strip(),
-        t_insp, titulo_checklist.strip(), tecnico.strip(), firma_digital.strip(), fecha_ej,
-        resultado, (observaciones or "").strip(),
-        json.dumps(respuestas_lista or [], ensure_ascii=False),
-        "[]",
-        t_insp, 1, 1, "", "", "", "[]",
-        json.dumps((fotos_lista or [])[:2], ensure_ascii=False),
-        ticket_gen_cod,
-    ))
+    orig_exec_clean = (origen_ejecucion or "Manual").strip() or "Manual"
+    traz_iot_json = json.dumps(trazabilidad_iot or [], ensure_ascii=False)
+
+    def _exec_ins_insp():
+        c.execute(f"""
+            INSERT INTO checklist_ejecuciones (
+                plan_item_id, ticket_codigo, anio, mes, area, sala, codigo_equipo, equipo,
+                tipo_pm, titulo_checklist, tecnico, firma_digital, fecha_ejecucion,
+                resultado, observaciones, respuestas_json, repuestos_json,
+                tipo_inspeccion, bloqueado, version_num, edicion_habilitada_por,
+                motivo_edicion, fecha_habilitacion_edicion, historial_ediciones_json,
+                fotos_json, ticket_generado_codigo, origen_ejecucion, trazabilidad_iot_json
+            ) VALUES ({', '.join([ph]*28)})
+        """, (
+            None,
+            (ticket_codigo_vinc or ticket_gen_cod or "").strip(),
+            anio_s, mes_s, area, (sala or "").strip(), (codigo_equipo or "").strip(), equipo.strip(),
+            t_insp, titulo_checklist.strip(), tecnico.strip(), firma_digital.strip(), fecha_ej,
+            resultado, (observaciones or "").strip(),
+            json.dumps(respuestas_lista or [], ensure_ascii=False),
+            "[]",
+            t_insp, 1, 1, "", "", "", "[]",
+            json.dumps((fotos_lista or [])[:2], ensure_ascii=False),
+            ticket_gen_cod,
+            orig_exec_clean,
+            traz_iot_json,
+        ))
+
+    try:
+        _exec_ins_insp()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_plantillas_cols_once(conn, c, db_type)
+        _exec_ins_insp()
     conn.commit()
     if db_type == "postgres":
         c.execute("SELECT MAX(id) FROM checklist_ejecuciones")
@@ -9080,6 +9280,635 @@ def actualizar_inspeccion_corregida(exec_id, respuestas_lista, observaciones, fi
     conn.commit()
     conn.close()
     return True, f"✅ Inspección #{exec_id} actualizada a versión v{nueva_ver} y bloqueada nuevamente para auditoría."
+
+
+# ==============================================================================
+# INSPECCIÓN HÍBRIDA AUTÓNOMA (TELEMETRÍA ENERGY & CONTROL + RESPALDO OFFLINE)
+# ==============================================================================
+
+def get_inspeccion_hibrida_config(cfg=None):
+    """Retorna la configuración a nivel de planta para Inspección Híbrida IoT vs. Manual Tradicional."""
+    if cfg is None:
+        cfg = get_config()
+    raw = cfg.get("inspeccion_hibrida_cfg") if isinstance(cfg.get("inspeccion_hibrida_cfg"), dict) else {}
+    return {
+        "habilitada": bool(raw.get("habilitada", True)),
+        "permitir_contraste_tecnico": bool(raw.get("permitir_contraste_tecnico", True)),
+        "modo_default_tablet": raw.get("modo_default_tablet") if raw.get("modo_default_tablet") in ("hibrida", "manual") else "hibrida",
+    }
+
+
+def save_inspeccion_hibrida_config(habilitada=True, permitir_contraste_tecnico=True, modo_default_tablet="hibrida"):
+    """Guarda el modo de operación de inspecciones para la empresa (Híbrida Autónoma IoT o 100% Manual)."""
+    cfg = get_config()
+    cfg["inspeccion_hibrida_cfg"] = {
+        "habilitada": bool(habilitada),
+        "permitir_contraste_tecnico": bool(permitir_contraste_tecnico),
+        "modo_default_tablet": "manual" if (not habilitada or modo_default_tablet == "manual") else "hibrida",
+    }
+    save_config(cfg)
+    return True, (
+        "Modo Híbrido Autónomo con sensores Energy & Control habilitado."
+        if habilitada else
+        "Modo 100% Manual activado para toda la planta (sin prellenado IoT)."
+    )
+
+
+def get_sensores_vinculados_equipo(area, equipo, codigo_equipo=""):
+    """
+    Resuelve todos los dispositivos activos (Baliza padre + nodos hijos EC-Air, EC-Hydro, EC-Dose, EC-Diff)
+    vinculados a un equipo de planta.
+    """
+    balizas = get_balizas_config(solo_activas=True)
+    area_l = (area or "").strip().lower()
+    eq_l = (equipo or "").strip().lower()
+    cod_l = (codigo_equipo or "").strip().lower()
+
+    directos = []
+    directos_ids = set()
+    for b in balizas:
+        b_cod = (b.get("codigo_equipo") or "").strip().lower()
+        b_eq = (b.get("equipo") or "").strip().lower()
+        b_area = (b.get("area") or "").strip().lower()
+        match_cod = bool(cod_l and b_cod and cod_l == b_cod)
+        match_nom = bool(eq_l and b_eq and eq_l == b_eq and (not area_l or not b_area or area_l == b_area))
+        if match_cod or match_nom:
+            directos.append(b)
+            directos_ids.add(b["baliza_id"].strip().upper())
+
+    # Incluir nodos hijos (EC-Air / EC-Hydro / EC-Dose / EC-Diff) cuya baliza_padre_id coincida con alguna baliza directa
+    todos = list(directos)
+    vistos = set(directos_ids)
+    for b in balizas:
+        bid_u = b["baliza_id"].strip().upper()
+        pid_u = (b.get("baliza_padre_id") or "").strip().upper()
+        if bid_u not in vistos and pid_u and pid_u in directos_ids:
+            todos.append(b)
+            vistos.add(bid_u)
+    return todos
+
+
+def _evaluar_valor_custom(val, u_cust):
+    """Evalúa un número contra umbrales personalizados min_ok/max_ok/min_obs/max_obs. Retorna ('OK'|'Observación'|'Falla')."""
+    min_obs = u_cust.get("min_obs")
+    max_obs = u_cust.get("max_obs")
+    min_ok = u_cust.get("min_ok")
+    max_ok = u_cust.get("max_ok")
+
+    if min_obs is not None and val < float(min_obs):
+        return "Falla"
+    if max_obs is not None and val > float(max_obs):
+        return "Falla"
+    if min_ok is not None and val < float(min_ok):
+        return "Observación" if min_obs is not None else "Falla"
+    if max_ok is not None and val > float(max_ok):
+        return "Observación" if max_obs is not None else "Falla"
+    return "OK"
+
+
+def _seleccionar_sensor_para_metrica(metrica, sensores_estado):
+    """Elige el dispositivo más adecuado dentro de los sensores del equipo para una métrica dada."""
+    if not sensores_estado:
+        return None
+    m = (metrica or "").strip()
+
+    def _by_hw(hw_list):
+        cands = [s for s in sensores_estado if s["modo_hardware"] in hw_list]
+        if not cands:
+            return None
+        # Preferir sensores en línea si hubiera más de uno del mismo tipo
+        online_c = [s for s in cands if s["en_linea"]]
+        return online_c[0] if online_c else cands[0]
+
+    if m.startswith("hydro_"):
+        return _by_hw(("ec_hydro",))
+    if m.startswith("dose_"):
+        return _by_hw(("ec_dose",))
+    if m.startswith("diff_"):
+        return _by_hw(("ec_diff",))
+    if m in ("ec_air_temp", "ec_air_kurtosis"):
+        return _by_hw(("ec_air", "hibrido"))
+    if m == "vibracion_rms":
+        return _by_hw(("ec_air", "hibrido", "baliza_cableada"))
+    # Métricas de Baliza (3Φ, 4-20 mA, PT100, DI, SHT40, RS-485)
+    return _by_hw(("baliza_cableada", "hibrido", "ec_air"))
+
+
+def _evaluar_metrica_en_trama(metrica, trama, baliza_cfg, regla):
+    """
+    Evalúa una métrica específica sobre una trama en línea.
+    Retorna dict: {ok_eval, estado, valor_str, detalle}.
+    """
+    perfil_k = baliza_cfg.get("perfil_equipo") or trama.get("perfil_equipo") or "motor"
+    perfil_cfg = get_perfil_config(perfil_k)
+    usar_perf = bool(regla.get("usar_umbrales_perfil", True))
+    u_cust = regla.get("umbrales_custom") or {}
+    m = (metrica or "").strip()
+
+    def _num_eval_est(val, cfg_lim):
+        if not usar_perf and u_cust:
+            return _evaluar_valor_custom(val, u_cust)
+        if cfg_lim.get("alarm_low") is not None and val <= float(cfg_lim["alarm_low"]):
+            return "Falla"
+        if cfg_lim.get("alarm_high") is not None and val >= float(cfg_lim["alarm_high"]):
+            return "Falla"
+        if cfg_lim.get("warn_low") is not None and val <= float(cfg_lim["warn_low"]):
+            return "Observación"
+        if cfg_lim.get("warn_high") is not None and val >= float(cfg_lim["warn_high"]):
+            return "Observación"
+        return "OK"
+
+    if m == "elec_salud_nema":
+        vp = float(trama.get("voltaje_prom") or 0.0)
+        ip = float(trama.get("corriente_prom") or 0.0)
+        dv = float(trama.get("desequilibrio_v_pct") or 0.0)
+        di = float(trama.get("desbalance_i_pct") or 0.0)
+        kw = float(trama.get("potencia_kw") or 0.0)
+        _, _, desv_v = evaluar_nivel_tension(vp)
+        if dv > 2.0 or di > 10.0 or abs(desv_v) > 10.0:
+            est = "Falla"
+        elif dv >= 1.0 or di >= 5.0 or abs(desv_v) >= 5.0:
+            est = "Observación"
+        else:
+            est = "OK"
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{vp:.1f}V • {ip:.1f}A • {kw:.1f}kW (ΔV {dv:.1f}% / ΔI {di:.1f}%)",
+            "detalle": "NEMA MG-1",
+        }
+
+    if m == "arranques_hr":
+        arr = int(trama.get("arranques_hr") or 0)
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(float(arr), u_cust)
+        else:
+            est = "Falla" if arr >= 7 else ("Observación" if arr >= 5 else "OK")
+        return {"ok_eval": True, "estado": est, "valor_str": f"{arr} arranques/h", "detalle": "Ciclado motor"}
+
+    if m == "tablero_ambiente":
+        t_tab = float(trama.get("temp_tablero") or 0.0)
+        rh_tab = float(trama.get("humedad_tablero") or 0.0)
+        dp_tab = float(trama.get("punto_rocio") or 0.0)
+        margen = round(t_tab - dp_tab, 1)
+        if margen <= 2.5 or t_tab >= 55.0:
+            est = "Falla"
+        elif margen <= 5.0 or t_tab >= 45.0:
+            est = "Observación"
+        else:
+            est = "OK"
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{t_tab:.1f} °C • {rh_tab:.0f}% HR (ΔRocío {margen:.1f} °C)",
+            "detalle": "SHT40 Tablero",
+        }
+
+    if m in ("ai1", "ai2", "ai3", "ai4"):
+        c_ai = (perfil_cfg.get("ai") or {}).get(m, {"label": m.upper(), "unit": "", "min": 0.0, "max": 100.0})
+        ma_v = float(trama.get(f"{m}_ma") or 0.0)
+        val_esc = escalar_4_20ma(ma_v, float(c_ai.get("min", 0.0)), float(c_ai.get("max", 100.0)))
+        if val_esc is None:
+            return {
+                "ok_eval": True,
+                "estado": "Falla",
+                "valor_str": f"LAZO ABIERTO ({ma_v:.2f} mA)",
+                "detalle": c_ai.get("label", m.upper()),
+            }
+        est = _num_eval_est(val_esc, c_ai)
+        unit = c_ai.get("unit", "")
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{val_esc:g} {unit}".strip(),
+            "detalle": f"{c_ai.get('label', m.upper())} ({ma_v:.2f} mA)",
+        }
+
+    if m in ("pt100_1", "pt100_2"):
+        c_pt = (perfil_cfg.get("pt100") or {}).get(m, {"label": m.upper(), "unit": "°C"})
+        t_val = float(trama.get(m) or 0.0)
+        est = _num_eval_est(t_val, c_pt)
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{t_val:.1f} °C",
+            "detalle": c_pt.get("label", m.upper()),
+        }
+
+    if m == "delta_t_pt100":
+        c_p1 = (perfil_cfg.get("pt100") or {}).get("pt100_1", {"label": "PT100-1"})
+        c_p2 = (perfil_cfg.get("pt100") or {}).get("pt100_2", {"label": "PT100-2"})
+        t1 = float(trama.get("pt100_1") or 0.0)
+        t2 = float(trama.get("pt100_2") or 0.0)
+        dt = round(abs(t2 - t1), 1)
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(dt, u_cust)
+        else:
+            e1 = _num_eval_est(t1, c_p1)
+            e2 = _num_eval_est(t2, c_p2)
+            orden = {"OK": 0, "Observación": 1, "Falla": 2}
+            est = e1 if orden[e1] >= orden[e2] else e2
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"T1 {t1:.1f} °C / T2 {t2:.1f} °C (ΔT {dt:.1f} °C)",
+            "detalle": "Sondas PT100",
+        }
+
+    if m in ("di1", "di2", "di3", "di4"):
+        c_di = (perfil_cfg.get("di") or {}).get(m, {"label": m.upper(), "type": "info"})
+        v_di = int(trama.get(m) or 0)
+        dt_t = c_di.get("type", "info")
+        if dt_t == "alarm_on":
+            est = "Falla" if v_di == 1 else "OK"
+            txt = "ALARMA (1)" if v_di == 1 else "Normal (0)"
+        elif dt_t == "alarm_off":
+            est = "Falla" if v_di == 0 else "OK"
+            txt = "FALLA / SIN SEÑAL (0)" if v_di == 0 else "OK / Activo (1)"
+        elif dt_t == "warn_on":
+            est = "Observación" if v_di == 1 else "OK"
+            txt = "AVISO (1)" if v_di == 1 else "Normal (0)"
+        else:
+            est = "OK"
+            txt = "ACTIVO (1)" if v_di == 1 else "Inactivo (0)"
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{c_di.get('label', m.upper())}: {txt}",
+            "detalle": m.upper(),
+        }
+
+    if m == "vibracion_rms":
+        vib = float(trama.get("vibracion_rms") or 0.0)
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(vib, u_cust)
+        else:
+            est = "Falla" if vib >= 7.1 else ("Observación" if vib >= 4.5 else "OK")
+        zona = "Zona D" if vib >= 7.1 else ("Zona C" if vib >= 4.5 else ("Zona B" if vib >= 1.8 else "Zona A"))
+        return {
+            "ok_eval": True,
+            "estado": est,
+            "valor_str": f"{vib:.2f} mm/s RMS ({zona})",
+            "detalle": "ISO 20816",
+        }
+
+    if m == "ec_air_temp":
+        t_c = float(trama.get("pt100_1") or trama.get("temperatura") or 0.0)
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(t_c, u_cust)
+        else:
+            est = "Falla" if t_c >= 85.0 else ("Observación" if t_c >= 75.0 else "OK")
+        return {"ok_eval": True, "estado": est, "valor_str": f"{t_c:.1f} °C (TMP117)", "detalle": "Temp. superficial motor"}
+
+    if m == "ec_air_kurtosis":
+        sal = parsear_salud_ec_air(trama)
+        kv = sal.get("kurtosis")
+        if kv is None:
+            return {"ok_eval": False, "motivo": "Sin lectura de curtosis FFT en la última trama"}
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(float(kv), u_cust)
+        else:
+            est = "Falla" if kv >= 7.5 else ("Observación" if kv >= 5.0 else "OK")
+        f_txt = f" • {sal['peak_freq_hz']:.1f} Hz" if sal.get("peak_freq_hz") is not None else ""
+        return {"ok_eval": True, "estado": est, "valor_str": f"K = {kv:.1f}{f_txt}", "detalle": "Espectro FFT EC-Air"}
+
+    if m in ("hydro_ph", "hydro_ec", "hydro_orp", "hydro_lsi"):
+        hd = parsear_datos_ec_hydro(trama, baliza_cfg=baliza_cfg)
+        if m == "hydro_ph":
+            v = hd.get("ph")
+            if v is None:
+                return {"ok_eval": False, "motivo": "Sin dato de pH en EC-Hydro"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(v, u_cust)
+            else:
+                est = "Falla" if (v < 6.5 or v > 9.0) else ("Observación" if (v < 6.8 or v > 8.5) else "OK")
+            return {"ok_eval": True, "estado": est, "valor_str": f"pH {v:.2f} ({hd['temp_agua_c']:.1f} °C)", "detalle": "EC-Hydro"}
+        if m == "hydro_ec":
+            v = hd.get("ec_us_cm")
+            if v is None:
+                return {"ok_eval": False, "motivo": "Sin dato de conductividad en EC-Hydro"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(v, u_cust)
+            else:
+                est = "Falla" if v >= 4200.0 else ("Observación" if v >= 3500.0 else "OK")
+            tds_s = f" • TDS {hd['tds_ppm']:.0f} ppm" if hd.get("tds_ppm") is not None else ""
+            return {"ok_eval": True, "estado": est, "valor_str": f"{v:.0f} µS/cm{tds_s}", "detalle": "EC-Hydro"}
+        if m == "hydro_orp":
+            v = hd.get("orp_mv")
+            if v is None:
+                return {"ok_eval": False, "motivo": "Sin dato de ORP en EC-Hydro"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(float(v), u_cust)
+            else:
+                est = "Falla" if (v < 200 or v > 800) else ("Observación" if (v < 250 or v > 750) else "OK")
+            return {"ok_eval": True, "estado": est, "valor_str": f"{v} mV", "detalle": "EC-Hydro ORP"}
+        if m == "hydro_lsi":
+            lsi_i = hd.get("lsi_info")
+            if not lsi_i:
+                return {"ok_eval": False, "motivo": "Faltan pH/Conductividad para calcular LSI"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(float(lsi_i["lsi"]), u_cust)
+            else:
+                est = "Falla" if lsi_i["severidad"] == 2 else ("Observación" if lsi_i["severidad"] == 1 else "OK")
+            return {
+                "ok_eval": True,
+                "estado": est,
+                "valor_str": f"LSI {lsi_i['lsi']:+.2f} • RSI {lsi_i['rsi']:.2f} ({lsi_i['clasificacion']})",
+                "detalle": "Equilibrio Langelier",
+            }
+
+    if m in ("dose_lpr_mpy", "dose_enclavamientos"):
+        mb = trama.get("modbus_data") or {}
+        if m == "dose_lpr_mpy":
+            raw_lpr = mb.get("Corrosion LPR (mpy)")
+            m_n = re.search(r"-?\d+(?:\.\d+)?", str(raw_lpr or ""))
+            val = float(m_n.group(0)) if m_n else escalar_4_20ma(trama.get("ai1_ma", 4.0), 0.0, 10.0)
+            if val is None:
+                return {"ok_eval": False, "motivo": "Sin lectura de corrosión LPR en EC-Dose"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(val, u_cust)
+            else:
+                est = "Falla" if val >= 2.0 else ("Observación" if val >= 1.5 else "OK")
+            return {"ok_eval": True, "estado": est, "valor_str": f"{val:.2f} mpy", "detalle": "Corrosión LPR EC-Dose"}
+        else:
+            flw_ok = int(trama.get("di1") or 1)
+            niv_bajo = int(trama.get("di2") or 0)
+            fail_s = int(trama.get("di3") or 0)
+            if fail_s == 1 or flw_ok == 0:
+                est = "Falla"
+            elif niv_bajo == 1:
+                est = "Observación"
+            else:
+                est = "OK"
+            return {
+                "ok_eval": True,
+                "estado": est,
+                "valor_str": f"Flujo={'OK' if flw_ok else 'SIN FLUJO'} • Tanques={'BAJO' if niv_bajo else 'OK'} • FailSafe={'ACTIVO' if fail_s else 'Normal'}",
+                "detalle": "Enclavamientos EC-Dose",
+            }
+
+    if m in ("diff_dp_bar", "diff_fouling"):
+        mb = trama.get("modbus_data") or {}
+        if m == "diff_dp_bar":
+            raw_dp = mb.get("Delta P (bar)")
+            m_n = re.search(r"-?\d+(?:\.\d+)?", str(raw_dp or ""))
+            val = float(m_n.group(0)) if m_n else escalar_4_20ma(trama.get("ai1_ma", 4.0), 0.0, 5.0)
+            if val is None:
+                return {"ok_eval": False, "motivo": "Sin lectura ΔP en EC-Diff"}
+            cip_lim = float((baliza_cfg.get("dose_config") or {}).get("diff_cip_bar", 1.2))
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(val, u_cust)
+            else:
+                est = "Falla" if val >= cip_lim else ("Observación" if val >= round(cip_lim * 0.75, 2) else "OK")
+            return {"ok_eval": True, "estado": est, "valor_str": f"ΔP {val:.2f} bar (CIP {cip_lim:.2f} bar)", "detalle": "EC-Diff"}
+        else:
+            raw_f = mb.get("Tasa Ensuciamiento (mbar/dia)")
+            m_n = re.search(r"-?\d+(?:\.\d+)?", str(raw_f or ""))
+            val = float(m_n.group(0)) if m_n else escalar_4_20ma(trama.get("ai4_ma", 4.0), 0.0, 100.0)
+            if val is None:
+                return {"ok_eval": False, "motivo": "Sin dato Fouling Rate en EC-Diff"}
+            if not usar_perf and u_cust:
+                est = _evaluar_valor_custom(val, u_cust)
+            else:
+                est = "Falla" if val >= 40.0 else ("Observación" if val >= 25.0 else "OK")
+            dias_c = mb.get("Dias a CIP / Cambio")
+            d_txt = f" • {dias_c} d a CIP" if dias_c not in (None, "") else ""
+            return {"ok_eval": True, "estado": est, "valor_str": f"{val:.1f} mbar/día{d_txt}", "detalle": "Fouling EC-Diff"}
+
+    if m == "modbus_emcp_bateria":
+        mb = trama.get("modbus_data") or {}
+        bat = None
+        for k_b in ("Batería Arranque", "bateria_vdc"):
+            if k_b in mb:
+                m_n = re.search(r"-?\d+(?:\.\d+)?", str(mb[k_b] or ""))
+                if m_n:
+                    bat = float(m_n.group(0))
+                    break
+        if bat is None:
+            return {"ok_eval": False, "motivo": "Sin lectura de batería EMCP en Modbus RS-485"}
+        if not usar_perf and u_cust:
+            est = _evaluar_valor_custom(bat, u_cust)
+        else:
+            est = "Falla" if bat < 22.5 else ("Observación" if bat < 24.0 else "OK")
+        return {"ok_eval": True, "estado": est, "valor_str": f"{bat:.1f} V DC", "detalle": "EMCP 4.2 Batería"}
+
+    if m == "modbus_vfd_control":
+        mb = trama.get("modbus_data") or {}
+        if not mb:
+            return {"ok_eval": False, "motivo": "Sin registros RS-485 Modbus en la última trama"}
+        # Evaluar alertas específicas de Modbus usando el motor existente
+        est_mb, als_mb = evaluar_telemetria_rev21(
+            trama,
+            modulos={"electrico": False, "analogico": False, "tanque": False, "rtd": False, "vibracion": False, "digital": False, "modbus": True},
+            modo_hardware="baliza_cableada",
+            baliza_cfg=baliza_cfg,
+        )
+        # Filtrar solo alertas provenientes de Modbus (excluir SHT40 tablero)
+        als_solo_mb = [a for a in als_mb if "tablero" not in a.lower() and "condensación" not in a.lower()]
+        if any(a.startswith("🔴") for a in als_solo_mb):
+            est = "Falla"
+        elif any(a.startswith("🟡") for a in als_solo_mb):
+            est = "Observación"
+        else:
+            est = "OK"
+        resumen_kv = " • ".join(f"{k}: {v}" for k, v in list(mb.items())[:3])
+        return {"ok_eval": True, "estado": est, "valor_str": resumen_kv, "detalle": "RS-485 Modbus"}
+
+    return {"ok_eval": False, "motivo": f"Métrica '{m}' no soportada"}
+
+
+def evaluar_checklist_hibrido_equipo(area, equipo, codigo_equipo, plantilla):
+    """
+    Evalúa en tiempo real todos los puntos de una plantilla de inspección contra los sensores
+    Energy & Control vinculados al equipo, aplicando respaldo seguro OFFLINE:
+      - Si un sensor está OFFLINE o sin tramas, jamás marca OK; cambia el punto a RESPALDO_OFFLINE
+        para exigir verificación manual en sitio.
+      - Si el sensor está EN LÍNEA, prellena el estado y la medición exacta con trazabilidad de trama.
+    """
+    items = list((plantilla or {}).get("items") or [])
+    reglas_list = _normalizar_reglas_iot_lista((plantilla or {}).get("reglas_iot") or [], n_items=len(items))
+    reglas_by_idx = {r["idx"]: r for r in reglas_list}
+
+    sensores_cfg = get_sensores_vinculados_equipo(area, equipo, codigo_equipo)
+    ultimas_map = get_ultima_telemetria_por_balizas() if sensores_cfg else {}
+
+    sensores_estado = []
+    for b in sensores_cfg:
+        bid_u = b["baliza_id"].strip().upper()
+        trama = ultimas_map.get(bid_u)
+        m_hw = b.get("modo_hardware") or normalizar_modo_hardware(None, bid_u, b.get("perfil_equipo", ""))
+        umbral_s = MODOS_HARDWARE_BALIZA.get(m_hw, MODOS_HARDWARE_BALIZA["baliza_cableada"]).get("offline_default_seg", 90)
+        if trama:
+            conn_i = evaluar_conectividad_baliza(trama, umbral_offline_seg=umbral_s)
+        else:
+            conn_i = {
+                "en_linea": False,
+                "edad_seg": None,
+                "texto_edad": "Sin tramas recibidas",
+                "umbral_seg": umbral_s,
+                "hora_trama": "",
+                "trama_id": None,
+            }
+        sensores_estado.append({
+            "baliza_id": bid_u,
+            "modo_hardware": m_hw,
+            "modo_corto": MODOS_HARDWARE_BALIZA.get(m_hw, {}).get("corto", m_hw),
+            "icono": MODOS_HARDWARE_BALIZA.get(m_hw, {}).get("icono", "📡"),
+            "en_linea": bool(conn_i["en_linea"]),
+            "texto_edad": conn_i["texto_edad"],
+            "hora_trama": conn_i.get("hora_trama") or "",
+            "trama_id": conn_i.get("trama_id"),
+            "baliza_cfg": b,
+            "trama": trama,
+        })
+
+    puntos_eval = []
+    cnt_auto_ok = cnt_auto_obs = cnt_auto_falla = 0
+    cnt_audit = cnt_manual = cnt_offline = cnt_sin_sensor = 0
+
+    for idx_i, tarea in enumerate(items):
+        regla = reglas_by_idx.get(idx_i)
+        if not regla or regla.get("modo") == "manual" or not regla.get("metrica"):
+            cnt_manual += 1
+            puntos_eval.append({
+                "idx": idx_i,
+                "tarea": tarea,
+                "modo_regla": "manual",
+                "metrica": "",
+                "origen_punto": "MANUAL",
+                "estado_iot": None,
+                "valor_display": "",
+                "resumen_sensor": "",
+                "aviso": "",
+                "baliza_id": "",
+                "trama_id": None,
+                "ts_lectura": "",
+            })
+            continue
+
+        modo_r = regla["modo"]
+        met_k = regla["metrica"]
+        sensor = _seleccionar_sensor_para_metrica(met_k, sensores_estado)
+
+        if sensor is None:
+            cnt_sin_sensor += 1
+            puntos_eval.append({
+                "idx": idx_i,
+                "tarea": tarea,
+                "modo_regla": modo_r,
+                "metrica": met_k,
+                "origen_punto": "SIN_SENSOR",
+                "estado_iot": None,
+                "valor_display": "",
+                "resumen_sensor": "",
+                "aviso": f"ℹ️ Sin sensor vinculado para '{METRICAS_IOT_CHECKLIST.get(met_k, met_k)}' — verificar manualmente.",
+                "baliza_id": "",
+                "trama_id": None,
+                "ts_lectura": "",
+            })
+            continue
+
+        if not sensor["en_linea"] or sensor["trama"] is None:
+            cnt_offline += 1
+            puntos_eval.append({
+                "idx": idx_i,
+                "tarea": tarea,
+                "modo_regla": modo_r,
+                "metrica": met_k,
+                "origen_punto": "RESPALDO_OFFLINE",
+                "estado_iot": None,
+                "valor_display": "",
+                "resumen_sensor": f"Sensor {sensor['baliza_id']} OFFLINE ({sensor['texto_edad']})",
+                "aviso": f"⚠️ Sensor {sensor['baliza_id']} OFFLINE ({sensor['texto_edad']}) — Verificar manualmente en sitio.",
+                "baliza_id": sensor["baliza_id"],
+                "trama_id": sensor["trama_id"],
+                "ts_lectura": sensor["hora_trama"],
+            })
+            continue
+
+        ev = _evaluar_metrica_en_trama(met_k, sensor["trama"], sensor["baliza_cfg"], regla)
+        if not ev.get("ok_eval"):
+            cnt_offline += 1
+            puntos_eval.append({
+                "idx": idx_i,
+                "tarea": tarea,
+                "modo_regla": modo_r,
+                "metrica": met_k,
+                "origen_punto": "RESPALDO_OFFLINE",
+                "estado_iot": None,
+                "valor_display": "",
+                "resumen_sensor": ev.get("motivo", "Dato no disponible"),
+                "aviso": f"⚠️ {sensor['baliza_id']}: {ev.get('motivo', 'Sin dato válido')} — Verificar manualmente.",
+                "baliza_id": sensor["baliza_id"],
+                "trama_id": sensor["trama_id"],
+                "ts_lectura": sensor["hora_trama"],
+            })
+            continue
+
+        est_iot = ev["estado"]
+        val_disp = ev["valor_str"]
+        res_s = f"{val_disp} • {sensor['baliza_id']} ({sensor['texto_edad']})"
+        if modo_r == "auto_iot":
+            orig_p = "AUTO_IOT"
+            if est_iot == "OK":
+                cnt_auto_ok += 1
+            elif est_iot == "Observación":
+                cnt_auto_obs += 1
+            else:
+                cnt_auto_falla += 1
+        else:
+            orig_p = "AUDITADO_IOT"
+            cnt_audit += 1
+
+        puntos_eval.append({
+            "idx": idx_i,
+            "tarea": tarea,
+            "modo_regla": modo_r,
+            "metrica": met_k,
+            "origen_punto": orig_p,
+            "estado_iot": est_iot,
+            "valor_display": val_disp,
+            "resumen_sensor": res_s,
+            "aviso": "",
+            "baliza_id": sensor["baliza_id"],
+            "trama_id": sensor["trama_id"],
+            "ts_lectura": sensor["hora_trama"],
+        })
+
+    n_online = sum(1 for s in sensores_estado if s["en_linea"])
+    n_auto_tot = cnt_auto_ok + cnt_auto_obs + cnt_auto_falla
+    trazabilidad_iot = [
+        {
+            "baliza_id": s["baliza_id"],
+            "hardware": s["modo_corto"],
+            "estado": "EN LÍNEA" if s["en_linea"] else "OFFLINE",
+            "trama_id": s["trama_id"],
+            "hora_trama": s["hora_trama"],
+            "antiguedad": s["texto_edad"],
+        }
+        for s in sensores_estado
+    ]
+
+    return {
+        "tiene_sensores": len(sensores_estado) > 0,
+        "sensores_total": len(sensores_estado),
+        "sensores_online": n_online,
+        "sensores": sensores_estado,
+        "trazabilidad_iot": trazabilidad_iot,
+        "puntos": puntos_eval,
+        "resumen": {
+            "total": len(items),
+            "auto_total": n_auto_tot,
+            "auto_ok": cnt_auto_ok,
+            "auto_obs": cnt_auto_obs,
+            "auto_falla": cnt_auto_falla,
+            "auditados": cnt_audit,
+            "manuales": cnt_manual,
+            "offline_fallback": cnt_offline,
+            "sin_sensor": cnt_sin_sensor,
+            "elegible_autonoma": (len(items) > 0 and n_auto_tot == len(items) and cnt_offline == 0 and cnt_manual == 0 and cnt_audit == 0),
+        },
+    }
 
 
 # ==============================================================================
