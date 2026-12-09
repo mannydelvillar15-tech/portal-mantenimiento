@@ -20,7 +20,7 @@ import modulo_control_maquinas
 import modulo_guia_herramientas
 import modulo_inspeccion_equipos
 import modulo_alertas_voz
-import modulo_jarvis
+import modulo_beta
 import unicodedata
 import urllib.parse
 
@@ -482,7 +482,7 @@ SECCIONES_MENU = [
     "🏢 Control por Sede",
     "📋 Inspección de Equipos",
     "🔊 Alertas por Voz",
-    "💠 JARVIS",
+    "💠 BETA",
 ]
 
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
@@ -495,7 +495,7 @@ ETIQUETAS_MENU = {
 GRUPOS_MENU_SIDEBAR = [
     ("🧭 Inicio y Operación", [
         "🧭 Empieza aquí",
-        "💠 JARVIS",
+        "💠 BETA",
         "📝 Registro de Solicitudes",
         "📋 Visor de Solicitudes",
         "🚨 Centro de Alarmas",
@@ -6615,7 +6615,7 @@ def render_dashboard():
 
             if st.session_state.get("modal_accesos_abierto", False):
                 modal_historial_accesos()
-            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores") or (is_admin and st.session_state.pop("jarvis_open_excel_req", False)):
+            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores") or (is_admin and st.session_state.pop("beta_open_excel_req", False)):
                 modal_exportar_excel()
             if b4.button("🚪 Salir", use_container_width=True):
                 st.session_state.authenticated = False
@@ -6727,7 +6727,7 @@ def render_dashboard():
             if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
                 st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
         if tabs_perm.get(SECCIONES_MENU[19], True):
-            modulo_jarvis.render_jarvis_sidebar_control()
+            modulo_beta.render_beta_sidebar_control()
         st.divider()
         st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
 
@@ -7054,10 +7054,10 @@ def render_dashboard():
 
     _monitor_global_ot_y_alertas()
     if tabs_perm.get(SECCIONES_MENU[19], True):
-        modulo_jarvis.render_jarvis_global_overlay(
+        modulo_beta.render_beta_global_overlay(
             db, logic, cfg=cfg, user=user, is_admin=is_admin,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-            tab_jarvis_key=SECCIONES_MENU[19],
+            tab_beta_key=SECCIONES_MENU[19],
         )
 
     seccion_activa = st.session_state.seccion_activa
@@ -10803,12 +10803,12 @@ def render_dashboard():
         mes_corto_h = mes_home[:3]
         areas_sede_home = set(db.get_areas_de_sede(sede_activa_sb, cfg)) if multi_sede_activo else None
 
-        # Franja interactiva rápida de JARVIS en Pantalla de Inicio (si está habilitada para este departamento)
+        # Franja interactiva rápida de BETA en Pantalla de Inicio (si está habilitada para este departamento)
         if tabs_perm.get(SECCIONES_MENU[19], True):
-            modulo_jarvis.render_jarvis_home_strip(
+            modulo_beta.render_beta_home_strip(
                 db, logic, cfg=cfg, user=user,
                 areas_filtro=areas_sede_home,
-                tab_jarvis_key=SECCIONES_MENU[19],
+                tab_beta_key=SECCIONES_MENU[19],
             )
 
         # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
@@ -10963,10 +10963,10 @@ def render_dashboard():
         )
 
     # ==========================================================
-    # PESTAÑA 20: ASISTENTE INTELIGENTE JARVIS (FASE 1 — GEMINI + VOZ)
+    # PESTAÑA 20: ASISTENTE INTELIGENTE BETA (FASE 1 — GEMINI + VOZ)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[19]:
-        modulo_jarvis.render_jarvis_tab(
+        modulo_beta.render_beta_tab(
             db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
             user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
         )

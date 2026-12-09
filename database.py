@@ -2193,7 +2193,7 @@ def init_db():
 
     # Índices de alto rendimiento para consultas frecuentes
     c.execute(f"""
-        CREATE TABLE IF NOT EXISTS jarvis_historial (
+        CREATE TABLE IF NOT EXISTS beta_historial (
             id {pk_auto},
             timestamp TEXT NOT NULL,
             username TEXT DEFAULT '',
@@ -2214,7 +2214,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_plan_anio_mes_area ON plan_mantenimiento_items (anio, mes, area)",
         "CREATE INDEX IF NOT EXISTS idx_prod_bloq_anio_mes ON produccion_bloqueos (anio, mes, fecha)",
         "CREATE INDEX IF NOT EXISTS idx_chk_exec_plan_item ON checklist_ejecuciones (plan_item_id, id DESC)",
-        "CREATE INDEX IF NOT EXISTS idx_jarvis_hist_user ON jarvis_historial (username, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_beta_hist_user ON beta_historial (username, id DESC)",
     ]
     for idx_q in indices_sql:
         try:
@@ -12520,10 +12520,10 @@ def get_herramientas_movimientos(limite=80):
 
 
 # ==============================================================================
-# CONFIGURACIÓN DE JARVIS E HISTORIAL PERSISTENTE CON AUTO-PURGA ESTRICTA
+# CONFIGURACIÓN DE BETA E HISTORIAL PERSISTENTE CON AUTO-PURGA ESTRICTA
 # ==============================================================================
 
-DEFAULT_JARVIS_CONFIG = {
+DEFAULT_BETA_CONFIG = {
     "modelo_preferido": "gemini-3.8-flash",
     "voz_velocidad": 1.03,
     "voz_tono": 0.96,
@@ -12536,19 +12536,19 @@ DEFAULT_JARVIS_CONFIG = {
     "historial_activo": True,
     "historial_max_registros": 100,
     "wake_word": "Beta",
-    "wake_aliases": "veta, asistente, jarvis",
+    "wake_aliases": "veta, asistente",
 }
 
 
-def get_jarvis_config(cfg=None):
-    """Retorna la configuración normalizada de JARVIS guardada en config['jarvis_cfg']."""
+def get_beta_config(cfg=None):
+    """Retorna la configuración normalizada de BETA guardada en config['beta_cfg']."""
     if cfg is None:
         cfg = get_config()
-    raw = cfg.get("jarvis_cfg") if isinstance(cfg, dict) else {}
+    raw = cfg.get("beta_cfg") if isinstance(cfg, dict) else {}
     if not isinstance(raw, dict):
         raw = {}
-    out = dict(DEFAULT_JARVIS_CONFIG)
-    for k, v_def in DEFAULT_JARVIS_CONFIG.items():
+    out = dict(DEFAULT_BETA_CONFIG)
+    for k, v_def in DEFAULT_BETA_CONFIG.items():
         if k in raw and raw[k] is not None:
             out[k] = raw[k]
     out["voz_velocidad"] = max(0.75, min(1.35, float(out.get("voz_velocidad", 1.03))))
@@ -12561,24 +12561,24 @@ def get_jarvis_config(cfg=None):
     for lk in ("deptos_habilitados", "deptos_acciones", "deptos_costos"):
         val_l = out.get(lk)
         if not isinstance(val_l, list):
-            out[lk] = list(DEFAULT_JARVIS_CONFIG[lk])
+            out[lk] = list(DEFAULT_BETA_CONFIG[lk])
     out["wake_word"] = str(out.get("wake_word") or "Beta").strip() or "Beta"
-    out["wake_aliases"] = str(out.get("wake_aliases") or "veta, asistente, jarvis").strip()
+    out["wake_aliases"] = str(out.get("wake_aliases") or "veta, asistente").strip()
     return out
 
 
-def save_jarvis_config(j_cfg):
-    """Guarda la configuración de JARVIS en config y aplica el nuevo límite de historial."""
+def save_beta_config(j_cfg):
+    """Guarda la configuración de BETA en config y aplica el nuevo límite de historial."""
     cfg = get_config()
-    clean = get_jarvis_config({"jarvis_cfg": j_cfg})
-    cfg["jarvis_cfg"] = clean
+    clean = get_beta_config({"beta_cfg": j_cfg})
+    cfg["beta_cfg"] = clean
     save_config(cfg)
     if clean["historial_activo"]:
-        purgar_jarvis_historial(conservar_ultimos=clean["historial_max_registros"])
-    return True, "Configuración de JARVIS guardada correctamente."
+        purgar_beta_historial(conservar_ultimos=clean["historial_max_registros"])
+    return True, "Configuración de BETA guardada correctamente."
 
 
-def add_jarvis_mensaje(
+def add_beta_mensaje(
     username,
     nombre_usuario,
     departamento,
@@ -12590,10 +12590,10 @@ def add_jarvis_mensaje(
     max_registros=None,
 ):
     """
-    Guarda un mensaje de JARVIS en `jarvis_historial` y ejecuta auto-purga inmediata
+    Guarda un mensaje de BETA en `beta_historial` y ejecuta auto-purga inmediata
     para garantizar que nunca se supere `max_registros` en la base de datos.
     """
-    jcfg = get_jarvis_config()
+    jcfg = get_beta_config()
     if not jcfg.get("historial_activo", True):
         return False
     cap = max(10, min(500, int(max_registros if max_registros is not None else jcfg.get("historial_max_registros", 100))))
@@ -12604,7 +12604,7 @@ def add_jarvis_mensaje(
     tools_str = json.dumps(list(tools or []), ensure_ascii=False)
     c.execute(
         f"""
-        INSERT INTO jarvis_historial (
+        INSERT INTO beta_historial (
             timestamp, username, nombre_usuario, departamento, role, content, modelo, tools_json, origen
         ) VALUES ({', '.join([ph] * 9)})
         """,
@@ -12622,7 +12622,7 @@ def add_jarvis_mensaje(
     )
     # Auto-purga estricta: conservar solo los últimos `cap` registros globales
     c.execute(
-        f"DELETE FROM jarvis_historial WHERE id NOT IN (SELECT id FROM (SELECT id FROM jarvis_historial ORDER BY id DESC LIMIT {ph}) AS keep_j)",
+        f"DELETE FROM beta_historial WHERE id NOT IN (SELECT id FROM (SELECT id FROM beta_historial ORDER BY id DESC LIMIT {ph}) AS keep_j)",
         (cap,),
     )
     conn.commit()
@@ -12630,19 +12630,19 @@ def add_jarvis_mensaje(
     return True
 
 
-def get_jarvis_historial(username=None, limite=50):
-    """Recupera el historial reciente de JARVIS (filtrado por usuario o global para auditoría)."""
+def get_beta_historial(username=None, limite=50):
+    """Recupera el historial reciente de BETA (filtrado por usuario o global para auditoría)."""
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
     lim = max(1, min(500, int(limite or 50)))
     if username:
         c.execute(
-            f"SELECT * FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}",
+            f"SELECT * FROM beta_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}",
             (str(username).strip(), lim),
         )
     else:
-        c.execute(f"SELECT * FROM jarvis_historial ORDER BY id DESC LIMIT {ph}", (lim,))
+        c.execute(f"SELECT * FROM beta_historial ORDER BY id DESC LIMIT {ph}", (lim,))
     cols = [desc[0] for desc in c.description]
     rows = []
     for r in c.fetchall():
@@ -12657,38 +12657,38 @@ def get_jarvis_historial(username=None, limite=50):
     return rows
 
 
-def get_jarvis_historial_count():
-    """Retorna la cantidad actual de registros almacenados en `jarvis_historial`."""
+def get_beta_historial_count():
+    """Retorna la cantidad actual de registros almacenados en `beta_historial`."""
     conn, _ = get_connection()
     c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM jarvis_historial")
+    c.execute("SELECT COUNT(*) FROM beta_historial")
     cnt = int((c.fetchone() or [0])[0] or 0)
     conn.close()
     return cnt
 
 
-def purgar_jarvis_historial(conservar_ultimos=0, username=None):
-    """Elimina registros antiguos o todos los registros de `jarvis_historial`."""
+def purgar_beta_historial(conservar_ultimos=0, username=None):
+    """Elimina registros antiguos o todos los registros de `beta_historial`."""
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
     keep = max(0, int(conservar_ultimos or 0))
     if username:
         if keep == 0:
-            c.execute(f"DELETE FROM jarvis_historial WHERE LOWER(username) = LOWER({ph})", (str(username).strip(),))
+            c.execute(f"DELETE FROM beta_historial WHERE LOWER(username) = LOWER({ph})", (str(username).strip(),))
         else:
             c.execute(
-                f"DELETE FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) AND id NOT IN "
-                f"(SELECT id FROM (SELECT id FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}) AS keep_u)",
+                f"DELETE FROM beta_historial WHERE LOWER(username) = LOWER({ph}) AND id NOT IN "
+                f"(SELECT id FROM (SELECT id FROM beta_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}) AS keep_u)",
                 (str(username).strip(), str(username).strip(), keep),
             )
     else:
         if keep == 0:
-            c.execute("DELETE FROM jarvis_historial")
+            c.execute("DELETE FROM beta_historial")
         else:
             c.execute(
-                f"DELETE FROM jarvis_historial WHERE id NOT IN "
-                f"(SELECT id FROM (SELECT id FROM jarvis_historial ORDER BY id DESC LIMIT {ph}) AS keep_all)",
+                f"DELETE FROM beta_historial WHERE id NOT IN "
+                f"(SELECT id FROM (SELECT id FROM beta_historial ORDER BY id DESC LIMIT {ph}) AS keep_all)",
                 (keep,),
             )
     eliminados = c.rowcount or 0
@@ -13487,7 +13487,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",
     "save_alertas_voz_config",
     "save_sesion_config",
-    "save_jarvis_config",
+    "save_beta_config",
 )
 
 
