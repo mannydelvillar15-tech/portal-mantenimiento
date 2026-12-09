@@ -2925,7 +2925,7 @@ def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
     terms_norm = []
     for t_w in terms_raw:
         tn = "".join(c for c in _ud_w.normalize("NFD", t_w.lower()) if _ud_w.category(c) != "Mn")
-        tn = re.sub(r"\s+", r"\s+", re.escape(tn.strip()))
+        tn = r"\s+".join(re.escape(p) for p in tn.split())
         if tn and tn not in terms_norm:
             terms_norm.append(tn)
     if not terms_norm:
