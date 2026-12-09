@@ -6384,8 +6384,8 @@ def render_dashboard():
             key="reg_tipo_tarea"
         )
 
-        # Prioridad + Técnico Asignado según rol (Motor inteligente 4 filtros en cascada)
-        if can_close_tickets:
+        # Prioridad + Técnico Asignado según rol (solo Administradores pueden elegir; demás usuarios = Automático)
+        if is_admin:
             tecs_act_reg = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
             sug_reg = db.sugerir_tecnico_ot(
                 area=sel_area, equipo=sel_equipo, sala=sel_sala, tipo_falla=tipo_tarea
@@ -6416,14 +6416,20 @@ def render_dashboard():
             if sug_tec_nom:
                 st.caption(f"🤖 **Sugerencia inteligente:** `{sug_tec_nom}` — {sug_reg.get('motivo', '')}")
         else:
-            c_pr1, c_pr2 = st.columns([1.1, 2.4], vertical_alignment="bottom")
+            c_pr1, c_pr2 = st.columns([1.0, 2.0])
             sel_prioridad = c_pr1.selectbox(
                 "Prioridad *",
                 db.PRIORIDADES_TICKET,
                 index=2,
                 key="reg_prioridad"
             )
-            c_pr2.info("🤖 **Asignación automática:** al registrar la solicitud, el sistema asignará al técnico disponible más adecuado (Mantenimiento podrá reasignarlo en 1 clic).")
+            c_pr2.text_input(
+                "👷 Técnico Asignado",
+                value="🤖 Automático",
+                disabled=True,
+                help="El sistema asignará automáticamente al técnico disponible más adecuado según especialidad, turno y carga. Solo un Administrador puede reasignarlo.",
+                key="reg_tec_auto_readonly"
+            )
             sel_tec_asig = "AUTO"
 
         c_desc, c_btn = st.columns([4, 1], vertical_alignment="bottom")
@@ -6732,7 +6738,7 @@ def render_dashboard():
                 ])
                 _render_tabla_industrial(df_act, center_cols=["Código", "Prioridad", "Fecha", "Hora"], max_height=380)
 
-                if can_close_tickets:
+                if is_admin:
                     tecs_act_r = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
                     with st.expander("🔄 Reasignación Rápida de Técnico / Prioridad (1 clic)", expanded=False):
                         rr1, rr2, rr3, rr4 = st.columns([1.1, 1.6, 1.0, 0.9], vertical_alignment="bottom")
@@ -6841,7 +6847,7 @@ def render_dashboard():
         u_col1, u_col2 = st.columns([1.25, 1.0])
         with u_col1:
             _render_bloque_solicitudes_urgentes(
-                anio=anio_visor, mes=mes_visor, can_reassign=can_close_tickets, key_prefix="vs_urg"
+                anio=anio_visor, mes=mes_visor, can_reassign=is_admin, key_prefix="vs_urg"
             )
         with u_col2:
             with st.container(border=True):
@@ -8664,7 +8670,7 @@ def render_dashboard():
         res_b1, res_b2 = st.columns([1.05, 1.15])
         with res_b1:
             _render_bloque_solicitudes_urgentes(
-                anio=anio_res, mes=mes_res, can_reassign=can_close_tickets, key_prefix="res_urg"
+                anio=anio_res, mes=mes_res, can_reassign=is_admin, key_prefix="res_urg"
             )
         with res_b2:
             _render_bloque_proximos_7_dias()
