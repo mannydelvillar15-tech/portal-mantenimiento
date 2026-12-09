@@ -6726,6 +6726,8 @@ def render_dashboard():
                     st.caption(f"📲 Push ntfy: `{_tema_sb}`")
             if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
                 st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
+        if tabs_perm.get(SECCIONES_MENU[19], True):
+            modulo_jarvis.render_jarvis_sidebar_control()
         st.divider()
         st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
 
@@ -7051,6 +7053,12 @@ def render_dashboard():
                     st.rerun()
 
     _monitor_global_ot_y_alertas()
+    if tabs_perm.get(SECCIONES_MENU[19], True):
+        modulo_jarvis.render_jarvis_global_overlay(
+            db, logic, cfg=cfg, user=user, is_admin=is_admin,
+            sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            tab_jarvis_key=SECCIONES_MENU[19],
+        )
 
     seccion_activa = st.session_state.seccion_activa
 

@@ -2308,3 +2308,419 @@ def render_jarvis_tab(
         * **Control de privacidad por rol:** Respeta tu departamento (`{user.get('departamento', 'Planta')}`), sede activa y oculta siempre contraseñas y PINs de firma.
         * **Modelo activo:** `{models_chain[0]}` vía API oficial de Gemini (`st.secrets["GEMINI_API_KEY"]`).
         """)
+
+
+# ==============================================================================
+# 5. ESCUCHA GLOBAL CONTINUA ("JARVIS" WAKE WORD ESTILO ALEXA EN TODA LA APP)
+# ==============================================================================
+
+def _inject_jarvis_wake_word_js(activo: bool) -> None:
+    """
+    Mantiene un escucha continuo de Web Speech API (SpeechRecognition) en window.parent
+    que permanece atento a la palabra de activación 'JARVIS' en cualquier pestaña del portal.
+    - No consume API de Gemini mientras escucha (procesamiento 100% local del navegador).
+    - Pausa automáticamente la captura mientras JARVIS está hablando (anti-eco).
+    - Envía el comando detectado al puente oculto de Streamlit sin recargar la página ni cerrar sesión.
+    """
+    activo_js = "true" if activo else "false"
+    components.html(f"""
+    <script>
+    (function() {{
+        try {{
+            var W = window.parent || window;
+            var D = W.document;
+            var ENABLED = {activo_js};
+
+            // Crear o actualizar píldora flotante de estado en el documento padre
+            function setPill(state, text) {{
+                var pill = D.getElementById("ec-jarvis-wake-pill");
+                if (!ENABLED) {{
+                    if (pill) pill.remove();
+                    return;
+                }}
+                if (!pill) {{
+                    pill = D.createElement("div");
+                    pill.id = "ec-jarvis-wake-pill";
+                    pill.style.cssText = [
+                        "position:fixed", "bottom:16px", "left:16px", "z-index:999999",
+                        "display:flex", "align-items:center", "gap:8px",
+                        "padding:7px 14px", "border-radius:999px",
+                        "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
+                        "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",
+                        "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",
+                        "backdrop-filter:blur(6px)", "transition:all 0.2s ease", "pointer-events:auto"
+                    ].join(";");
+                    D.body.appendChild(pill);
+                }}
+                var dotCol = "#38bdf8";
+                var borderCol = "#38bdf8";
+                if (state === "armed") {{ dotCol = "#22c55e"; borderCol = "#22c55e"; }}
+                else if (state === "sending") {{ dotCol = "#f59e0b"; borderCol = "#f59e0b"; }}
+                else if (state === "error") {{ dotCol = "#ef4444"; borderCol = "#ef4444"; }}
+                pill.style.borderColor = borderCol;
+                pill.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+            }}
+
+            function playWakeChime() {{
+                try {{
+                    var AudioCtx = W.AudioContext || W.webkitAudioContext;
+                    if (!AudioCtx) return;
+                    var ctx = new AudioCtx();
+                    var osc = ctx.createOscillator();
+                    var gain = ctx.createGain();
+                    osc.type = "sine";
+                    osc.frequency.setValueAtTime(660, ctx.currentTime);
+                    osc.frequency.exponentialRampToValueAtTime(990, ctx.currentTime + 0.14);
+                    gain.gain.setValueAtTime(0.10, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime);
+                    osc.stop(ctx.currentTime + 0.19);
+                }} catch (eC) {{}}
+            }}
+
+            function dispatchToStreamlit(cmdText) {{
+                var clean = (cmdText || "").trim();
+                if (!clean) return;
+                var inp = D.querySelector('.st-key-jarvis_global_wake_bridge input');
+                if (!inp) return;
+                setPill("sending", "💠 JARVIS: Procesando...");
+                var payload = String(Date.now()) + "||" + clean;
+                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
+                nativeSetter.call(inp, payload);
+                inp.dispatchEvent(new W.Event("input", {{ bubbles: true }}));
+                inp.dispatchEvent(new W.Event("change", {{ bubbles: true }}));
+                inp.dispatchEvent(new W.KeyboardEvent("keydown", {{
+                    key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
+                }}));
+                setTimeout(function() {{
+                    if (W.__ecJarvisWake && W.__ecJarvisWake.enabled) {{
+                        setPill("listening", "🎙️ JARVIS Atento");
+                    }}
+                }}, 2500);
+            }}
+
+            // Si se desactivó el modo siempre activo, detener limpiamente
+            if (!ENABLED) {{
+                if (W.__ecJarvisWake) {{
+                    W.__ecJarvisWake.enabled = false;
+                    try {{ if (W.__ecJarvisWake.rec) W.__ecJarvisWake.rec.stop(); }} catch (e) {{}}
+                }}
+                setPill("off", "");
+                return;
+            }}
+
+            var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;
+            if (!SpeechRec) {{
+                setPill("error", "⚠️ Voz continua requiere Chrome o Edge");
+                return;
+            }}
+
+            if (!W.__ecJarvisWake) {{
+                W.__ecJarvisWake = {{
+                    enabled: true,
+                    running: false,
+                    armedUntil: 0,
+                    lastSentAt: 0,
+                    rec: null
+                }};
+            }}
+            var st = W.__ecJarvisWake;
+            st.enabled = true;
+
+            if (st.running && st.rec) {{
+                setPill(Date.now() < st.armedUntil ? "armed" : "listening",
+                        Date.now() < st.armedUntil ? "💠 JARVIS: Te escucho..." : "🎙️ JARVIS Atento");
+                return;
+            }}
+
+            var rec = new SpeechRec();
+            rec.lang = "es-ES";
+            rec.continuous = true;
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            st.rec = rec;
+
+            var wakeRe = /\\b(jarvis|yarvis|harvis|jarbis|yarbis|charvis|garvis|jarvi|yarvi)\\b[,.:;!?\\s-]*(.*)/i;
+
+            rec.onstart = function() {{
+                st.running = true;
+                setPill("listening", "🎙️ JARVIS Atento");
+            }};
+
+            rec.onresult = function(event) {{
+                if (!st.enabled) return;
+                // Anti-eco: ignorar mientras JARVIS está hablando
+                try {{
+                    if (W.speechSynthesis && W.speechSynthesis.speaking) return;
+                }} catch (eSp) {{}}
+
+                var now = Date.now();
+                if (now - st.lastSentAt < 1800) return;
+
+                for (var i = event.resultIndex; i < event.results.length; i++) {{
+                    if (!event.results[i].isFinal) continue;
+                    var transcript = (event.results[i][0].transcript || "").trim();
+                    if (!transcript) continue;
+
+                    var m = transcript.match(wakeRe);
+                    if (m) {{
+                        var afterWake = (m[2] || "").trim();
+                        playWakeChime();
+                        if (afterWake.length >= 3) {{
+                            st.armedUntil = 0;
+                            st.lastSentAt = now;
+                            dispatchToStreamlit(afterWake);
+                        }} else {{
+                            st.armedUntil = now + 9000;
+                            setPill("armed", "💠 JARVIS: Te escucho...");
+                        }}
+                    }} else if (now < st.armedUntil) {{
+                        st.armedUntil = 0;
+                        st.lastSentAt = now;
+                        dispatchToStreamlit(transcript);
+                    }}
+                }}
+            }};
+
+            rec.onerror = function(ev) {{
+                if (ev && (ev.error === "not-allowed" || ev.error === "service-not-allowed")) {{
+                    st.enabled = false;
+                    st.running = false;
+                    setPill("error", "⚠️ Permiso de micrófono denegado");
+                }}
+            }};
+
+            rec.onend = function() {{
+                st.running = false;
+                if (st.enabled) {{
+                    setTimeout(function() {{
+                        if (st.enabled && !st.running) {{
+                            try {{ rec.start(); }} catch (eR) {{}}
+                        }}
+                    }}, 450);
+                }}
+            }};
+
+            try {{
+                rec.start();
+            }} catch (eStart) {{}}
+        }} catch (e) {{}}
+    }})();
+    </script>
+    """, height=0, width=0)
+
+
+def render_jarvis_sidebar_control() -> None:
+    """Renderiza el interruptor 'JARVIS Siempre Activo' en la barra lateral."""
+    st.session_state.setdefault("jarvis_always_listening", False)
+    st.divider()
+    activo = st.toggle(
+        "🎙️ JARVIS Siempre Activo",
+        key="jarvis_always_listening",
+        help="Mantiene el micrófono escuchando en cualquier pestaña. Di 'JARVIS' seguido de tu consulta o comando (recomendado en Chrome/Edge).",
+    )
+    if activo:
+        st.caption('💠 Di **"JARVIS, ..."** en cualquier pestaña.')
+
+
+def render_jarvis_global_overlay(
+    db,
+    logic,
+    cfg: dict,
+    user: dict,
+    is_admin: bool = False,
+    sede_activa: str = "Todas las Sedes",
+    multi_sede_activo: bool = False,
+    tab_jarvis_key: str = "💠 JARVIS",
+) -> None:
+    """
+    Puente global de JARVIS activo en TODAS las pestañas del portal:
+      - Inyecta el motor de escucha continua por palabra clave 'JARVIS' cuando el switch está encendido.
+      - Procesa comandos de voz recibidos desde cualquier pestaña usando las 16 herramientas en vivo.
+      - Muestra un banner limpio con la respuesta de JARVIS, locución por voz y confirmación 1-clic de Ticket/RCA.
+    """
+    user = user or {}
+    activo = bool(st.session_state.get("jarvis_always_listening", False))
+    api_conectada = bool(_get_gemini_api_key())
+    areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
+    puede_ver_costos = bool(is_admin or (user.get("departamento") or "").strip().lower() == "mantenimiento")
+
+    # Ocultar el input puente fuera de pantalla (0px)
+    st.markdown("""
+    <style>
+        .st-key-jarvis_global_wake_bridge {
+            position: fixed !important;
+            left: -9999px !important;
+            top: -9999px !important;
+            width: 1px !important;
+            height: 1px !important;
+            opacity: 0 !important;
+            overflow: hidden !important;
+            pointer-events: none !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    if activo:
+        raw_bridge = st.text_input("jarvis_wake_bridge", key="jarvis_global_wake_bridge", label_visibility="collapsed")
+    else:
+        raw_bridge = ""
+
+    # Inyectar (o detener) el motor de reconocimiento continuo
+    _inject_jarvis_wake_word_js(activo)
+
+    # Procesar nuevo comando recibido por voz ("TIMESTAMP||COMANDO")
+    if activo and raw_bridge and "||" in raw_bridge:
+        sig_w, cmd_txt = raw_bridge.split("||", 1)
+        cmd_txt = cmd_txt.strip()
+        if sig_w and cmd_txt and sig_w != st.session_state.get("jarvis_last_wake_sig"):
+            st.session_state["jarvis_last_wake_sig"] = sig_w
+            st.session_state.setdefault("jarvis_messages", [])
+            hist_prev = list(st.session_state["jarvis_messages"])
+            st.session_state["jarvis_messages"].append({"role": "user", "content": f"🎙️ JARVIS: {cmd_txt}"})
+
+            if api_conectada:
+                with st.spinner(f"💠 JARVIS procesando comando de voz: «{cmd_txt}»..."):
+                    res_w = ejecutar_turno_jarvis(
+                        prompt_texto=cmd_txt,
+                        audio_bytes=None,
+                        audio_mime="audio/wav",
+                        historial_chat=hist_prev,
+                        db=db,
+                        logic=logic,
+                        cfg=cfg,
+                        user=user,
+                        areas_filtro=areas_filtro,
+                        sede_activa=sede_activa,
+                        multi_sede_activo=multi_sede_activo,
+                        puede_ver_costos=puede_ver_costos,
+                        is_admin=is_admin,
+                    )
+                if res_w["ok"]:
+                    st.session_state["jarvis_last_model"] = res_w["modelo"]
+                    p_acts = res_w.get("pending_actions") or {}
+                    if p_acts.get("ticket"):
+                        st.session_state["jarvis_pending_ticket"] = p_acts["ticket"]
+                    if p_acts.get("rca"):
+                        st.session_state["jarvis_pending_rca"] = p_acts["rca"]
+                    st.session_state["jarvis_messages"].append({
+                        "role": "assistant",
+                        "content": res_w["texto"],
+                        "tools": res_w["tools_usadas"],
+                        "modelo": res_w["modelo"],
+                    })
+                    st.session_state["jarvis_global_response"] = {
+                        "pregunta": cmd_txt,
+                        "respuesta": res_w["texto"],
+                        "tools": res_w["tools_usadas"],
+                        "modelo": res_w["modelo"],
+                        "nonce": f"gw_{sig_w}",
+                    }
+                    st.session_state["jarvis_global_speak_nonce"] = f"gw_{sig_w}"
+                else:
+                    err_txt = f"⚠️ No pude conectar con Gemini (`{res_w['error']}`).\n\n" + generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
+                    st.session_state["jarvis_global_response"] = {
+                        "pregunta": cmd_txt,
+                        "respuesta": err_txt,
+                        "tools": ["respaldo_local"],
+                        "modelo": "Respaldo Local",
+                        "nonce": f"gw_err_{sig_w}",
+                    }
+                    st.session_state["jarvis_global_speak_nonce"] = f"gw_err_{sig_w}"
+            else:
+                loc_txt = generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
+                st.session_state["jarvis_global_response"] = {
+                    "pregunta": cmd_txt,
+                    "respuesta": loc_txt,
+                    "tools": ["obtener_resumen_planta (local)"],
+                    "modelo": "Motor Local BD",
+                    "nonce": f"gw_loc_{sig_w}",
+                }
+                st.session_state["jarvis_global_speak_nonce"] = f"gw_loc_{sig_w}"
+
+    # Reproducir voz global si está pendiente
+    g_resp = st.session_state.get("jarvis_global_response")
+    if g_resp and st.session_state.get("jarvis_global_speak_nonce"):
+        reproducir_voz_jarvis_js(
+            g_resp["respuesta"],
+            st.session_state.pop("jarvis_global_speak_nonce"),
+            con_chime=True,
+        )
+
+    if st.session_state.get("jarvis_global_stop_nonce"):
+        detener_voz_jarvis_js(st.session_state.pop("jarvis_global_stop_nonce"))
+
+    # Mostrar banner global de respuesta cuando el usuario está en cualquier otra pestaña
+    en_tab_jarvis = (st.session_state.get("seccion_activa") == tab_jarvis_key)
+    if g_resp and not en_tab_jarvis:
+        with st.container(border=True):
+            st.markdown(
+                f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; '
+                f'border-bottom:1px solid #bae6fd; padding-bottom:6px; margin-bottom:8px;">'
+                f'<span style="font-size:1.02rem; font-weight:900; color:#0f294a;">💠 JARVIS — Respuesta por Voz</span>'
+                f'<span style="font-size:12px; color:#0369a1; font-weight:700;">🎙️ «{html.escape(g_resp["pregunta"])}»</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(g_resp["respuesta"])
+            if g_resp.get("tools"):
+                st.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(dict.fromkeys(g_resp['tools']))}` • Motor: `{g_resp.get('modelo', '')}`")
+
+            # Si el comando de voz preparó un borrador de Ticket, permitir confirmar en 1 clic desde aquí mismo
+            p_tkt_g = st.session_state.get("jarvis_pending_ticket")
+            if p_tkt_g:
+                st.info(
+                    f"🎫 **Borrador listo ({p_tkt_g.get('codigo_sugerido', 'TKT')}):** "
+                    f"**{p_tkt_g.get('equipo', '')}** ({p_tkt_g.get('area', '')}) • "
+                    f"Prioridad: **{p_tkt_g.get('prioridad', 'Media')}** • "
+                    f"Técnico: **{p_tkt_g.get('tecnico_asignado') or 'Automático'}** — _{p_tkt_g.get('descripcion', '')}_"
+                )
+                gt1, gt2 = st.columns([1.4, 0.9])
+                if gt1.button("✅ Confirmar y Crear Ticket Ahora", type="primary", use_container_width=True, key="btn_jg_confirm_tkt"):
+                    now_tk = datetime.now()
+                    cod_f = db.get_next_ticket_code()
+                    ok_tk, msg_tk = db.create_ticket({
+                        "codigo": cod_f,
+                        "anio": str(now_tk.year),
+                        "mes": logic.NOMBRES_MESES[now_tk.month - 1],
+                        "fechaVisual": now_tk.strftime("%d/%m/%Y"),
+                        "horaVisual": now_tk.strftime("%I:%M %p").lstrip("0"),
+                        "area": p_tkt_g.get("area", "General"),
+                        "sala": p_tkt_g.get("sala", "Planta"),
+                        "equipo": p_tkt_g.get("equipo", "Equipo"),
+                        "codigoEquipo": p_tkt_g.get("codigo_equipo", ""),
+                        "solicitante": user.get("name") or p_tkt_g.get("solicitante", "Usuario"),
+                        "codigoEmpleado": "JARVIS-VOZ",
+                        "origen": user.get("departamento") or p_tkt_g.get("origen", "Mantenimiento"),
+                        "tipoTarea": p_tkt_g.get("tipo_tarea", "Correctivo"),
+                        "prioridad": p_tkt_g.get("prioridad", "Media"),
+                        "tecnicoAsignado": p_tkt_g.get("tecnico_asignado") or "AUTO",
+                        "descripcion": p_tkt_g.get("descripcion", ""),
+                    })
+                    if ok_tk:
+                        st.session_state.pop("jarvis_pending_ticket", None)
+                        st.session_state["jarvis_global_response"]["respuesta"] = f"✅ Ticket **{cod_f}** registrado para **{p_tkt_g.get('equipo', '')}** ({p_tkt_g.get('prioridad', 'Media')})."
+                        st.session_state["jarvis_global_speak_nonce"] = f"gw_tk_{cod_f}"
+                        st.rerun()
+                    else:
+                        st.error(msg_tk)
+                if gt2.button("✏️ Editar en pestaña JARVIS", use_container_width=True, key="btn_jg_edit_tkt"):
+                    st.session_state.seccion_activa = tab_jarvis_key
+                    st.rerun()
+
+            gb1, gb2, gb3, gb4 = st.columns(4)
+            if gb1.button("🔊 Repetir", use_container_width=True, key="btn_jg_replay"):
+                st.session_state["jarvis_global_speak_nonce"] = f"gw_rep_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
+            if gb2.button("⏹️ Silenciar", use_container_width=True, key="btn_jg_mute"):
+                st.session_state["jarvis_global_stop_nonce"] = f"gw_st_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
+            if gb3.button("💠 Abrir JARVIS", use_container_width=True, key="btn_jg_open"):
+                st.session_state.seccion_activa = tab_jarvis_key
+                st.rerun()
+            if gb4.button("✖️ Cerrar", use_container_width=True, key="btn_jg_close"):
+                st.session_state.pop("jarvis_global_response", None)
+                st.session_state["jarvis_global_stop_nonce"] = f"gw_cl_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
