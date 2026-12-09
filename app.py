@@ -6009,6 +6009,10 @@ def render_dashboard():
             if puede_voz_crit:
                 alcance_v.append("Equipos Críticos")
             st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
+            if voz_cfg_sb.get("ntfy_habilitado", False):
+                _tema_sb = db.resolver_tema_ntfy_departamento(user.get("departamento", ""), voz_cfg=voz_cfg_sb)
+                if _tema_sb:
+                    st.caption(f"📲 Push ntfy: `{_tema_sb}`")
             if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
                 st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
         st.divider()
@@ -6044,6 +6048,13 @@ def render_dashboard():
             ots_iot_nuevas = db.escanear_todas_balizas_auto_ot(cfg_notif=notif_live, umbral_offline_seg=90)
             if ots_iot_nuevas:
                 st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + len(ots_iot_nuevas)
+
+        # 1b. Despacho Push ntfy en servidor para Equipos Críticos (cubre teléfonos sin sesión iniciada, con cooldown en BD)
+        if voz_cfg_live.get("ntfy_habilitado", False) and voz_cfg_live.get("ntfy_enviar_criticos", True) and voz_cfg_live.get("habilitada_criticos", True):
+            try:
+                db.notificar_ntfy_equipos_criticos(cfg=cfg_live, voz_cfg=voz_cfg_live, async_send=True)
+            except Exception:
+                pass
 
         puede_tkt_live = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg_live, voz_cfg=voz_cfg_live, es_superadmin=is_superadmin)
         puede_crit_live = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg_live, voz_cfg=voz_cfg_live, es_superadmin=is_superadmin)

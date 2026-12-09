@@ -743,6 +743,14 @@ DEFAULT_ALERTAS_VOZ_CFG = {
     "cooldown_min": 15,
     "tono_urgente_criticos": True,
     "incluir_superadmin_siempre": True,
+    "ntfy_habilitado": False,
+    "ntfy_servidor": "https://ntfy.sh",
+    "ntfy_prefijo_tema": "",
+    "ntfy_token": "",
+    "ntfy_enviar_tickets": True,
+    "ntfy_enviar_criticos": True,
+    "ntfy_url_portal": "",
+    "ntfy_temas_por_depto": {},
 }
 
 MODOS_PUNTO_CHECKLIST = {
@@ -2536,6 +2544,13 @@ def create_ticket(ticket_data):
 
     conn.commit()
     conn.close()
+    try:
+        tkt_push = dict(ticket_data)
+        tkt_push["prioridad"] = prio_clean
+        tkt_push["tecnico_asignado"] = tec_asig
+        notificar_ntfy_nuevo_ticket(tkt_push, async_send=True)
+    except Exception:
+        pass
     if tec_asig:
         tag_a = "auto-asignado a" if auto_asig_flag else "asignado a"
         return True, f"Solicitud registrada exitosamente ({tag_a} {tec_asig} • Prioridad {prio_clean})."
@@ -3973,6 +3988,11 @@ def ingestar_trama_baliza_json(payload, area=None, sala=None, equipo=None, codig
     registro["estado"] = estado
     registro["alertas"] = alertas
     insert_telemetria(registro)
+    if estado in ("ALARMA", "ADVERTENCIA"):
+        try:
+            notificar_ntfy_equipos_criticos(async_send=True)
+        except Exception:
+            pass
     return registro
 
 
@@ -4864,6 +4884,11 @@ def simular_lectura_balizas(forzar_falla=False, codigo_objetivo=None, baliza_id_
         plantilla = _construir_plantilla_desde_baliza(b, forzar_falla=forzar_falla)
         reg = _generar_registro_desde_plantilla(plantilla, now_str)
         insert_telemetria(reg)
+    if forzar_falla:
+        try:
+            notificar_ntfy_equipos_criticos(async_send=True)
+        except Exception:
+            pass
 
 
 def limpiar_telemetria():
@@ -6419,6 +6444,15 @@ def rename_departamento_cascada(old_dept, new_dept):
                     new_dept if str(d).strip().lower() == old_dept.lower() else d
                     for d in voz_raw[k_dl]
                 ]
+        temas_map = voz_raw.get("ntfy_temas_por_depto")
+        if isinstance(temas_map, dict):
+            new_tmap = {}
+            for dk, dv in temas_map.items():
+                if str(dk).strip().lower() == old_dept.lower():
+                    new_tmap[new_dept] = dv
+                else:
+                    new_tmap[dk] = dv
+            voz_raw["ntfy_temas_por_depto"] = new_tmap
         cfg["alertas_voz_cfg"] = voz_raw
     save_config(cfg)
 
@@ -11995,6 +12029,11 @@ def save_equipo_ficha(data):
     ))
     conn.commit()
     conn.close()
+    if est == "Detenida por falla":
+        try:
+            notificar_ntfy_equipos_criticos(async_send=True)
+        except Exception:
+            pass
     return True, f"Ficha técnica de '{equipo}' guardada correctamente."
 
 
@@ -12369,6 +12408,18 @@ def get_alertas_voz_config(cfg=None):
         "cooldown_min": cooldown_m,
         "tono_urgente_criticos": bool(raw.get("tono_urgente_criticos", DEFAULT_ALERTAS_VOZ_CFG["tono_urgente_criticos"])),
         "incluir_superadmin_siempre": bool(raw.get("incluir_superadmin_siempre", DEFAULT_ALERTAS_VOZ_CFG["incluir_superadmin_siempre"])),
+        "ntfy_habilitado": bool(raw.get("ntfy_habilitado", False)),
+        "ntfy_servidor": (str(raw.get("ntfy_servidor") or "https://ntfy.sh").strip().rstrip("/") or "https://ntfy.sh"),
+        "ntfy_prefijo_tema": slugify_ntfy_topic(raw.get("ntfy_prefijo_tema") or ""),
+        "ntfy_token": str(raw.get("ntfy_token") or "").strip(),
+        "ntfy_enviar_tickets": bool(raw.get("ntfy_enviar_tickets", True)),
+        "ntfy_enviar_criticos": bool(raw.get("ntfy_enviar_criticos", True)),
+        "ntfy_url_portal": str(raw.get("ntfy_url_portal") or "").strip(),
+        "ntfy_temas_por_depto": {
+            deptos_map_low.get(str(dk).strip().lower(), str(dk).strip()): slugify_ntfy_topic(dv)
+            for dk, dv in (raw.get("ntfy_temas_por_depto") or {}).items()
+            if str(dk).strip() and slugify_ntfy_topic(dv)
+        } if isinstance(raw.get("ntfy_temas_por_depto"), dict) else {},
     }
 
 
@@ -12651,6 +12702,355 @@ def escanear_equipos_criticos_en_alerta(cfg=None, voz_cfg=None, areas_filtro=Non
         x["firma_estado"] = f"{x['equipo_key']}|{x['nivel']}|{x['motivo_principal'][:60]}"
     out.sort(key=lambda x: (-x["sev_num"], ord_c.get(x["criticidad"], 1), x["area"], x["equipo"]))
     return out
+
+
+# ==============================================================================
+# NOTIFICACIONES PUSH MÓVILES POR DEPARTAMENTO (ntfy — SIN SESIÓN INICIADA)
+# ==============================================================================
+
+def slugify_ntfy_topic(texto):
+    """Normaliza un nombre de canal/tema ntfy a caracteres seguros [a-z0-9_-] (máx. 64 chars)."""
+    s = str(texto or "").strip().lower()
+    if not s:
+        return ""
+    s = "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+    s = re.sub(r"[^a-z0-9_-]+", "-", s)
+    s = re.sub(r"-{2,}", "-", s).strip("-_")
+    return s[:64]
+
+
+def generar_prefijo_ntfy_seguro():
+    """Genera un prefijo privado aleatorio difícil de adivinar para canales ntfy (ej. ec-planta-7a4f2c)."""
+    import secrets
+    return f"ec-planta-{secrets.token_hex(3)}"
+
+
+def resolver_tema_ntfy_departamento(departamento, voz_cfg=None, cfg=None):
+    """
+    Resuelve el tema/canal ntfy exacto para un departamento:
+      1) Si existe un tema personalizado en ntfy_temas_por_depto, usa ese.
+      2) Si existe ntfy_prefijo_tema, construye '{prefijo}-{slug(departamento)}'.
+      3) Si no hay ninguno configurado, retorna ''.
+    """
+    vcfg = voz_cfg if isinstance(voz_cfg, dict) else get_alertas_voz_config(cfg)
+    dep_s = str(departamento or "").strip()
+    if not dep_s:
+        return ""
+    temas_map = vcfg.get("ntfy_temas_por_depto") or {}
+    for k, v in temas_map.items():
+        if str(k).strip().lower() == dep_s.lower():
+            t_custom = slugify_ntfy_topic(v)
+            if t_custom:
+                return t_custom
+    pref = slugify_ntfy_topic(vcfg.get("ntfy_prefijo_tema") or "")
+    dep_slug = slugify_ntfy_topic(dep_s)
+    if pref and dep_slug:
+        return f"{pref}-{dep_slug}"[:64]
+    return ""
+
+
+def _ntfy_prioridad_int(prioridad):
+    """Convierte prioridad de ticket o nivel de alarma al entero 1..5 oficial de ntfy."""
+    if isinstance(prioridad, int):
+        return max(1, min(5, prioridad))
+    p = str(prioridad or "").strip().lower()
+    mapa = {
+        "max": 5, "urgent": 5, "critica": 5, "crítica": 5, "alarma": 5,
+        "high": 4, "alta": 4, "advertencia": 4,
+        "default": 3, "media": 3, "normal": 3,
+        "low": 2, "baja": 2,
+        "min": 1,
+    }
+    return mapa.get(p, 3)
+
+
+def enviar_notificacion_ntfy(
+    tema,
+    titulo,
+    mensaje,
+    prioridad="default",
+    tags=None,
+    click_url="",
+    servidor="https://ntfy.sh",
+    token="",
+    timeout=6,
+):
+    """
+    Envía una notificación Push instantánea a un tema/canal ntfy usando su API JSON UTF-8
+    (soporta tildes, eñes y emojis sin problemas de codificación HTTP).
+    Funciona en segundo plano incluso si el técnico no tiene sesión iniciada en el portal.
+    """
+    import urllib.request
+    import urllib.error
+
+    topic_clean = slugify_ntfy_topic(tema)
+    if not topic_clean:
+        return False, "El nombre del tema/canal ntfy está vacío o no es válido."
+
+    srv = (str(servidor or "https://ntfy.sh").strip().rstrip("/") or "https://ntfy.sh")
+    if not srv.startswith(("http://", "https://")):
+        srv = "https://" + srv
+
+    payload = {
+        "topic": topic_clean,
+        "title": str(titulo or "Alerta Portal de Mantenimiento")[:180],
+        "message": str(mensaje or "")[:1800],
+        "priority": _ntfy_prioridad_int(prioridad),
+    }
+    if tags:
+        payload["tags"] = [str(t).strip() for t in tags if str(t).strip()][:8]
+    if click_url and str(click_url).strip().startswith(("http://", "https://")):
+        payload["click"] = str(click_url).strip()
+
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "EnergyControl-PortalMantenimiento/2.1",
+    }
+    tok = str(token or "").strip()
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+
+    try:
+        req = urllib.request.Request(srv, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", 200)
+            if 200 <= int(code) < 300:
+                return True, f"Push enviado al canal '{topic_clean}'."
+            return False, f"ntfy respondió código HTTP {code}."
+    except urllib.error.HTTPError as e:
+        return False, f"Error HTTP {e.code} de ntfy ({e.reason})."
+    except Exception as e:
+        return False, f"Error de conexión con ntfy: {e}"
+
+
+def _despachar_lote_ntfy(envios, servidor, token, async_send=True):
+    """Ejecuta una lista de envíos ntfy de forma asíncrona (no bloquea la UI) o síncrona."""
+    if not envios:
+        return {"enviados": 0, "errores": []}
+
+    def _run():
+        ok_cnt = 0
+        errs = []
+        for ev in envios:
+            ok, msg = enviar_notificacion_ntfy(
+                tema=ev["tema"],
+                titulo=ev["titulo"],
+                mensaje=ev["mensaje"],
+                prioridad=ev.get("prioridad", 3),
+                tags=ev.get("tags"),
+                click_url=ev.get("click_url", ""),
+                servidor=servidor,
+                token=token,
+            )
+            if ok:
+                ok_cnt += 1
+            else:
+                errs.append(f"{ev['tema']}: {msg}")
+        return {"enviados": ok_cnt, "errores": errs}
+
+    if async_send:
+        import threading
+        th = threading.Thread(target=_run, daemon=True)
+        th.start()
+        return {"enviados": len(envios), "errores": [], "asincrono": True}
+    return _run()
+
+
+def notificar_ntfy_nuevo_ticket(ticket_data, cfg=None, voz_cfg=None, async_send=True):
+    """
+    Envía notificación Push vía ntfy a todos los departamentos habilitados para Tickets
+    inmediatamente al registrarse una solicitud (sin necesidad de que tengan sesión iniciada).
+    """
+    if cfg is None:
+        cfg = get_config()
+    vcfg = voz_cfg if isinstance(voz_cfg, dict) else get_alertas_voz_config(cfg)
+    if not vcfg.get("ntfy_habilitado", False) or not vcfg.get("ntfy_enviar_tickets", True):
+        return {"enviados": 0, "errores": []}
+    if not vcfg.get("habilitada_tickets", True):
+        return {"enviados": 0, "errores": []}
+
+    prio = (ticket_data.get("prioridad") or "Media").strip()
+    prios_ok = set(vcfg.get("prioridades_tickets") or PRIORIDADES_TICKET)
+    if prio not in prios_ok:
+        return {"enviados": 0, "errores": []}
+
+    codigo = str(ticket_data.get("codigo") or "TKT")
+    equipo = str(ticket_data.get("equipo") or ticket_data.get("sala") or "Equipo de Planta")
+    area = str(ticket_data.get("area") or "Planta")
+    sala = str(ticket_data.get("sala") or "")
+    tec = str(ticket_data.get("tecnico_asignado") or ticket_data.get("tecnicoAsignado") or "").strip()
+    desc = str(ticket_data.get("descripcion") or "").strip()[:180]
+    es_iot = str(ticket_data.get("codigoEmpleado") or ticket_data.get("codigo_empleado") or "").upper() in ("AUTO-IOT", "IOT-REV21")
+
+    tags = ["rotating_light", "wrench"] if (prio == "Crítica" or es_iot) else ["wrench", "clipboard"]
+    tec_txt = f" Asignado a {tec}." if tec else ""
+    sala_txt = f" ({sala})" if sala else ""
+    titulo = f"{'AUTO-OT IoT' if es_iot else 'Nuevo Ticket'} {codigo} ({prio})"
+
+    envios = []
+    temas_vistos = set()
+    for dep in (vcfg.get("departamentos_tickets") or []):
+        tema = resolver_tema_ntfy_departamento(dep, voz_cfg=vcfg)
+        if not tema or tema in temas_vistos:
+            continue
+        temas_vistos.add(tema)
+        mensaje = (
+            f"Atención {dep}. Se generó ticket {codigo}, prioridad {prio}, "
+            f"para {equipo} en {area}{sala_txt}.{tec_txt}"
+            + (f" Detalle: {desc}" if desc else "")
+        )
+        envios.append({
+            "tema": tema,
+            "titulo": titulo,
+            "mensaje": mensaje,
+            "prioridad": prio,
+            "tags": tags,
+            "click_url": vcfg.get("ntfy_url_portal", ""),
+        })
+
+    return _despachar_lote_ntfy(
+        envios,
+        servidor=vcfg.get("ntfy_servidor", "https://ntfy.sh"),
+        token=vcfg.get("ntfy_token", ""),
+        async_send=async_send,
+    )
+
+
+def _get_ntfy_criticos_state():
+    """Lee el mapa persistente {equipo_key: {'nivel': str, 'ts': float}} desde la tabla config."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT value FROM config WHERE key = 'ntfy_criticos_state'")
+        row = c.fetchone()
+        if row and row[0]:
+            data = json.loads(row[0])
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return {}
+
+
+def _save_ntfy_criticos_state(state_dict):
+    """Guarda el mapa de cooldown anti-fatiga de Push ntfy para equipos críticos sin limpiar caché global."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    val_j = json.dumps(state_dict or {}, ensure_ascii=False)
+    try:
+        c.execute(f"""
+            INSERT INTO config (key, value) VALUES ('ntfy_criticos_state', {ph})
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """, (val_j,))
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+def notificar_ntfy_equipos_criticos(alertas_crit=None, cfg=None, voz_cfg=None, async_send=True):
+    """
+    Evalúa equipos importantes/críticos en ALARMA o ADVERTENCIA y despacha notificaciones Push vía ntfy
+    a los departamentos habilitados respetando el cooldown persistente en BD (ISA-18.2) para evitar
+    duplicados incluso cuando varios usuarios o procesos escanean en paralelo.
+    """
+    if cfg is None:
+        cfg = get_config()
+    vcfg = voz_cfg if isinstance(voz_cfg, dict) else get_alertas_voz_config(cfg)
+    if not vcfg.get("ntfy_habilitado", False) or not vcfg.get("ntfy_enviar_criticos", True):
+        return {"enviados": 0, "omitidos": 0, "errores": []}
+    if not vcfg.get("habilitada_criticos", True):
+        return {"enviados": 0, "omitidos": 0, "errores": []}
+
+    lista = alertas_crit if alertas_crit is not None else escanear_equipos_criticos_en_alerta(cfg=cfg, voz_cfg=vcfg)
+    state = _get_ntfy_criticos_state()
+    ahora = datetime.now().timestamp()
+    cooldown_sec = max(60, int(vcfg.get("cooldown_min", 15)) * 60)
+
+    # Limpiar equipos que ya volvieron a operación normal
+    activas_keys = {a["equipo_key"] for a in lista}
+    hubo_cambio_estado = False
+    for k_old in list(state.keys()):
+        if k_old not in activas_keys:
+            state.pop(k_old, None)
+            hubo_cambio_estado = True
+
+    para_enviar = []
+    for al in lista:
+        ek = al["equipo_key"]
+        prev = state.get(ek)
+        es_nueva = prev is None
+        es_escalada = (prev is not None and prev.get("nivel") != "ALARMA" and al["nivel"] == "ALARMA")
+        paso_cd = (prev is None) or ((ahora - float(prev.get("ts") or 0.0)) >= cooldown_sec)
+        if es_nueva or es_escalada or paso_cd:
+            para_enviar.append(al)
+
+    if not para_enviar:
+        if hubo_cambio_estado:
+            _save_ntfy_criticos_state(state)
+        return {"enviados": 0, "omitidos": len(lista), "errores": []}
+
+    # Persistir timestamp ANTES de enviar para impedir envíos duplicados concurrentes
+    for al in para_enviar:
+        state[al["equipo_key"]] = {"nivel": al["nivel"], "ts": ahora}
+    _save_ntfy_criticos_state(state)
+
+    hay_alarma = any(a.get("nivel") == "ALARMA" for a in para_enviar)
+    top = para_enviar[0]
+    crit_txt = {"A": "Criticidad A (Crítico)", "B": "Criticidad B (Importante)", "C": "Criticidad C (Prioritario)"}.get(
+        top.get("criticidad", "B"), "Equipo vigilado"
+    )
+    prio_ntfy = 5 if hay_alarma else 4
+    tags = ["rotating_light", "warning"] if hay_alarma else ["warning"]
+
+    if len(para_enviar) == 1:
+        enc = "ALARMA EQUIPO CRÍTICO" if top["nivel"] == "ALARMA" else "ADVERTENCIA EQUIPO VIGILADO"
+        titulo = f"{enc}: {top['equipo']}"
+        cuerpo_base = (
+            f"{enc}, {crit_txt}. {top['equipo']} en {top['area']} reporta: "
+            f"{str(top.get('motivo_principal') or 'condición fuera de rango')[:160]}."
+        )
+    else:
+        n_al = sum(1 for a in para_enviar if a.get("nivel") == "ALARMA")
+        n_ad = len(para_enviar) - n_al
+        titulo = f"{'ALARMAS' if hay_alarma else 'ADVERTENCIAS'} EN {len(para_enviar)} EQUIPOS VIGILADOS"
+        cuerpo_base = (
+            f"{len(para_enviar)} equipos en alerta ({n_al} alarma, {n_ad} advertencia). "
+            f"Principal: {top['equipo']} ({crit_txt}) en {top['area']} — "
+            f"{str(top.get('motivo_principal') or '')[:120]}."
+        )
+
+    envios = []
+    temas_vistos = set()
+    for dep in (vcfg.get("departamentos_criticos") or []):
+        tema = resolver_tema_ntfy_departamento(dep, voz_cfg=vcfg)
+        if not tema or tema in temas_vistos:
+            continue
+        temas_vistos.add(tema)
+        envios.append({
+            "tema": tema,
+            "titulo": titulo,
+            "mensaje": f"Atención {dep}. {cuerpo_base}",
+            "prioridad": prio_ntfy,
+            "tags": tags,
+            "click_url": vcfg.get("ntfy_url_portal", ""),
+        })
+
+    res = _despachar_lote_ntfy(
+        envios,
+        servidor=vcfg.get("ntfy_servidor", "https://ntfy.sh"),
+        token=vcfg.get("ntfy_token", ""),
+        async_send=async_send,
+    )
+    res["omitidos"] = max(0, len(lista) - len(para_enviar))
+    return res
 
 
 def clear_db_cache():

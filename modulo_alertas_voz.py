@@ -1,5 +1,5 @@
 """
-Energy & Control — Módulo de Alertas por Voz (Por Departamento y Equipos Críticos)
+Energy & Control — Módulo de Alertas por Voz y Push Móvil ntfy (Por Departamento y Equipos Críticos)
 Archivo: modulo_alertas_voz.py
 
 Permite configurar desde una pestaña dedicada en el menú lateral:
@@ -8,7 +8,9 @@ Permite configurar desde una pestaña dedicada en el menú lateral:
      (Criticidad A/B/C o selección manual prioritaria) entra en ALARMA o ADVERTENCIA
      (telemetría IoT en vivo, máquina Detenida por falla o Centro de Alarmas),
      con cooldown anti-fatiga (ISA-18.2) y tono acústico diferenciado.
-  3. Radar en vivo de equipos vigilados y pruebas directas de audio en el navegador.
+  3. Notificaciones Push móviles vía ntfy por departamento (funciona sin sesión iniciada y con
+     la pantalla apagada en Android e iOS, con guía de lectura automática por voz en Android).
+  4. Radar en vivo de equipos vigilados y pruebas directas de audio en el navegador.
 """
 
 from __future__ import annotations
@@ -159,10 +161,10 @@ def render_alertas_voz_tab(
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
 ) -> None:
-    st.subheader("🔊 Alertas por Voz — Departamentos y Equipos Críticos")
+    st.subheader("🔊 Alertas por Voz y Push Móvil (ntfy) — Departamentos y Equipos Críticos")
     st.caption(
-        "Configura qué **departamentos** escuchan los avisos por voz al generarse un **Ticket / OT** "
-        "y activa el anuncio automático cuando un **equipo importante o crítico** entra en **ALARMA** o **ADVERTENCIA**."
+        "Configura qué **departamentos** escuchan los avisos por voz en el portal, activa el monitoreo de **equipos críticos/importantes** "
+        "y despacha **notificaciones Push vía ntfy** a los teléfonos de técnicos en planta aunque no tengan sesión iniciada."
     )
 
     if st.session_state.get("voz_cfg_feedback"):
@@ -194,17 +196,25 @@ def render_alertas_voz_tab(
     eqs_vigilados = [e for e in catalogo_eq if (e["criticidad"] in crits_set) or (e["equipo_key"] in manual_set)]
     alertas_crit_live = db_module.escanear_equipos_criticos_en_alerta(cfg=cfg, voz_cfg=vcfg, areas_filtro=base_areas)
 
+    # Calcular canales ntfy activos (al menos un tema resuelto para los departamentos habilitados)
+    deptos_union_push = sorted(set((vcfg.get("departamentos_tickets") or []) + (vcfg.get("departamentos_criticos") or [])))
+    temas_activos_ntfy = [
+        db_module.resolver_tema_ntfy_departamento(d, voz_cfg=vcfg)
+        for d in deptos_union_push
+    ]
+    temas_activos_ntfy = [t for t in temas_activos_ntfy if t]
+
     # KPIs rápidos
     n_al_live = sum(1 for a in alertas_crit_live if a["nivel"] == "ALARMA")
     n_ad_live = sum(1 for a in alertas_crit_live if a["nivel"] == "ADVERTENCIA")
-    k1, k2, k3, k4 = st.columns(4)
+    k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric(
-        "🎫 Deptos. Voz (Tickets)",
+        "🎫 Deptos. Tickets",
         f"{len(vcfg['departamentos_tickets'])}/{len(deptos_cat)}" if vcfg["habilitada_tickets"] else "Apagado",
         ", ".join(vcfg["departamentos_tickets"][:2]) + ("…" if len(vcfg["departamentos_tickets"]) > 2 else "") if vcfg["habilitada_tickets"] else "Deshabilitado",
     )
     k2.metric(
-        "🚨 Deptos. Voz (Críticos)",
+        "🚨 Deptos. Críticos",
         f"{len(vcfg['departamentos_criticos'])}/{len(deptos_cat)}" if vcfg["habilitada_criticos"] else "Apagado",
         ", ".join(vcfg["departamentos_criticos"][:2]) + ("…" if len(vcfg["departamentos_criticos"]) > 2 else "") if vcfg["habilitada_criticos"] else "Deshabilitado",
     )
@@ -214,21 +224,27 @@ def render_alertas_voz_tab(
         f"Crit. {'/'.join(vcfg['criticidades_vigiladas']) or '-'} + {len(manual_set)} manual",
     )
     k4.metric(
-        "📡 Incidencias en Vivo",
+        "📲 Push Móvil (ntfy)",
+        "Activo" if vcfg.get("ntfy_habilitado") else "Apagado",
+        f"{len(set(temas_activos_ntfy))} canal(es) activos" if vcfg.get("ntfy_habilitado") else "Sin sesión móvil",
+    )
+    k5.metric(
+        "📡 Incidencias Vivo",
         len(alertas_crit_live),
-        f"🔴 {n_al_live} Alarma • 🟡 {n_ad_live} Adv." if alertas_crit_live else "Todo operando normal",
+        f"🔴 {n_al_live} Alarma • 🟡 {n_ad_live} Adv." if alertas_crit_live else "Todo normal",
     )
 
     if not is_admin:
         st.info(
             "👁️ Estás viendo la configuración vigente en modo lectura. "
             "Solo los **Administradores** pueden modificar los permisos por departamento o reglas de equipos críticos, "
-            "pero puedes probar el audio y revisar tu estado en **📡 Radar en Vivo y Pruebas de Voz**."
+            "pero puedes consultar el **canal ntfy de tu departamento** para suscribir tu móvil y probar el audio."
         )
 
-    tab_tkts, tab_crit, tab_radar = st.tabs([
+    tab_tkts, tab_crit, tab_ntfy, tab_radar = st.tabs([
         "🏢 Departamentos y Tickets (OTs)",
         "🚨 Equipos Críticos / Importantes",
+        "📲 Push Móvil (ntfy — Sin Sesión)",
         "📡 Radar en Vivo y Pruebas de Voz",
     ])
 
@@ -238,13 +254,12 @@ def render_alertas_voz_tab(
     with tab_tkts:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            st.markdown("**🎫 Alerta por Voz al Generarse un Nuevo Ticket / Orden de Trabajo**")
+            st.markdown("**🎫 Alerta por Voz y Push al Generarse un Nuevo Ticket / Orden de Trabajo**")
             st.caption(
-                "Activa los departamentos cuyos usuarios escucharán el anuncio hablado y verán el aviso grande "
-                "cada vez que se registre una solicitud manual o una Auto-OT IoT."
+                "Activa los departamentos cuyos usuarios escucharán el anuncio hablado, verán el aviso grande en pantalla "
+                "y recibirán el Push móvil ntfy (si está habilitado) cada vez que se registre un ticket o Auto-OT IoT."
             )
 
-            # Botones rápidos de selección (solo Admin)
             if is_admin:
                 qb1, qb2, qb3 = st.columns([1.1, 1.2, 2.2])
                 if qb1.button("🔧 Solo Mantenimiento", use_container_width=True, key="voz_tkt_solo_mant"):
@@ -257,7 +272,7 @@ def render_alertas_voz_tab(
                     st.rerun()
 
             hab_tkt_in = st.toggle(
-                "🔊 Habilitar alerta por voz cuando se genera un Ticket / OT",
+                "🔊 Habilitar alerta al generarse un Ticket / OT",
                 value=bool(vcfg["habilitada_tickets"]),
                 disabled=not is_admin,
                 key="voz_in_hab_tkt",
@@ -282,19 +297,19 @@ def render_alertas_voz_tab(
             st.divider()
             p1, p2 = st.columns([1.6, 1.4], vertical_alignment="center")
             prios_tkt_sel = p1.multiselect(
-                "Prioridades de ticket que activan la voz",
+                "Prioridades de ticket que activan la voz y el Push",
                 db_module.PRIORIDADES_TICKET,
                 default=[p for p in db_module.PRIORIDADES_TICKET if p in (vcfg.get("prioridades_tickets") or [])],
                 disabled=(not is_admin) or (not hab_tkt_in),
                 key="voz_in_prios_tkt",
-                help="Si desmarcas 'Baja', los tickets de prioridad Baja no interrumpirán con voz.",
+                help="Si desmarcas 'Baja', los tickets de prioridad Baja no interrumpirán con voz ni Push.",
             )
             sa_siempre_in = p2.checkbox(
-                "👑 Incluir siempre al Administrador Principal",
+                "👑 Incluir siempre al Administrador Principal (en portal)",
                 value=bool(vcfg.get("incluir_superadmin_siempre", True)),
                 disabled=not is_admin,
                 key="voz_in_sa_siempre",
-                help="El Admin Principal escuchará las alertas activas independientemente del departamento seleccionado.",
+                help="El Admin Principal escuchará las alertas activas en el navegador independientemente del departamento seleccionado.",
             )
 
             if is_admin:
@@ -317,15 +332,15 @@ def render_alertas_voz_tab(
     with tab_crit:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            st.markdown("**🚨 Alerta por Voz para Equipos Importantes o Críticos en Alerta / Alarma**")
+            st.markdown("**🚨 Alerta por Voz y Push para Equipos Importantes o Críticos en Alerta / Alarma**")
             st.caption(
-                "Activa un aviso hablado inmediato cuando un equipo crítico/importante entra en **ALARMA** o **ADVERTENCIA** "
-                "(por telemetría IoT en vivo, parada por falla en Control de Máquinas o Centro de Alarmas), "
+                "Activa un aviso hablado inmediato (y Push ntfy si está encendido) cuando un equipo crítico/importante entra en **ALARMA** o **ADVERTENCIA** "
+                "(telemetría IoT en vivo, parada por falla en Control de Máquinas o Centro de Alarmas), "
                 "con control anti-fatiga (cooldown) para evitar repeticiones constantes."
             )
 
             hab_crit_in = st.toggle(
-                "🚨 Habilitar alerta por voz para Equipos Importantes / Críticos",
+                "🚨 Habilitar alerta para Equipos Importantes / Críticos",
                 value=bool(vcfg["habilitada_criticos"]),
                 disabled=not is_admin,
                 key="voz_in_hab_crit",
@@ -378,7 +393,7 @@ def render_alertas_voz_tab(
                 key="voz_in_crits",
             )
             estados_iot_sel = r2.multiselect(
-                "Estados de Telemetría IoT que activan la voz",
+                "Estados de Telemetría IoT que activan la alerta",
                 ["ALARMA", "ADVERTENCIA"],
                 default=[e for e in ["ALARMA", "ADVERTENCIA"] if e in (vcfg.get("estados_iot_voz") or [])],
                 format_func=lambda k: "🔴 ALARMA (Condición crítica)" if k == "ALARMA" else "🟡 ADVERTENCIA (Alerta temprana)",
@@ -406,7 +421,6 @@ def render_alertas_voz_tab(
                 key="voz_in_tono_urg",
             )
 
-            # Selección manual adicional de equipos prioritarios (independiente de A/B/C)
             cat_map = {e["equipo_key"]: e["label"] for e in catalogo_eq}
             cat_keys = list(cat_map.keys())
             def_man = [k for k in (vcfg.get("equipos_vigilados_keys") or []) if k in cat_map]
@@ -428,7 +442,7 @@ def render_alertas_voz_tab(
                 step=1,
                 disabled=(not is_admin) or (not hab_crit_in),
                 key="voz_in_cooldown",
-                help="Tiempo mínimo antes de volver a anunciar por voz la misma alarma si sigue activa sin haber pulsado 'Enterado'.",
+                help="Tiempo mínimo antes de volver a anunciar por voz o Push la misma alarma si sigue activa.",
             )
 
             if is_admin:
@@ -451,21 +465,240 @@ def render_alertas_voz_tab(
                         st.error(msg_s)
 
     # =========================================================================
-    # SUB-TAB 3: RADAR EN VIVO Y PRUEBAS DE VOZ
+    # SUB-TAB 3: PUSH MÓVIL POR DEPARTAMENTO (ntfy — SIN SESIÓN INICIADA)
+    # =========================================================================
+    with tab_ntfy:
+        # Aplicar prefijo generado antes de instanciar el text_input
+        if st.session_state.pop("ntfy_gen_pref_req", False):
+            st.session_state["ntfy_in_prefijo"] = db_module.generar_prefijo_ntfy_seguro()
+
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown("**📲 Notificaciones Push Móviles vía `ntfy` (Sin Sesión Iniciada y Pantalla Bloqueada)**")
+            st.caption(
+                "Envía alertas instantáneas al teléfono Android o iOS de los técnicos que caminan por planta **aunque no tengan sesión iniciada en el portal**. "
+                "Cada departamento tiene su propio canal privado y respeta automáticamente los permisos y el cooldown configurados en las pestañas anteriores."
+            )
+
+            ntfy_hab_in = st.toggle(
+                "📲 Habilitar envío Push móvil vía ntfy",
+                value=bool(vcfg.get("ntfy_habilitado", False)),
+                disabled=not is_admin,
+                key="ntfy_in_hab",
+            )
+
+            nc1, nc2, nc3 = st.columns([1.25, 1.35, 0.9], vertical_alignment="bottom")
+            ntfy_srv_in = nc1.text_input(
+                "Servidor ntfy",
+                value=vcfg.get("ntfy_servidor", "https://ntfy.sh"),
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_srv",
+                help="Usa https://ntfy.sh (gratuito) o la URL de tu servidor ntfy privado.",
+            )
+            st.session_state.setdefault("ntfy_in_prefijo", vcfg.get("ntfy_prefijo_tema", ""))
+            ntfy_pref_in = nc2.text_input(
+                "Prefijo privado de planta *",
+                placeholder="Ej. ec-planta-7a4f2c",
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_prefijo",
+                help="Añade un código único para que tus canales en ntfy.sh sean privados e imposibles de adivinar.",
+            )
+            if is_admin:
+                if nc3.button(
+                    "🎲 Generar Prefijo",
+                    disabled=not ntfy_hab_in,
+                    use_container_width=True,
+                    key="btn_ntfy_gen_pref",
+                    help="Genera un prefijo aleatorio seguro para los canales de tu planta",
+                ):
+                    st.session_state["ntfy_gen_pref_req"] = True
+                    st.rerun()
+
+            nu1, nu2 = st.columns([1.4, 1.2])
+            ntfy_url_in = nu1.text_input(
+                "🔗 URL del Portal (opcional — abre el portal al tocar la notificación)",
+                value=vcfg.get("ntfy_url_portal", ""),
+                placeholder="https://tu-portal-mantenimiento.streamlit.app",
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_url",
+            )
+            ntfy_tok_in = nu2.text_input(
+                "🔐 Token Bearer (opcional — solo servidor privado / ntfy Pro)",
+                value=vcfg.get("ntfy_token", ""),
+                type="password",
+                placeholder="tk_...",
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_tok",
+            )
+
+            ev1, ev2 = st.columns(2)
+            ntfy_ev_tkt = ev1.checkbox(
+                "🎫 Enviar Push al generarse un nuevo Ticket / OT",
+                value=bool(vcfg.get("ntfy_enviar_tickets", True)),
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_ev_tkt",
+            )
+            ntfy_ev_cri = ev2.checkbox(
+                "🚨 Enviar Push cuando un Equipo Crítico/Importante entre en ALARMA o ADVERTENCIA",
+                value=bool(vcfg.get("ntfy_enviar_criticos", True)),
+                disabled=(not is_admin) or (not ntfy_hab_in),
+                key="ntfy_in_ev_cri",
+            )
+
+            st.divider()
+            st.markdown("**📡 Canales (`topics`) de Suscripción por Departamento**")
+            st.caption(
+                "Comparte el nombre del canal con el personal de cada departamento para que se suscriba en la app **ntfy**. "
+                "Puedes dejar el campo vacío para usar el nombre automático `{prefijo}-{departamento}` o escribir un nombre personalizado."
+            )
+
+            pref_preview = db_module.slugify_ntfy_topic(ntfy_pref_in)
+            temas_cur_map = vcfg.get("ntfy_temas_por_depto") or {}
+            deptos_tkt_low = {d.lower() for d in (vcfg.get("departamentos_tickets") or [])}
+            deptos_cri_low = {d.lower() for d in (vcfg.get("departamentos_criticos") or [])}
+            depto_usr_low = str((user or {}).get("departamento") or "").strip().lower()
+
+            temas_nuevos_map = {}
+            th1, th2, th3, th4 = st.columns([1.25, 1.0, 1.8, 0.75])
+            th1.caption("**Departamento**")
+            th2.caption("**Alertas Activas**")
+            th3.caption("**Tema / Canal ntfy (editable o automático)**")
+            th4.caption("**Prueba**")
+
+            for idx_d, d_nom in enumerate(deptos_cat):
+                d_low = d_nom.lower()
+                badges = []
+                if d_low in deptos_tkt_low and vcfg.get("habilitada_tickets", True):
+                    badges.append("🎫 Tickets")
+                if d_low in deptos_cri_low and vcfg.get("habilitada_criticos", True):
+                    badges.append("🚨 Críticos")
+                badge_txt = " + ".join(badges) if badges else "⚪ Silenciado"
+
+                auto_topic = f"{pref_preview}-{db_module.slugify_ntfy_topic(d_nom)}"[:64] if pref_preview else ""
+                custom_val_cur = temas_cur_map.get(d_nom, "")
+
+                rc1, rc2, rc3, rc4 = st.columns([1.25, 1.0, 1.8, 0.75], vertical_alignment="center")
+                rc1.markdown(f"**🏢 {d_nom}**")
+                rc2.caption(badge_txt)
+                if is_admin:
+                    val_in = rc3.text_input(
+                        f"Canal {d_nom}",
+                        value=custom_val_cur,
+                        placeholder=auto_topic or "Genera un prefijo arriba o escribe un canal...",
+                        disabled=not ntfy_hab_in,
+                        label_visibility="collapsed",
+                        key=f"ntfy_dep_topic_{idx_d}",
+                    )
+                    val_slug = db_module.slugify_ntfy_topic(val_in)
+                    if val_slug:
+                        temas_nuevos_map[d_nom] = val_slug
+                    tema_efectivo = val_slug or auto_topic
+                else:
+                    tema_efectivo = db_module.resolver_tema_ntfy_departamento(d_nom, voz_cfg=vcfg)
+                    if tema_efectivo:
+                        rc3.code(tema_efectivo, language=None)
+                    else:
+                        rc3.caption("Sin canal configurado")
+
+                puede_probar_dep = is_admin or (d_low == depto_usr_low)
+                if rc4.button(
+                    "📲 Probar",
+                    disabled=(not tema_efectivo) or (not puede_probar_dep),
+                    use_container_width=True,
+                    key=f"btn_ntfy_test_dep_{idx_d}",
+                    help=f"Envía un Push de prueba al canal '{tema_efectivo}'" if tema_efectivo else "Configura primero un prefijo o canal",
+                ):
+                    ok_t, msg_t = db_module.enviar_notificacion_ntfy(
+                        tema=tema_efectivo,
+                        titulo=f"Prueba Portal Mantenimiento ({d_nom})",
+                        mensaje=(
+                            f"Atención {d_nom}. Notificación Push de prueba enviada desde Energy & Control. "
+                            f"Si escuchas o ves este mensaje con la pantalla bloqueada, tu canal '{tema_efectivo}' está listo."
+                        ),
+                        prioridad=4,
+                        tags=["white_check_mark", "loudspeaker"],
+                        click_url=ntfy_url_in if is_admin else vcfg.get("ntfy_url_portal", ""),
+                        servidor=ntfy_srv_in if is_admin else vcfg.get("ntfy_servidor", "https://ntfy.sh"),
+                        token=ntfy_tok_in if is_admin else vcfg.get("ntfy_token", ""),
+                    )
+                    if ok_t:
+                        st.session_state["voz_cfg_feedback"] = f"✅ {msg_t}"
+                    else:
+                        st.session_state["voz_cfg_error"] = f"❌ {msg_t}"
+                    st.rerun()
+
+            if pref_preview and is_admin:
+                st.markdown("**📋 Resumen rápido de canales listos para copiar y compartir:**")
+                resumen_canales = []
+                for d_nom in deptos_cat:
+                    t_ef = temas_nuevos_map.get(d_nom) or (f"{pref_preview}-{db_module.slugify_ntfy_topic(d_nom)}"[:64] if pref_preview else "")
+                    if t_ef:
+                        resumen_canales.append(f"`{d_nom}` → `{t_ef}`")
+                if resumen_canales:
+                    st.markdown(" • ".join(resumen_canales))
+
+            if is_admin:
+                if st.button("💾 Guardar Configuración de Push Móvil (ntfy)", type="primary", use_container_width=True, key="btn_sv_voz_ntfy"):
+                    if ntfy_hab_in and not pref_preview and not temas_nuevos_map:
+                        st.error("⚠️ Pulsa **'🎲 Generar Prefijo'** o escribe al menos un canal de departamento antes de activar ntfy.")
+                    else:
+                        nuevo = dict(vcfg)
+                        nuevo["ntfy_habilitado"] = bool(ntfy_hab_in)
+                        nuevo["ntfy_servidor"] = (ntfy_srv_in or "https://ntfy.sh").strip().rstrip("/") or "https://ntfy.sh"
+                        nuevo["ntfy_prefijo_tema"] = pref_preview
+                        nuevo["ntfy_token"] = (ntfy_tok_in or "").strip()
+                        nuevo["ntfy_enviar_tickets"] = bool(ntfy_ev_tkt)
+                        nuevo["ntfy_enviar_criticos"] = bool(ntfy_ev_cri)
+                        nuevo["ntfy_url_portal"] = (ntfy_url_in or "").strip()
+                        nuevo["ntfy_temas_por_depto"] = temas_nuevos_map
+                        ok_s, msg_s = db_module.save_alertas_voz_config(nuevo)
+                        if ok_s:
+                            st.session_state["voz_cfg_feedback"] = f"✅ {msg_s}"
+                            st.rerun()
+                        else:
+                            st.error(msg_s)
+
+        with st.expander("📱 Guía rápida: Instalar ntfy en el teléfono y activar lectura por voz manos libres", expanded=False):
+            st.markdown(
+                """
+                **Paso 1 — Instalar y suscribir el teléfono (Android e iOS, 2 minutos):**
+                1. Instala la app gratuita **ntfy** desde Google Play Store o Apple App Store (no requiere crear cuenta).
+                2. Abre **ntfy**, pulsa el botón **`+`** y escribe exactamente el **Canal / Tema** de tu departamento (por ejemplo `ec-planta-7a4f2c-mantenimiento`).
+                3. En Android, desactiva el ahorro de batería para **ntfy** (*Ajustes → Aplicaciones → ntfy → Batería → Sin restricciones*) para que llegue al instante con la pantalla apagada.
+                4. Pulsa **📲 Probar** arriba y verifica que el teléfono suene y muestre la notificación aunque el navegador esté cerrado.
+
+                **Paso 2 — Hacer que el teléfono Android lea el mensaje EN VOZ ALTA automáticamente (pantalla bloqueada):**
+                * **Opción rápida (MacroDroid — gratuita):**
+                  1. Instala **MacroDroid** en el teléfono Android del técnico.
+                  2. Crea una macro con **Disparador:** *Eventos del dispositivo → Notificación → Notificación recibida → Seleccionar aplicación: `ntfy`*.
+                  3. Añade la **Acción:** *Acciones del dispositivo → Hablar texto* y coloca `{not_title}. {not_body}` en idioma **Español**.
+                  4. Prueba pulsando **📲 Probar** arriba con la pantalla bloqueada: el teléfono anunciará el ticket o la alarma de equipo crítico por el altavoz o auricular automáticamente.
+                * **En iPhone (iOS):** Apple no permite lectura automática en segundo plano sin auriculares; con AirPods o auriculares compatibles, activa *Ajustes → Notificaciones → Anunciar notificaciones → ntfy*.
+                """
+            )
+
+    # =========================================================================
+    # SUB-TAB 4: RADAR EN VIVO Y PRUEBAS DE VOZ
     # =========================================================================
     with tab_radar:
-        # Estado de la sesión actual del usuario
         depto_u = (user or {}).get("departamento", "Sin especificar")
         ok_u_tkt = db_module.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=vcfg, es_superadmin=is_superadmin)
         ok_u_cri = db_module.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=vcfg, es_superadmin=is_superadmin)
         voz_local_on = bool(st.session_state.get("mant_voz_activa", True))
+        tema_u_ntfy = db_module.resolver_tema_ntfy_departamento(depto_u, voz_cfg=vcfg)
 
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            st.markdown(f"**🎧 Estado de Audio para Tu Sesión Actual (`{depto_u}`)**")
+            st.markdown(f"**🎧 Estado de Audio y Push para Tu Sesión Actual (`{depto_u}`)**")
+            ntfy_est_u = (
+                f"🟢 Activo — Canal `{tema_u_ntfy}`"
+                if (vcfg.get("ntfy_habilitado") and tema_u_ntfy and (ok_u_tkt or ok_u_cri)) else
+                "⚪ Deshabilitado o sin canal configurado"
+            )
             st.markdown(
-                f"• **Tickets / OTs:** {'🟢 Habilitado para tu departamento' if ok_u_tkt else '⚪ Silenciado para tu departamento'}  \n"
-                f"• **Equipos Críticos / Importantes:** {'🟢 Habilitado para tu departamento' if ok_u_cri else '⚪ Silenciado para tu departamento'}  \n"
+                f"• **Tickets / OTs (Navegador):** {'🟢 Habilitado para tu departamento' if ok_u_tkt else '⚪ Silenciado para tu departamento'}  \n"
+                f"• **Equipos Críticos / Importantes (Navegador):** {'🟢 Habilitado para tu departamento' if ok_u_cri else '⚪ Silenciado para tu departamento'}  \n"
+                f"• **Push Móvil ntfy (Sin sesión):** {ntfy_est_u}  \n"
                 f"• **Interruptor local en barra lateral:** {'🔊 Activado en este navegador' if voz_local_on else '🔇 Silenciado localmente por ti'}"
             )
             st.caption(
@@ -504,7 +737,6 @@ def render_alertas_voz_tab(
                 }
                 st.rerun()
 
-        # Radar en vivo de equipos críticos/importantes en alerta o alarma
         st.markdown(f"**📡 Radar en Vivo — Equipos Vigilados en Alerta / Alarma ({len(alertas_crit_live)})**")
         if not alertas_crit_live:
             st.success("✅ Ningún equipo vigilado presenta actualmente ALARMA ni ADVERTENCIA activa.")
@@ -513,12 +745,30 @@ def render_alertas_voz_tab(
                 alertas_crit_live, depto_usuario=depto_u, tono_urgente_criticos=bool(vcfg.get("tono_urgente_criticos", True))
             )
             st.warning(f"🗣️ **Locución lista para anunciar ({'Tono Urgente' if tono_prev == 'critico' else 'Tono Advertencia'}):** _{texto_prev}_")
-            if st.button("🔊 Anunciar Incidencias Actuales Ahora", type="primary", key="btn_anunciar_live_crit"):
+            rb1, rb2 = st.columns([1.2, 1.2])
+            if rb1.button("🔊 Anunciar Incidencias por Voz Ahora", type="primary", use_container_width=True, key="btn_anunciar_live_crit"):
                 st.session_state["voz_tab_test_req"] = {
                     "nonce": f"vt_live_{datetime.now().strftime('%H%M%S%f')}",
                     "tono": tono_prev,
                     "texto": texto_prev,
                 }
+                st.rerun()
+            if rb2.button(
+                "📲 Despachar Push ntfy de Incidencias",
+                disabled=not vcfg.get("ntfy_habilitado", False),
+                use_container_width=True,
+                key="btn_push_live_crit",
+                help="Envía de inmediato por ntfy las incidencias activas (respetando cooldown por equipo)",
+            ):
+                res_p = db_module.notificar_ntfy_equipos_criticos(
+                    alertas_crit=alertas_crit_live, cfg=cfg, voz_cfg=vcfg, async_send=False
+                )
+                if res_p.get("errores"):
+                    st.session_state["voz_cfg_error"] = "⚠️ " + " | ".join(res_p["errores"])
+                elif res_p.get("enviados", 0) > 0:
+                    st.session_state["voz_cfg_feedback"] = f"✅ Push ntfy enviado a {res_p['enviados']} canal(es) de departamento."
+                else:
+                    st.session_state["voz_cfg_feedback"] = "ℹ️ Las incidencias actuales ya fueron notificadas dentro del periodo de cooldown."
                 st.rerun()
 
             df_live = pd.DataFrame([
