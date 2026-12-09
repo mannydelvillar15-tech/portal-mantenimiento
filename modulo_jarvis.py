@@ -175,12 +175,17 @@ def reproducir_voz_jarvis_js(texto_respuesta: str, nonce_id: str, con_chime: boo
                     }}
                 }} catch (eA) {{}}
             }}
-            var synth = (window.parent && window.parent.speechSynthesis) || window.speechSynthesis;
+            var Wp = window.parent || window;
+            var synth = Wp.speechSynthesis || window.speechSynthesis;
             if (synth) {{
                 setTimeout(function() {{
                     try {{
+                        if (Wp.__ecJarvisWake && typeof Wp.__ecJarvisWake.pauseForSpeech === "function") {{
+                            Wp.__ecJarvisWake.pauseForSpeech();
+                        }}
                         synth.cancel();
-                        var u = new SpeechSynthesisUtterance({txt_js});
+                        var txtSpeak = {txt_js};
+                        var u = new SpeechSynthesisUtterance(txtSpeak);
                         u.lang = "es-ES";
                         u.rate = {rate_v:.2f};
                         u.pitch = {pitch_v:.2f};
@@ -192,8 +197,29 @@ def reproducir_voz_jarvis_js(texto_respuesta: str, nonce_id: str, con_chime: boo
                             return v.lang && v.lang.toLowerCase().startsWith("es");
                         }});
                         if (pref) u.voice = pref;
+                        var resumed = false;
+                        function finishSpeech() {{
+                            if (resumed) return;
+                            resumed = true;
+                            if (Wp.__ecJarvisWake && typeof Wp.__ecJarvisWake.resumeAfterSpeech === "function") {{
+                                Wp.__ecJarvisWake.resumeAfterSpeech();
+                            }}
+                        }}
+                        u.onend = finishSpeech;
+                        u.onerror = finishSpeech;
                         synth.speak(u);
-                    }} catch (eS) {{}}
+                        // Respaldo por si Chrome no dispara u.onend en textos largos
+                        var maxMs = Math.max(4500, Math.min(35000, txtSpeak.length * 95));
+                        Wp.setTimeout(function() {{
+                            if (!resumed && (!synth.speaking)) {{
+                                finishSpeech();
+                            }}
+                        }}, maxMs);
+                    }} catch (eS) {{
+                        if (Wp.__ecJarvisWake && typeof Wp.__ecJarvisWake.resumeAfterSpeech === "function") {{
+                            Wp.__ecJarvisWake.resumeAfterSpeech();
+                        }}
+                    }}
                 }}, delayMs);
             }}
         }} catch (e) {{}}
@@ -210,8 +236,12 @@ def detener_voz_jarvis_js(nonce_id: str) -> None:
     (function() {{
         try {{
             var _n = {nonce_js};
-            var synth = (window.parent && window.parent.speechSynthesis) || window.speechSynthesis;
+            var Wp = window.parent || window;
+            var synth = Wp.speechSynthesis || window.speechSynthesis;
             if (synth) synth.cancel();
+            if (Wp.__ecJarvisWake && typeof Wp.__ecJarvisWake.resumeAfterSpeech === "function") {{
+                Wp.__ecJarvisWake.resumeAfterSpeech();
+            }}
         }} catch (e) {{}}
     }})();
     </script>
@@ -3048,6 +3078,8 @@ def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
                 W.__ecJarvisWake = {{
                     enabled: true,
                     running: false,
+                    speaking: false,
+                    speakingStartedAt: 0,
                     armedUntil: 0,
                     lastSentAt: 0,
                     lastChimeAt: 0,
@@ -3057,11 +3089,39 @@ def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
             }}
             var st = W.__ecJarvisWake;
             st.enabled = true;
+            st.wakeLabel = WAKE_LABEL;
+            st.wakeRe = new RegExp(WAKE_PATTERN, "i");
+            st.pauseForSpeech = function() {{
+                st.speaking = true;
+                st.speakingStartedAt = Date.now();
+                st.armedUntil = 0;
+                if (st.rec && st.running) {{
+                    try {{ st.rec.abort(); }} catch (eAb) {{
+                        try {{ st.rec.stop(); }} catch (eSt) {{}}
+                    }}
+                    st.running = false;
+                }}
+                setPill("sending", "🔊 " + (st.wakeLabel || WAKE_LABEL) + " hablando...");
+            }};
+            st.resumeAfterSpeech = function() {{
+                st.speaking = false;
+                st.speakingStartedAt = 0;
+                if (!st.enabled) return;
+                W.setTimeout(function() {{
+                    if (st.enabled && !st.speaking) {{
+                        if (st.rec && !st.running) {{
+                            try {{ st.rec.start(); }} catch (eRs) {{}}
+                        }}
+                        setPill("listening", "🎙️ " + (st.wakeLabel || WAKE_LABEL) + " Atento");
+                    }}
+                }}, 380);
+            }};
 
             if (st.running && st.rec) {{
-                st.wakeRe = new RegExp(WAKE_PATTERN, "i");
-                setPill(Date.now() < st.armedUntil ? "armed" : "listening",
-                        Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
+                if (!st.speaking) {{
+                    setPill(Date.now() < st.armedUntil ? "armed" : "listening",
+                            Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
+                }}
                 return;
             }}
 
@@ -3095,7 +3155,8 @@ def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
 
             rec.onresult = function(event) {{
                 if (!st.enabled) return;
-                // Anti-eco: ignorar mientras JARVIS está hablando
+                // Anti-eco: ignorar mientras el asistente está hablando
+                if (st.speaking) return;
                 try {{
                     if (W.speechSynthesis && W.speechSynthesis.speaking) return;
                 }} catch (eSp) {{}}
@@ -3169,25 +3230,34 @@ def _inject_jarvis_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
 
             rec.onend = function() {{
                 st.running = false;
-                if (st.enabled) {{
-                    setTimeout(function() {{
-                        if (st.enabled && !st.running) {{
+                if (st.enabled && !st.speaking) {{
+                    W.setTimeout(function() {{
+                        if (st.enabled && !st.running && !st.speaking) {{
                             try {{ rec.start(); }} catch (eR) {{}}
                         }}
-                    }}, 300);
+                    }}, 320);
                 }}
             }};
 
             if (!st.watchdog) {{
                 st.watchdog = W.setInterval(function() {{
                     if (!st.enabled) return;
+                    // Si terminó de hablar pero onend de TTS no se disparó, reactivar el micrófono
+                    if (st.speaking) {{
+                        var isSynthBusy = false;
+                        try {{ isSynthBusy = !!(W.speechSynthesis && W.speechSynthesis.speaking); }} catch (eS) {{}}
+                        if (!isSynthBusy && (Date.now() - st.speakingStartedAt > 1200)) {{
+                            st.resumeAfterSpeech();
+                        }}
+                        return;
+                    }}
                     if (!st.running) {{
                         try {{ st.rec.start(); }} catch (eW) {{}}
                     }} else if (st.armedUntil > 0 && Date.now() >= st.armedUntil) {{
                         st.armedUntil = 0;
-                        setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
+                        setPill("listening", "🎙️ " + (st.wakeLabel || WAKE_LABEL) + " Atento");
                     }}
-                }}, 2500);
+                }}, 2000);
             }}
 
             try {{
