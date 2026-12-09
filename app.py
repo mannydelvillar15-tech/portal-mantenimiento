@@ -18,6 +18,7 @@ import modulo_control_costos
 import modulo_control_maquinas
 import modulo_guia_herramientas
 import modulo_inspeccion_equipos
+import modulo_alertas_voz
 import unicodedata
 import urllib.parse
 
@@ -478,6 +479,7 @@ SECCIONES_MENU = [
     "🧰 Control de Herramientas",
     "🏢 Control por Sede",
     "📋 Inspección de Equipos",
+    "🔊 Alertas por Voz",
 ]
 
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
@@ -512,6 +514,9 @@ GRUPOS_MENU_SIDEBAR = [
         "📡 Monitorización en Vivo",
         "💧 KPIs Ósmosis BWT",
         "🧪 Control Químico (Hydro + Dose)",
+    ]),
+    ("🔊 Alertas por Voz", [
+        "🔊 Alertas por Voz",
     ]),
 ]
 
@@ -5694,67 +5699,12 @@ def _render_scada_modbus_html(item, perfil_cfg, baliza_cfg=None):
 # ==========================================
 # DASHBOARD PRINCIPAL
 # ==========================================
-def _reproducir_voz_alerta_ticket(texto_voz, nonce_id):
+def _reproducir_voz_alerta_ticket(texto_voz, nonce_id, tipo_tono="ticket"):
     """
-    Reproduce un tono de alerta industrial (Web Audio API) y anuncia por voz en español
-    (Web Speech API) la generación de un nuevo ticket/OT en el navegador del usuario de Mantenimiento.
+    Reproduce un tono de alerta industrial (Web Audio API) diferenciado por criticidad
+    y anuncia el aviso por voz en español (Web Speech API) en el navegador del usuario autorizado.
     """
-    txt_js = json.dumps(str(texto_voz or ""), ensure_ascii=False)
-    nonce_js = json.dumps(str(nonce_id or ""), ensure_ascii=False)
-    components.html(f"""
-    <script>
-    (function() {{
-        try {{
-            var key = "ec_last_spoken_nonce";
-            var nonce = {nonce_js};
-            if (window.parent && window.parent.sessionStorage) {{
-                if (window.parent.sessionStorage.getItem(key) === nonce) return;
-                window.parent.sessionStorage.setItem(key, nonce);
-            }}
-            // 1. Tono breve de atención (doble beep industrial suave)
-            try {{
-                var AudioCtx = (window.parent && (window.parent.AudioContext || window.parent.webkitAudioContext)) || window.AudioContext || window.webkitAudioContext;
-                if (AudioCtx) {{
-                    var ctx = new AudioCtx();
-                    [0, 0.22].forEach(function(delay, idx) {{
-                        var osc = ctx.createOscillator();
-                        var gain = ctx.createGain();
-                        osc.type = "sine";
-                        osc.frequency.value = idx === 0 ? 880 : 1175;
-                        gain.gain.setValueAtTime(0.14, ctx.currentTime + delay);
-                        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + 0.18);
-                        osc.connect(gain);
-                        gain.connect(ctx.destination);
-                        osc.start(ctx.currentTime + delay);
-                        osc.stop(ctx.currentTime + delay + 0.19);
-                    }});
-                }}
-            }} catch (eAudio) {{}}
-
-            // 2. Anuncio por voz en español (Web Speech API)
-            var synth = (window.parent && window.parent.speechSynthesis) || window.speechSynthesis;
-            if (synth) {{
-                var hablar = function() {{
-                    try {{
-                        synth.cancel();
-                        var msg = new SpeechSynthesisUtterance({txt_js});
-                        msg.lang = "es-ES";
-                        msg.rate = 0.98;
-                        msg.pitch = 1.0;
-                        msg.volume = 1.0;
-                        var voices = synth.getVoices() || [];
-                        var esVoice = voices.find(function(v) {{ return v.lang && v.lang.toLowerCase().startsWith("es"); }});
-                        if (esVoice) msg.voice = esVoice;
-                        synth.speak(msg);
-                    }} catch (eSp) {{}}
-                }};
-                setTimeout(hablar, 320);
-            }}
-        }} catch (e) {{}}
-    }})();
-    </script>
-    """, height=0, width=0)
-
+    modulo_alertas_voz.reproducir_alerta_voz_js(texto_voz, nonce_id, tipo_tono=tipo_tono)
 
 
 def _render_bloque_salud_plan_vencimiento(items, titulo_scope):
@@ -6041,22 +5991,31 @@ def render_dashboard():
             n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
             if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
                 st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}** *(🛡️ Admin)*")
-        es_mant_alertas = ((user.get("departamento") or "").strip().lower() == "mantenimiento") or is_superadmin
-        if es_mant_alertas:
+        voz_cfg_sb = db.get_alertas_voz_config(cfg)
+        puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
+        puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
+        puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
+        if puede_escuchar_voz:
             st.divider()
             st.session_state.setdefault("mant_voz_activa", True)
             st.checkbox(
-                "🔊 Alerta por voz (Nuevas OTs)",
+                "🔊 Alerta por voz activa",
                 key="mant_voz_activa",
-                help="Anuncia en voz alta cuando entra un ticket manual o una Auto-OT IoT de cualquier baliza/sensor."
+                help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
             )
+            alcance_v = []
+            if puede_voz_tkts:
+                alcance_v.append("Tickets")
+            if puede_voz_crit:
+                alcance_v.append("Equipos Críticos")
+            st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
             if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
                 st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
         st.divider()
         st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
 
-    # --- MONITOR GLOBAL EN SEGUNDO PLANO: AUTO-OT IOT (TODAS LAS BALIZAS) + ALERTA GRANDE Y VOZ PARA MANTENIMIENTO ---
-    es_mant_alertas = ((user.get("departamento") or "").strip().lower() == "mantenimiento") or is_superadmin
+    # --- MONITOR GLOBAL EN SEGUNDO PLANO: AUTO-OT IOT + ALERTAS POR VOZ (TICKETS Y EQUIPOS CRÍTICOS) ---
+    areas_sede_monitor = db.get_areas_de_sede(sede_activa_sb, cfg) if multi_sede_activo else None
     modal_abierto_global = (
         st.session_state.get("scada_ot_modal_open", False)
         or st.session_state.get("modal_activos_abierto", False)
@@ -6067,15 +6026,18 @@ def render_dashboard():
 
     if st.session_state.get("mant_test_voz_nonce"):
         _n_test = st.session_state.pop("mant_test_voz_nonce")
+        _dep_t = user.get("departamento") or "planta"
         _reproducir_voz_alerta_ticket(
-            "Audio activado. El portal de mantenimiento anunciará automáticamente cada nueva orden de trabajo o alarma IoT.",
+            f"Audio activado para {_dep_t}. El portal anunciará automáticamente las alertas configuradas para tu departamento.",
             _n_test,
+            tipo_tono="ticket",
         )
 
     @st.fragment(run_every=None if modal_abierto_global else 8)
     def _monitor_global_ot_y_alertas():
         cfg_live = db.get_config()
         notif_live = cfg_live.get("notificaciones_cfg") or {}
+        voz_cfg_live = db.get_alertas_voz_config(cfg_live)
 
         # 1. Escaneo automático de TODAS las balizas, EC-Air y EC-Hydro en línea (aunque se esté en otra pestaña)
         if bool(notif_live.get("auto_ot_iot_alarma", False)) or bool(notif_live.get("auto_ot_iot_horometro", False)):
@@ -6083,123 +6045,250 @@ def render_dashboard():
             if ots_iot_nuevas:
                 st.session_state["scada_ots_sesion"] = st.session_state.get("scada_ots_sesion", 0) + len(ots_iot_nuevas)
 
-        # 2. Aviso visual grande + Voz en español para usuarios de Mantenimiento cuando entra cualquier ticket/OT nuevo
-        if not es_mant_alertas:
-            return
+        puede_tkt_live = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg_live, voz_cfg=voz_cfg_live, es_superadmin=is_superadmin)
+        puede_crit_live = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg_live, voz_cfg=voz_cfg_live, es_superadmin=is_superadmin)
+        voz_local_activa = bool(st.session_state.get("mant_voz_activa", True))
+        depto_usr_live = (user.get("departamento") or "Mantenimiento").strip()
+        voz_reproducida_ciclo = False
 
-        abiertos_now = db.get_tickets_abiertos_live()
-        vistos = st.session_state.get("mant_tickets_vistos_codes")
-        if vistos is None:
-            st.session_state["mant_tickets_vistos_codes"] = {t["codigo"] for t in abiertos_now}
-            st.session_state.setdefault("mant_alertas_nuevos_tickets", [])
-        else:
-            nuevos = [t for t in abiertos_now if t["codigo"] not in vistos]
-            if nuevos:
-                for nt in nuevos:
-                    vistos.add(nt["codigo"])
-                cola = st.session_state.setdefault("mant_alertas_nuevos_tickets", [])
-                cods_en_cola = {x["codigo"] for x in cola}
-                for nt in nuevos:
-                    if nt["codigo"] not in cods_en_cola:
-                        cola.insert(0, {
-                            "codigo": nt["codigo"],
-                            "equipo": nt.get("equipo") or nt.get("sala") or "Equipo de Planta",
-                            "area": nt.get("area") or "Planta",
-                            "sala": nt.get("sala") or "",
-                            "solicitante": nt.get("solicitante") or "Sistema",
-                            "origen": nt.get("origen") or "Mantenimiento",
-                            "tipo_tarea": nt.get("tipo_tarea") or "Solicitud",
-                            "prioridad": nt.get("prioridad") or "Media",
-                            "tecnico_asignado": nt.get("tecnico_asignado") or "",
-                            "descripcion": nt.get("descripcion") or "",
-                            "hora": nt.get("hora_visual") or datetime.now().strftime("%I:%M %p").lstrip("0"),
-                            "es_iot": str(nt.get("codigo_empleado") or "").upper() in ("AUTO-IOT", "IOT-REV21"),
-                        })
-                # Marcar para anuncio por voz una sola vez (incluye técnico asignado si aplica)
-                t_top = nuevos[0]
-                tec_voz_s = f" Asignado a {t_top['tecnico_asignado']}." if (t_top.get("tecnico_asignado") or "").strip() else ""
-                st.session_state["mant_voz_pendiente"] = {
-                    "nonce": f"{t_top['codigo']}_{len(nuevos)}",
-                    "texto": (
-                        f"Atención mantenimiento. Se ha generado un nuevo ticket, código {t_top['codigo'].replace('-', ' ')}, "
-                        f"prioridad {t_top.get('prioridad') or 'Media'}, "
-                        f"para {t_top.get('equipo') or t_top.get('sala') or 'un equipo de planta'}, "
-                        f"en el área de {t_top.get('area') or 'planta'}.{tec_voz_s}"
-                        if len(nuevos) == 1 else
-                        f"Atención mantenimiento. Se han generado {len(nuevos)} nuevos tickets. "
-                        f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}.{tec_voz_s}"
-                    ),
-                }
+        # 2. MONITOR DE NUEVOS TICKETS / OTs (Para los departamentos habilitados en 🔊 Alertas por Voz)
+        if puede_tkt_live:
+            abiertos_now = db.get_tickets_abiertos_live()
+            if areas_sede_monitor is not None:
+                areas_m_set = set(areas_sede_monitor)
+                abiertos_now = [t for t in abiertos_now if t.get("area") in areas_m_set]
+            vistos = st.session_state.get("mant_tickets_vistos_codes")
+            if vistos is None:
+                st.session_state["mant_tickets_vistos_codes"] = {t["codigo"] for t in abiertos_now}
+                st.session_state.setdefault("mant_alertas_nuevos_tickets", [])
+            else:
+                nuevos = [t for t in abiertos_now if t["codigo"] not in vistos]
+                if nuevos:
+                    for nt in nuevos:
+                        vistos.add(nt["codigo"])
+                    cola = st.session_state.setdefault("mant_alertas_nuevos_tickets", [])
+                    cods_en_cola = {x["codigo"] for x in cola}
+                    for nt in nuevos:
+                        if nt["codigo"] not in cods_en_cola:
+                            cola.insert(0, {
+                                "codigo": nt["codigo"],
+                                "equipo": nt.get("equipo") or nt.get("sala") or "Equipo de Planta",
+                                "area": nt.get("area") or "Planta",
+                                "sala": nt.get("sala") or "",
+                                "solicitante": nt.get("solicitante") or "Sistema",
+                                "origen": nt.get("origen") or "Mantenimiento",
+                                "tipo_tarea": nt.get("tipo_tarea") or "Solicitud",
+                                "prioridad": nt.get("prioridad") or "Media",
+                                "tecnico_asignado": nt.get("tecnico_asignado") or "",
+                                "descripcion": nt.get("descripcion") or "",
+                                "hora": nt.get("hora_visual") or datetime.now().strftime("%I:%M %p").lstrip("0"),
+                                "es_iot": str(nt.get("codigo_empleado") or "").upper() in ("AUTO-IOT", "IOT-REV21"),
+                            })
+                    prios_voz = set(voz_cfg_live.get("prioridades_tickets") or db.PRIORIDADES_TICKET)
+                    nuevos_voz = [nt for nt in nuevos if (nt.get("prioridad") or "Media") in prios_voz]
+                    if nuevos_voz:
+                        t_top = nuevos_voz[0]
+                        tec_voz_s = f" Asignado a {t_top['tecnico_asignado']}." if (t_top.get("tecnico_asignado") or "").strip() else ""
+                        tono_tkt = "critico" if (t_top.get("prioridad") == "Crítica" and voz_cfg_live.get("tono_urgente_criticos", True)) else "ticket"
+                        st.session_state["mant_voz_pendiente"] = {
+                            "nonce": f"{t_top['codigo']}_{len(nuevos_voz)}",
+                            "tono": tono_tkt,
+                            "texto": (
+                                f"Atención {depto_usr_live}. Se ha generado un nuevo ticket, código {t_top['codigo'].replace('-', ' ')}, "
+                                f"prioridad {t_top.get('prioridad') or 'Media'}, "
+                                f"para {t_top.get('equipo') or t_top.get('sala') or 'un equipo de planta'}, "
+                                f"en el área de {t_top.get('area') or 'planta'}.{tec_voz_s}"
+                                if len(nuevos_voz) == 1 else
+                                f"Atención {depto_usr_live}. Se han generado {len(nuevos_voz)} nuevos tickets. "
+                                f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}.{tec_voz_s}"
+                            ),
+                        }
 
-        cola_act = st.session_state.get("mant_alertas_nuevos_tickets") or []
-        if cola_act:
-            # Reproducir voz si está habilitada y pendiente
-            voz_pend = st.session_state.pop("mant_voz_pendiente", None)
-            if voz_pend and st.session_state.get("mant_voz_activa", True):
-                _reproducir_voz_alerta_ticket(voz_pend["texto"], voz_pend["nonce"])
+            cola_act = st.session_state.get("mant_alertas_nuevos_tickets") or []
+            if cola_act:
+                voz_pend = st.session_state.pop("mant_voz_pendiente", None)
+                if voz_pend and voz_local_activa:
+                    _reproducir_voz_alerta_ticket(voz_pend["texto"], voz_pend["nonce"], tipo_tono=voz_pend.get("tono", "ticket"))
+                    voz_reproducida_ciclo = True
 
-            # Renderizar aviso GRANDE y llamativo en la parte superior del portal
-            items_html = []
-            for al in cola_act[:4]:
-                tag_orig = "🤖 AUTO-OT IOT" if al["es_iot"] else f"📝 {html.escape(al['origen'].upper())}"
-                desc_corta = (al["descripcion"][:150] + "...") if len(al["descripcion"]) > 150 else al["descripcion"]
-                items_html.append(
-                    f'<div style="background:rgba(255,255,255,0.96); border:1.5px solid #fca5a5; border-radius:10px; padding:10px 14px; margin-top:8px; color:#0f172a;">'
-                    f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">'
-                    f'<span style="font-size:1.05rem; font-weight:900; color:#b91c1c;">🎫 {html.escape(al["codigo"])} — {html.escape(al["equipo"])}</span>'
-                    f'<span style="background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{tag_orig} • {html.escape(al["hora"])}</span>'
-                    f'</div>'
-                    f'<div style="font-size:12.5px; color:#334155; margin-top:4px;">'
-                    f'<b>Área:</b> {html.escape(al["area"])}'
-                    f'{(" • <b>Sala:</b> " + html.escape(al["sala"])) if al["sala"] else ""}'
-                    f' • <b>Solicitante:</b> {html.escape(al["solicitante"])}'
-                    f'{(" • <b>Prioridad:</b> " + html.escape(al.get("prioridad", "Media")))}'
-                    f'{(" • <b>Técnico:</b> " + html.escape(al["tecnico_asignado"])) if al.get("tecnico_asignado") else ""}'
-                    f'</div>'
-                    f'<div style="font-size:12.2px; color:#475569; margin-top:3px;">{html.escape(desc_corta)}</div>'
-                    f'</div>'
+                items_html = []
+                for al in cola_act[:4]:
+                    tag_orig = "🤖 AUTO-OT IOT" if al["es_iot"] else f"📝 {html.escape(al['origen'].upper())}"
+                    desc_corta = (al["descripcion"][:150] + "...") if len(al["descripcion"]) > 150 else al["descripcion"]
+                    items_html.append(
+                        f'<div style="background:rgba(255,255,255,0.96); border:1.5px solid #fca5a5; border-radius:10px; padding:10px 14px; margin-top:8px; color:#0f172a;">'
+                        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">'
+                        f'<span style="font-size:1.05rem; font-weight:900; color:#b91c1c;">🎫 {html.escape(al["codigo"])} — {html.escape(al["equipo"])}</span>'
+                        f'<span style="background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{tag_orig} • {html.escape(al["hora"])}</span>'
+                        f'</div>'
+                        f'<div style="font-size:12.5px; color:#334155; margin-top:4px;">'
+                        f'<b>Área:</b> {html.escape(al["area"])}'
+                        f'{(" • <b>Sala:</b> " + html.escape(al["sala"])) if al["sala"] else ""}'
+                        f' • <b>Solicitante:</b> {html.escape(al["solicitante"])}'
+                        f'{(" • <b>Prioridad:</b> " + html.escape(al.get("prioridad", "Media")))}'
+                        f'{(" • <b>Técnico:</b> " + html.escape(al["tecnico_asignado"])) if al.get("tecnico_asignado") else ""}'
+                        f'</div>'
+                        f'<div style="font-size:12.2px; color:#475569; margin-top:3px;">{html.escape(desc_corta)}</div>'
+                        f'</div>'
+                    )
+
+                n_al = len(cola_act)
+                tit_al = (
+                    f"🚨 ¡NUEVO TICKET / ORDEN DE TRABAJO GENERADO! ({cola_act[0]['codigo']})"
+                    if n_al == 1 else
+                    f"🚨 ¡SE HAN GENERADO {n_al} NUEVOS TICKETS / ÓRDENES DE TRABAJO!"
                 )
+                st.markdown(_html_compact(f"""
+                <style>
+                    @keyframes ecPulseAlert {{
+                        0% {{ box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45); }}
+                        70% {{ box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }}
+                        100% {{ box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }}
+                    }}
+                </style>
+                <div style="background:linear-gradient(135deg, #991b1b 0%, #dc2626 55%, #ea580c 100%);
+                            border:2px solid #fecaca; border-radius:16px; padding:18px 22px; margin:6px 0 12px 0;
+                            color:#ffffff; animation:ecPulseAlert 2s infinite;">
+                    <div style="font-size:1.32rem; font-weight:900; letter-spacing:-0.2px; display:flex; align-items:center; gap:10px;">
+                        <span>{html.escape(tit_al)}</span>
+                    </div>
+                    <div style="font-size:13px; color:#fee2e2; margin-top:3px; font-weight:600;">
+                        Atención {html.escape(depto_usr_live)}: revisa y atiende esta orden de trabajo de inmediato.
+                    </div>
+                    {''.join(items_html)}
+                </div>
+                """), unsafe_allow_html=True)
 
-            n_al = len(cola_act)
-            tit_al = (
-                f"🚨 ¡NUEVO TICKET / ORDEN DE TRABAJO GENERADO! ({cola_act[0]['codigo']})"
-                if n_al == 1 else
-                f"🚨 ¡SE HAN GENERADO {n_al} NUEVOS TICKETS / ÓRDENES DE TRABAJO!"
+                ab1, ab2, ab3 = st.columns([1.3, 1.1, 0.9])
+                if ab1.button("📋 Atender en Registro de Solicitudes", type="primary", use_container_width=True, key="btn_go_new_tkt_alert"):
+                    st.session_state["prefill_cierre_ticket_code"] = cola_act[0]["codigo"]
+                    st.session_state["mant_alertas_nuevos_tickets"] = []
+                    st.session_state.seccion_activa = SECCIONES_MENU[0]
+                    st.rerun(scope="app")
+                if ab2.button("🚨 Abrir Centro de Alarmas", use_container_width=True, key="btn_go_alarm_center_alert"):
+                    st.session_state["mant_alertas_nuevos_tickets"] = []
+                    st.session_state.seccion_activa = SECCIONES_MENU[7]
+                    st.rerun(scope="app")
+                if ab3.button("✅ Enterado", use_container_width=True, key="btn_dismiss_new_tkt_alert"):
+                    st.session_state["mant_alertas_nuevos_tickets"] = []
+                    st.rerun()
+
+        # 3. MONITOR DE EQUIPOS CRÍTICOS / IMPORTANTES EN ALERTA O ALARMA (IoT + Máquinas + Centro de Alarmas)
+        if puede_crit_live:
+            crit_live = db.escanear_equipos_criticos_en_alerta(
+                cfg=cfg_live, voz_cfg=voz_cfg_live, areas_filtro=areas_sede_monitor, umbral_offline_seg=90
             )
-            st.markdown(_html_compact(f"""
-            <style>
-                @keyframes ecPulseAlert {{
-                    0% {{ box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45); }}
-                    70% {{ box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }}
-                    100% {{ box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }}
-                }}
-            </style>
-            <div style="background:linear-gradient(135deg, #991b1b 0%, #dc2626 55%, #ea580c 100%);
-                        border:2px solid #fecaca; border-radius:16px; padding:18px 22px; margin:6px 0 12px 0;
-                        color:#ffffff; animation:ecPulseAlert 2s infinite;">
-                <div style="font-size:1.32rem; font-weight:900; letter-spacing:-0.2px; display:flex; align-items:center; gap:10px;">
-                    <span>{html.escape(tit_al)}</span>
-                </div>
-                <div style="font-size:13px; color:#fee2e2; margin-top:3px; font-weight:600;">
-                    Atención equipo de Mantenimiento: revisa y atiende esta orden de trabajo de inmediato.
-                </div>
-                {''.join(items_html)}
-            </div>
-            """), unsafe_allow_html=True)
+            tracker = st.session_state.setdefault("voz_criticos_tracker", {})
+            ahora_epoch = datetime.now().timestamp()
+            cooldown_sec = max(60, int(voz_cfg_live.get("cooldown_min", 15)) * 60)
 
-            ab1, ab2, ab3 = st.columns([1.3, 1.1, 0.9])
-            if ab1.button("📋 Atender en Registro de Solicitudes", type="primary", use_container_width=True, key="btn_go_new_tkt_alert"):
-                st.session_state["prefill_cierre_ticket_code"] = cola_act[0]["codigo"]
-                st.session_state["mant_alertas_nuevos_tickets"] = []
-                st.session_state.seccion_activa = SECCIONES_MENU[0]
-                st.rerun(scope="app")
-            if ab2.button("🚨 Abrir Centro de Alarmas", use_container_width=True, key="btn_go_alarm_center_alert"):
-                st.session_state["mant_alertas_nuevos_tickets"] = []
-                st.session_state.seccion_activa = SECCIONES_MENU[7]
-                st.rerun(scope="app")
-            if ab3.button("✅ Enterado", use_container_width=True, key="btn_dismiss_new_tkt_alert"):
-                st.session_state["mant_alertas_nuevos_tickets"] = []
-                st.rerun()
+            # Limpiar equipos que ya volvieron a estado normal
+            claves_activas = {a["equipo_key"] for a in crit_live}
+            for k_old in list(tracker.keys()):
+                if k_old not in claves_activas:
+                    tracker.pop(k_old, None)
+
+            alertas_no_ack = []
+            alertas_para_voz = []
+            for al_c in crit_live:
+                ek = al_c["equipo_key"]
+                prev_t = tracker.get(ek)
+                es_nueva = prev_t is None
+                es_escalada = (prev_t is not None and prev_t.get("nivel") != "ALARMA" and al_c["nivel"] == "ALARMA")
+                esta_ack = (prev_t is not None and prev_t.get("ack_firma") == al_c["firma_estado"] and not es_escalada)
+
+                if not esta_ack:
+                    alertas_no_ack.append(al_c)
+                    paso_cooldown = (
+                        prev_t is None
+                        or (ahora_epoch - float(prev_t.get("last_spoken_ts") or 0.0)) >= cooldown_sec
+                    )
+                    if es_nueva or es_escalada or paso_cooldown:
+                        alertas_para_voz.append(al_c)
+
+            if alertas_para_voz and voz_local_activa and not voz_reproducida_ciclo:
+                txt_crit, tono_crit = modulo_alertas_voz.construir_texto_voz_criticos(
+                    alertas_para_voz,
+                    depto_usuario=depto_usr_live,
+                    tono_urgente_criticos=bool(voz_cfg_live.get("tono_urgente_criticos", True)),
+                )
+                nonce_crit = f"crit_{alertas_para_voz[0]['equipo_key']}_{alertas_para_voz[0]['nivel']}_{int(ahora_epoch)}"
+                _reproducir_voz_alerta_ticket(txt_crit, nonce_crit, tipo_tono=tono_crit)
+                for al_v in alertas_para_voz:
+                    ek = al_v["equipo_key"]
+                    prev_t = tracker.get(ek) or {}
+                    tracker[ek] = {
+                        "nivel": al_v["nivel"],
+                        "last_spoken_ts": ahora_epoch,
+                        "ack_firma": prev_t.get("ack_firma", "") if prev_t.get("nivel") == al_v["nivel"] else "",
+                    }
+            else:
+                for al_c in alertas_no_ack:
+                    ek = al_c["equipo_key"]
+                    if ek not in tracker:
+                        tracker[ek] = {"nivel": al_c["nivel"], "last_spoken_ts": 0.0, "ack_firma": ""}
+
+            if alertas_no_ack:
+                hay_al_c = any(a["nivel"] == "ALARMA" for a in alertas_no_ack)
+                bg_grad = (
+                    "linear-gradient(135deg, #7f1d1d 0%, #b91c1c 55%, #dc2626 100%)"
+                    if hay_al_c else
+                    "linear-gradient(135deg, #92400e 0%, #d97706 60%, #f59e0b 100%)"
+                )
+                bdr_c = "#fecaca" if hay_al_c else "#fde68a"
+                tit_c = (
+                    f"🚨 ¡ALARMA EN EQUIPO CRÍTICO / IMPORTANTE! ({alertas_no_ack[0]['equipo']})"
+                    if (len(alertas_no_ack) == 1 and hay_al_c) else (
+                        f"⚠️ ADVERTENCIA EN EQUIPO VIGILADO ({alertas_no_ack[0]['equipo']})"
+                        if len(alertas_no_ack) == 1 else
+                        f"{'🚨' if hay_al_c else '⚠️'} {len(alertas_no_ack)} EQUIPOS VIGILADOS EN {'ALARMA / ALERTA' if hay_al_c else 'ADVERTENCIA'}"
+                    )
+                )
+                rows_c_html = []
+                for ac in alertas_no_ack[:4]:
+                    is_al_i = (ac["nivel"] == "ALARMA")
+                    c_fg = "#991b1b" if is_al_i else "#92400e"
+                    c_bg = "#fee2e2" if is_al_i else "#fef3c7"
+                    c_bd = "#fca5a5" if is_al_i else "#fcd34d"
+                    rows_c_html.append(
+                        f'<div style="background:rgba(255,255,255,0.96); border:1.5px solid {c_bd}; border-radius:10px; padding:9px 13px; margin-top:7px; color:#0f172a;">'
+                        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">'
+                        f'<span style="font-size:1.02rem; font-weight:900; color:{c_fg};">{"🔴" if is_al_i else "🟡"} [Crit. {html.escape(ac["criticidad"])}] {html.escape(ac["equipo"])}</span>'
+                        f'<span style="background:{c_bg}; color:{c_fg}; border:1px solid {c_bd}; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{html.escape(ac["nivel"])} • {html.escape(", ".join(ac["fuentes"][:2]))}</span>'
+                        f'</div>'
+                        f'<div style="font-size:12.4px; color:#334155; margin-top:3px;">'
+                        f'<b>Área:</b> {html.escape(ac["area"])}'
+                        f'{(" • <b>Código:</b> " + html.escape(ac["codigo_equipo"])) if ac.get("codigo_equipo") else ""}'
+                        f' • <b>Motivo:</b> {html.escape(ac["motivo_principal"][:150])}'
+                        f'</div></div>'
+                    )
+
+                st.markdown(_html_compact(f"""
+                <div style="background:{bg_grad}; border:2px solid {bdr_c}; border-radius:16px; padding:16px 20px; margin:6px 0 12px 0; color:#ffffff;">
+                    <div style="font-size:1.22rem; font-weight:900; letter-spacing:-0.2px;">{html.escape(tit_c)}</div>
+                    <div style="font-size:12.6px; color:#fffbeb; margin-top:2px; font-weight:600;">
+                        Vigilancia de equipos importantes/críticos ({html.escape(depto_usr_live)}) • Cooldown: {int(voz_cfg_live.get("cooldown_min", 15))} min.
+                    </div>
+                    {''.join(rows_c_html)}
+                </div>
+                """), unsafe_allow_html=True)
+
+                cb1, cb2, cb3 = st.columns([1.25, 1.15, 0.9])
+                if cb1.button("📡 Ver en Monitorización", type="primary", use_container_width=True, key="btn_go_mon_crit_alert"):
+                    st.session_state.seccion_activa = SECCIONES_MENU[6]
+                    st.rerun(scope="app")
+                if cb2.button("🔊 Configurar Alertas Voz", use_container_width=True, key="btn_go_cfg_voz_alert"):
+                    st.session_state.seccion_activa = SECCIONES_MENU[18]
+                    st.rerun(scope="app")
+                if cb3.button("✅ Enterado", use_container_width=True, key="btn_ack_crit_alert"):
+                    for ac in alertas_no_ack:
+                        ek = ac["equipo_key"]
+                        tracker[ek] = {
+                            "nivel": ac["nivel"],
+                            "last_spoken_ts": ahora_epoch,
+                            "ack_firma": ac["firma_estado"],
+                        }
+                    st.rerun()
 
     _monitor_global_ot_y_alertas()
 
@@ -9934,6 +10023,15 @@ def render_dashboard():
         modulo_inspeccion_equipos.render_inspeccion_equipos_tab(
             db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets,
             user=user, w_perm=w_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+        )
+
+    # ==========================================================
+    # PESTAÑA 19: ALERTAS POR VOZ (POR DEPARTAMENTO Y CRÍTICOS)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[18]:
+        modulo_alertas_voz.render_alertas_voz_tab(
+            db, is_admin=is_admin, is_superadmin=is_superadmin,
+            user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
         )
 
 

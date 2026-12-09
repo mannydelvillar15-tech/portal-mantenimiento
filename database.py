@@ -729,6 +729,22 @@ TIPOS_INSPECCION_CHECKLIST = [
     "Correctivo",
 ]
 
+DEFAULT_ALERTAS_VOZ_CFG = {
+    "habilitada_tickets": True,
+    "departamentos_tickets": ["Mantenimiento"],
+    "prioridades_tickets": ["Crítica", "Alta", "Media", "Baja"],
+    "habilitada_criticos": True,
+    "departamentos_criticos": ["Mantenimiento"],
+    "criticidades_vigiladas": ["A", "B"],
+    "estados_iot_voz": ["ALARMA", "ADVERTENCIA"],
+    "incluir_maquina_detenida": True,
+    "incluir_alertas_centro": True,
+    "equipos_vigilados_keys": [],
+    "cooldown_min": 15,
+    "tono_urgente_criticos": True,
+    "incluir_superadmin_siempre": True,
+}
+
 MODOS_PUNTO_CHECKLIST = {
     "manual": "👤 Manual (técnico en sitio)",
     "auto_iot": "📡 Automático IoT (prellenado por sensor)",
@@ -6395,6 +6411,15 @@ def rename_departamento_cascada(old_dept, new_dept):
         return False, f"Ya existe un departamento llamado '{new_dept}'."
 
     cfg["departamentos"] = [new_dept if d == old_dept else d for d in deptos]
+    voz_raw = cfg.get("alertas_voz_cfg")
+    if isinstance(voz_raw, dict):
+        for k_dl in ("departamentos_tickets", "departamentos_criticos"):
+            if isinstance(voz_raw.get(k_dl), list):
+                voz_raw[k_dl] = [
+                    new_dept if str(d).strip().lower() == old_dept.lower() else d
+                    for d in voz_raw[k_dl]
+                ]
+        cfg["alertas_voz_cfg"] = voz_raw
     save_config(cfg)
 
     conn, db_type = get_connection()
@@ -12276,6 +12301,358 @@ def get_herramientas_movimientos(limite=80):
 import functools as _functools
 
 
+# ==============================================================================
+# CONFIGURACIÓN DE ALERTAS POR VOZ (POR DEPARTAMENTO + EQUIPOS CRÍTICOS)
+# ==============================================================================
+
+def get_alertas_voz_config(cfg=None):
+    """
+    Retorna la configuración normalizada de alertas por voz de la planta.
+    Por defecto:
+      - Tickets / OTs: solo Mantenimiento habilitado (todas las prioridades).
+      - Equipos Críticos / Importantes: criticidades A y B + selección manual,
+        estados IoT ALARMA y ADVERTENCIA, máquina detenida por falla y alertas del centro,
+        con cooldown anti-fatiga de 15 minutos.
+    """
+    if cfg is None:
+        cfg = get_config()
+    deptos_cat = [str(d).strip() for d in (cfg.get("departamentos") or DEFAULT_DEPARTAMENTOS) if str(d).strip()]
+    deptos_map_low = {d.lower(): d for d in deptos_cat}
+    raw = cfg.get("alertas_voz_cfg") if isinstance(cfg.get("alertas_voz_cfg"), dict) else {}
+
+    def _norm_dept_list(val, default_list):
+        if val is None:
+            base = list(default_list)
+        elif isinstance(val, list):
+            base = list(val)
+        else:
+            base = list(default_list)
+        out = []
+        seen = set()
+        for item in base:
+            s = str(item or "").strip()
+            if not s:
+                continue
+            canon = deptos_map_low.get(s.lower(), s)
+            if canon.lower() not in seen:
+                seen.add(canon.lower())
+                out.append(canon)
+        return out
+
+    def _norm_in_allowed(val, allowed, default_list):
+        if val is None:
+            return list(default_list)
+        if not isinstance(val, list):
+            return list(default_list)
+        out = [x for x in allowed if x in val]
+        return out
+
+    raw_keys = raw.get("equipos_vigilados_keys")
+    eq_keys = sorted({str(k).strip() for k in raw_keys if str(k).strip()}) if isinstance(raw_keys, list) else []
+
+    try:
+        cooldown_m = max(1, min(240, int(raw.get("cooldown_min", DEFAULT_ALERTAS_VOZ_CFG["cooldown_min"]))))
+    except Exception:
+        cooldown_m = DEFAULT_ALERTAS_VOZ_CFG["cooldown_min"]
+
+    return {
+        "habilitada_tickets": bool(raw.get("habilitada_tickets", DEFAULT_ALERTAS_VOZ_CFG["habilitada_tickets"])),
+        "departamentos_tickets": _norm_dept_list(raw.get("departamentos_tickets"), DEFAULT_ALERTAS_VOZ_CFG["departamentos_tickets"]),
+        "prioridades_tickets": _norm_in_allowed(raw.get("prioridades_tickets"), PRIORIDADES_TICKET, DEFAULT_ALERTAS_VOZ_CFG["prioridades_tickets"]),
+        "habilitada_criticos": bool(raw.get("habilitada_criticos", DEFAULT_ALERTAS_VOZ_CFG["habilitada_criticos"])),
+        "departamentos_criticos": _norm_dept_list(raw.get("departamentos_criticos"), DEFAULT_ALERTAS_VOZ_CFG["departamentos_criticos"]),
+        "criticidades_vigiladas": _norm_in_allowed(raw.get("criticidades_vigiladas"), CRITICIDADES_MAQUINA, DEFAULT_ALERTAS_VOZ_CFG["criticidades_vigiladas"]),
+        "estados_iot_voz": _norm_in_allowed(raw.get("estados_iot_voz"), ["ALARMA", "ADVERTENCIA"], DEFAULT_ALERTAS_VOZ_CFG["estados_iot_voz"]),
+        "incluir_maquina_detenida": bool(raw.get("incluir_maquina_detenida", DEFAULT_ALERTAS_VOZ_CFG["incluir_maquina_detenida"])),
+        "incluir_alertas_centro": bool(raw.get("incluir_alertas_centro", DEFAULT_ALERTAS_VOZ_CFG["incluir_alertas_centro"])),
+        "equipos_vigilados_keys": eq_keys,
+        "cooldown_min": cooldown_m,
+        "tono_urgente_criticos": bool(raw.get("tono_urgente_criticos", DEFAULT_ALERTAS_VOZ_CFG["tono_urgente_criticos"])),
+        "incluir_superadmin_siempre": bool(raw.get("incluir_superadmin_siempre", DEFAULT_ALERTAS_VOZ_CFG["incluir_superadmin_siempre"])),
+    }
+
+
+def save_alertas_voz_config(voz_cfg):
+    """Guarda en config['maestros']['alertas_voz_cfg'] la configuración de alertas por voz."""
+    cfg = get_config()
+    merged = dict(DEFAULT_ALERTAS_VOZ_CFG)
+    if isinstance(voz_cfg, dict):
+        merged.update(voz_cfg)
+    cfg["alertas_voz_cfg"] = merged
+    norm = get_alertas_voz_config(cfg)
+    cfg["alertas_voz_cfg"] = norm
+    save_config(cfg)
+    return True, "Configuración de Alertas por Voz guardada correctamente."
+
+
+def usuario_habilitado_alerta_voz(user, tipo="cualquiera", cfg=None, voz_cfg=None, es_superadmin=False):
+    """
+    Evalúa si el usuario actual puede escuchar alertas por voz según su departamento y rol.
+    tipo: 'tickets' | 'criticos' | 'cualquiera'
+    """
+    if not user:
+        return False
+    vcfg = voz_cfg if isinstance(voz_cfg, dict) else get_alertas_voz_config(cfg)
+    dept_u = (user.get("departamento") or "").strip().lower()
+    sa_always = bool(es_superadmin and vcfg.get("incluir_superadmin_siempre", True))
+
+    def _ok_tickets():
+        if not vcfg.get("habilitada_tickets", True):
+            return False
+        if sa_always:
+            return True
+        allowed = {str(d).strip().lower() for d in (vcfg.get("departamentos_tickets") or [])}
+        return bool(dept_u and dept_u in allowed)
+
+    def _ok_criticos():
+        if not vcfg.get("habilitada_criticos", True):
+            return False
+        if sa_always:
+            return True
+        allowed = {str(d).strip().lower() for d in (vcfg.get("departamentos_criticos") or [])}
+        return bool(dept_u and dept_u in allowed)
+
+    if tipo == "tickets":
+        return _ok_tickets()
+    if tipo == "criticos":
+        return _ok_criticos()
+    return _ok_tickets() or _ok_criticos()
+
+
+def get_catalogo_equipos_criticidad(cfg=None, areas_filtro=None):
+    """
+    Retorna el inventario consolidado de equipos de planta con su equipo_key, criticidad (A/B/C),
+    estado operativo y cantidad de sensores IoT vinculados.
+    """
+    if cfg is None:
+        cfg = get_config()
+    fichas = get_all_equipos_fichas()
+    balizas = get_balizas_config(solo_activas=True)
+    areas_ok = {a.strip() for a in areas_filtro} if areas_filtro is not None else None
+
+    sens_por_key = {}
+    for b in balizas:
+        ek_b = make_equipo_ficha_key(b.get("area", ""), b.get("equipo", ""), b.get("codigo_equipo", ""))
+        sens_por_key.setdefault(ek_b, []).append(b["baliza_id"])
+
+    catalogo = []
+    seen = set()
+    for area_nom, eqs in (cfg.get("equiposPorArea") or {}).items():
+        if areas_ok is not None and area_nom not in areas_ok:
+            continue
+        for eq in (eqs or []):
+            nom = (eq.get("nombre") or "").strip()
+            cod = (eq.get("codigo") or "").strip()
+            sala = (eq.get("sala") or "").strip()
+            if not nom:
+                continue
+            ek = make_equipo_ficha_key(area_nom, nom, cod)
+            if ek in seen:
+                continue
+            seen.add(ek)
+            ficha = fichas.get(ek) or {}
+            crit = ficha.get("criticidad") if ficha.get("criticidad") in CRITICIDADES_MAQUINA else "B"
+            est_op = ficha.get("estado_operativo") if ficha.get("estado_operativo") in ESTADOS_MAQUINA else "Operando"
+            catalogo.append({
+                "equipo_key": ek,
+                "area": area_nom,
+                "sala": sala or ficha.get("sala", ""),
+                "equipo": nom,
+                "codigo_equipo": cod,
+                "criticidad": crit,
+                "estado_operativo": est_op,
+                "sensores_ids": sens_por_key.get(ek, []),
+                "label": f"[{crit}] {nom}" + (f" ({cod})" if cod else "") + f" — {area_nom}",
+            })
+
+    # Incluir equipos presentes solo en balizas_config (si los hubiera)
+    for b in balizas:
+        area_b = (b.get("area") or "").strip()
+        nom_b = (b.get("equipo") or "").strip()
+        cod_b = (b.get("codigo_equipo") or "").strip()
+        if not area_b or not nom_b:
+            continue
+        if areas_ok is not None and area_b not in areas_ok:
+            continue
+        ek = make_equipo_ficha_key(area_b, nom_b, cod_b)
+        if ek in seen:
+            continue
+        seen.add(ek)
+        ficha = fichas.get(ek) or {}
+        crit = ficha.get("criticidad") if ficha.get("criticidad") in CRITICIDADES_MAQUINA else "B"
+        est_op = ficha.get("estado_operativo") if ficha.get("estado_operativo") in ESTADOS_MAQUINA else "Operando"
+        catalogo.append({
+            "equipo_key": ek,
+            "area": area_b,
+            "sala": (b.get("sala") or "").strip() or ficha.get("sala", ""),
+            "equipo": nom_b,
+            "codigo_equipo": cod_b,
+            "criticidad": crit,
+            "estado_operativo": est_op,
+            "sensores_ids": sens_por_key.get(ek, []),
+            "label": f"[{crit}] {nom_b}" + (f" ({cod_b})" if cod_b else "") + f" — {area_b}",
+        })
+
+    ord_c = {"A": 0, "B": 1, "C": 2}
+    catalogo.sort(key=lambda x: (ord_c.get(x["criticidad"], 1), x["area"], x["equipo"]))
+    return catalogo
+
+
+def escanear_equipos_criticos_en_alerta(cfg=None, voz_cfg=None, areas_filtro=None, umbral_offline_seg=90):
+    """
+    Escanea en tiempo real los equipos importantes o críticos (según criticidades vigiladas A/B/C
+    y lista manual de equipos prioritarios) combinando 3 fuentes:
+      1) Telemetría IoT en vivo (balizas/nodos EN LÍNEA en ALARMA o ADVERTENCIA).
+      2) Estado operativo en Control de Máquinas ('Detenida por falla').
+      3) Alertas activas Críticas/Altas en el Centro de Alarmas.
+    Retorna lista ordenada de incidencias activas consolidada por equipo.
+    """
+    if cfg is None:
+        cfg = get_config()
+    vcfg = voz_cfg if isinstance(voz_cfg, dict) else get_alertas_voz_config(cfg)
+    if not vcfg.get("habilitada_criticos", True):
+        return []
+
+    crits_ok = set(vcfg.get("criticidades_vigiladas") or [])
+    manual_keys = set(vcfg.get("equipos_vigilados_keys") or [])
+    estados_iot_ok = set(vcfg.get("estados_iot_voz") or [])
+    catalogo = get_catalogo_equipos_criticidad(cfg=cfg, areas_filtro=areas_filtro)
+
+    vigilados = {
+        c["equipo_key"]: c
+        for c in catalogo
+        if (c["criticidad"] in crits_ok) or (c["equipo_key"] in manual_keys)
+    }
+    if not vigilados:
+        return []
+
+    hallazgos = {}  # equipo_key -> dict
+
+    def _reg(eq_obj, nivel, fuente, motivo, hora="", baliza_id=""):
+        ek = eq_obj["equipo_key"]
+        sev_num = 2 if nivel == "ALARMA" else 1
+        cur = hallazgos.get(ek)
+        if cur is None:
+            hallazgos[ek] = {
+                "equipo_key": ek,
+                "area": eq_obj["area"],
+                "sala": eq_obj.get("sala", ""),
+                "equipo": eq_obj["equipo"],
+                "codigo_equipo": eq_obj.get("codigo_equipo", ""),
+                "criticidad": eq_obj["criticidad"],
+                "es_manual_prioritario": ek in manual_keys,
+                "nivel": nivel,
+                "sev_num": sev_num,
+                "fuentes": [fuente],
+                "detalles": [motivo],
+                "motivo_principal": motivo,
+                "hora": hora or datetime.now().strftime("%H:%M:%S"),
+                "baliza_id": baliza_id,
+            }
+        else:
+            if fuente not in cur["fuentes"]:
+                cur["fuentes"].append(fuente)
+            if motivo and motivo not in cur["detalles"]:
+                cur["detalles"].append(motivo)
+            if sev_num > cur["sev_num"]:
+                cur["sev_num"] = sev_num
+                cur["nivel"] = nivel
+                cur["motivo_principal"] = motivo
+            if baliza_id and not cur["baliza_id"]:
+                cur["baliza_id"] = baliza_id
+
+    # Fuente 1: Telemetría IoT en vivo (Balizas Rev. 2.1, EC-Air, EC-Hydro, EC-Dose, EC-Diff)
+    if estados_iot_ok:
+        balizas = get_balizas_config(solo_activas=True)
+        ultimas_map = get_ultima_telemetria_por_balizas() if balizas else {}
+        for b in balizas:
+            ek_b = make_equipo_ficha_key(b.get("area", ""), b.get("equipo", ""), b.get("codigo_equipo", ""))
+            eq_obj = vigilados.get(ek_b)
+            if not eq_obj:
+                continue
+            bid_up = str(b.get("baliza_id") or "").strip().upper()
+            raw_row = ultimas_map.get(bid_up)
+            if not raw_row:
+                continue
+
+            modo_hw = normalizar_modo_hardware(
+                b.get("modo_hardware"), baliza_id=b["baliza_id"], perfil_equipo=b.get("perfil_equipo", "")
+            )
+            es_demo = (int(b.get("es_demo") or 0) == 1)
+            default_to = MODOS_HARDWARE_BALIZA.get(modo_hw, {}).get("offline_default_seg", 90)
+            to_seg = max(int(umbral_offline_seg or 90), int(default_to))
+            if not es_demo:
+                conn_info = evaluar_conectividad_baliza(raw_row, umbral_offline_seg=to_seg)
+                if not conn_info.get("en_linea", False):
+                    continue
+
+            item_ev = dict(raw_row)
+            item_ev["baliza_id"] = b["baliza_id"]
+            item_ev["perfil_equipo"] = b.get("perfil_equipo") or item_ev.get("perfil_equipo", "motor")
+            est_ev, alertas_ev = evaluar_telemetria_rev21(
+                item_ev, modulos=b.get("modulos"), modo_hardware=modo_hw, baliza_cfg=b
+            )
+            if est_ev in estados_iot_ok:
+                al_limpias = [re.sub(r"^[🔴🟡🟢⚠️\s]+", "", str(a)).strip() for a in (alertas_ev or []) if str(a).strip()]
+                motivo_iot = "; ".join(al_limpias[:2]) if al_limpias else f"Estado {est_ev} reportado por {b['baliza_id']}"
+                _reg(
+                    eq_obj,
+                    nivel=est_ev,
+                    fuente=f"IoT ({b['baliza_id']})",
+                    motivo=motivo_iot,
+                    hora=str(raw_row.get("timestamp") or ""),
+                    baliza_id=b["baliza_id"],
+                )
+
+    # Fuente 2: Estado de máquina en Control de Máquinas ('Detenida por falla')
+    if vcfg.get("incluir_maquina_detenida", True):
+        for ek, eq_obj in vigilados.items():
+            if eq_obj.get("estado_operativo") == "Detenida por falla":
+                _reg(
+                    eq_obj,
+                    nivel="ALARMA",
+                    fuente="Control de Máquinas",
+                    motivo="Equipo marcado como Detenida por falla",
+                )
+
+    # Fuente 3: Alertas activas del Centro de Alarmas (Crítica / Alta)
+    if vcfg.get("incluir_alertas_centro", True):
+        try:
+            conn_a, _ = get_connection()
+            ca = conn_a.cursor()
+            ca.execute("SELECT id, timestamp, tipo, severidad, titulo, detalle, referencia FROM alertas_automaticas WHERE estado = 'Activa' ORDER BY id DESC LIMIT 60")
+            al_rows = ca.fetchall()
+            conn_a.close()
+        except Exception:
+            al_rows = []
+        for al_r in al_rows:
+            sev_al = str(al_r[3] or "").strip()
+            if sev_al not in ("Crítica", "Alta"):
+                continue
+            nivel_al = "ALARMA" if sev_al == "Crítica" else "ADVERTENCIA"
+            if nivel_al not in estados_iot_ok and not (sev_al == "Crítica"):
+                continue
+            blob_al = f"{al_r[4] or ''} {al_r[5] or ''} {al_r[6] or ''}".lower()
+            for ek, eq_obj in vigilados.items():
+                cod_l = (eq_obj.get("codigo_equipo") or "").strip().lower()
+                nom_l = (eq_obj.get("equipo") or "").strip().lower()
+                if (cod_l and len(cod_l) >= 3 and cod_l in blob_al) or (nom_l and len(nom_l) >= 4 and nom_l in blob_al):
+                    _reg(
+                        eq_obj,
+                        nivel=nivel_al,
+                        fuente=f"Centro de Alarmas ({al_r[2]})",
+                        motivo=str(al_r[4] or al_r[5] or "Alerta crítica activa").strip(),
+                        hora=str(al_r[1] or "")[-8:],
+                    )
+
+    ord_c = {"A": 0, "B": 1, "C": 2}
+    out = list(hallazgos.values())
+    for x in out:
+        x["firma_estado"] = f"{x['equipo_key']}|{x['nivel']}|{x['motivo_principal'][:60]}"
+    out.sort(key=lambda x: (-x["sev_num"], ord_c.get(x["criticidad"], 1), x["area"], x["equipo"]))
+    return out
+
+
 def clear_db_cache():
     """Limpia la caché de datos tras cualquier escritura en BD."""
     try:
@@ -12345,6 +12722,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "delete_checklist_plantilla", "registrar_inspeccion_digital", "update_credenciales_firma_tecnico",
     "habilitar_edicion_inspeccion", "actualizar_inspeccion_corregida",
     "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",
+    "save_alertas_voz_config",
 )
 
 
