@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import zipfile
 from datetime import date, datetime
 import pandas as pd
 import streamlit as st
@@ -329,6 +330,30 @@ def _badge_integridad(rec: dict) -> str:
     return "🔒 Cerrado v1"
 
 
+def _badge_modo_ejecucion(orig_e: str) -> str:
+    low = str(orig_e or "Manual").strip().lower()
+    if "autónoma" in low or "autonoma" in low:
+        return "🤖 Autónoma IoT"
+    if "híbrida" in low or "hibrida" in low:
+        return "📡 Híbrida IoT"
+    return "📝 Manual"
+
+
+def _build_lote_pdfs_zip(recs: list[dict], cfg: dict | None = None) -> bytes:
+    """Empaqueta en un ZIP descargable los PDFs oficiales de un lote de rondas autónomas."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for r in recs:
+            if not r:
+                continue
+            pdf_b = build_inspeccion_pdf(r, cfg=cfg)
+            eq_clean = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(r.get("equipo", "Equipo")))[:48]
+            fname = f"Ronda_Autonoma_{r.get('id', '')}_{eq_clean}_v{r.get('version_num', 1)}.pdf"
+            zf.writestr(fname, pdf_b)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 def _inferir_perfil_equipo(eq_obj: dict, area: str = "") -> str:
     perf = (eq_obj.get("perfil") or "").strip().lower()
     if perf:
@@ -371,8 +396,7 @@ def _render_expander_inspeccion(
     key_prefix: str = "ih",
 ) -> None:
     eid = e["id"]
-    orig_e = str(e.get("origen_ejecucion") or "Manual")
-    orig_badge = "📡 Híbrida IoT" if "híbrida" in orig_e.lower() or "autónoma" in orig_e.lower() else "📝 Manual"
+    orig_badge = _badge_modo_ejecucion(e.get("origen_ejecucion") or "Manual")
     tkt_tag = f" • 🎫 {e['ticket_generado_codigo']}" if e.get("ticket_generado_codigo") else ""
     hdr_e = f"#{eid} • {e['fecha_ejecucion']} — [{e['tipo_inspeccion']}] {e['equipo']} • {orig_badge} • {_badge_resultado(e['resultado'])} • {_badge_integridad(e)}{tkt_tag}"
     with st.expander(hdr_e, expanded=False):
@@ -591,9 +615,14 @@ def render_inspeccion_equipos_tab(
     )
     areas_set = set(base_areas)
 
+    hib_cfg_global = db_module.get_inspeccion_hibrida_config(cfg)
+    hib_habilitada_global = bool(hib_cfg_global.get("habilitada", True))
+
     tabs_defs = []
     if ver_ejec:
         tabs_defs.append(("ejec", "📱 Realizar Inspección / Checklist (Tablet)"))
+    if ver_ejec and hib_habilitada_global:
+        tabs_defs.append(("auto_lote", "🤖 Rondas Autónomas (Lote)"))
     if ver_hist:
         tabs_defs.append(("hist", "📚 Historial y Auditoría (En Tiempo Real)"))
     if ver_tpls:
@@ -869,8 +898,45 @@ def render_inspeccion_equipos_tab(
                                 elif res_h["elegible_autonoma"]:
                                     st.success(
                                         "✅ **100% de los puntos evaluados en vivo por sensores.** "
-                                        "Revisa las lecturas, agrega una observación si notas alguna diferencia en sitio y firma con tu PIN."
+                                        "Puedes sellarla en 1 clic como **Ronda Autónoma IoT**, o revisar abajo para añadir contraste visual/fotos con tu PIN."
                                     )
+                                    as1, as2, as3 = st.columns([1.45, 1.0, 1.35], vertical_alignment="center")
+                                    auto_tkt_1c = as1.checkbox(
+                                        "🎫 Abrir Ticket Correctivo si hay falla",
+                                        value=True,
+                                        key=f"insp_1c_tkt_{tpl_cur['id']}_{eq_uid}",
+                                    )
+                                    auto_prio_1c = as2.selectbox(
+                                        "Prioridad",
+                                        db_module.PRIORIDADES_TICKET,
+                                        index=1,
+                                        disabled=not auto_tkt_1c,
+                                        label_visibility="collapsed",
+                                        key=f"insp_1c_prio_{tpl_cur['id']}_{eq_uid}",
+                                    )
+                                    if as3.button(
+                                        "🤖 Sellar Ronda Autónoma IoT (1 Clic)",
+                                        type="primary",
+                                        use_container_width=True,
+                                        key=f"btn_sellar_auto_1c_{tpl_cur['id']}_{eq_uid}",
+                                    ):
+                                        ok_1c, msg_1c, id_1c, _ = db_module.sellar_ronda_autonoma_equipo(
+                                            area=sel_area,
+                                            sala=eq_sel_obj.get("sala") or ("" if sel_sala == "Todas" else sel_sala),
+                                            equipo=eq_sel_obj["nombre"],
+                                            codigo_equipo=eq_sel_obj.get("codigo", ""),
+                                            plantilla=tpl_cur,
+                                            autorizado_por=(user or {}).get("name", "Usuario"),
+                                            autorizado_usuario=(user or {}).get("username", ""),
+                                            crear_ticket_si_falla=auto_tkt_1c,
+                                            prioridad_ticket=auto_prio_1c,
+                                        )
+                                        if ok_1c:
+                                            st.session_state["insp_last_pdf_id"] = id_1c
+                                            st.session_state["insp_feedback_msg"] = f"🤖 {msg_1c}"
+                                            st.rerun()
+                                        else:
+                                            st.error(msg_1c)
 
                             pts_eval = ev_hib["puntos"]
                             pts_en_sitio = [p for p in pts_eval if p["origen_punto"] != "AUTO_IOT"]
@@ -1378,6 +1444,229 @@ def render_inspeccion_equipos_tab(
                                             st.error(msg_i)
 
     # =========================================================================
+    # SUB-TAB 1B: 🤖 RONDAS DIARIAS AUTÓNOMAS POR LOTE (100 % SENSORIZADOS)
+    # =========================================================================
+    if "auto_lote" in tab_map:
+        with tab_map["auto_lote"]:
+            if not can_edit:
+                st.warning("🔒 Solo el personal de **Mantenimiento** o **Administradores** puede ejecutar rondas autónomas por lote.")
+            else:
+                st.markdown(
+                    "**🤖 Generación por Lote de Rondas Diarias Autónomas (Fase 2)**  \n"
+                    "Evalúa en vivo todos los equipos con sensores **Energy & Control** vinculados y sella en un clic "
+                    "las hojas diarias de aquellos equipos **100 % sensorizados y en línea** (0 puntos manuales, 0 puntos OFFLINE), "
+                    "abriendo Tickets Correctivos automáticos únicamente si algún sensor detecta una **Falla**."
+                )
+
+                # Mostrar resultado inmediato del último lote sellado (con descarga individual y ZIP)
+                lote_res_prev = st.session_state.get("insp_ultimo_lote_res")
+                if lote_res_prev and lote_res_prev.get("generadas"):
+                    gen_list = lote_res_prev["generadas"]
+                    recs_zip = [
+                        db_module.get_checklist_ejecucion_by_id(g["id"])
+                        for g in gen_list
+                        if g.get("id")
+                    ]
+                    recs_zip = [r for r in recs_zip if r]
+                    with st.container(border=True):
+                        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                        z1, z2 = st.columns([2.2, 1.15], vertical_alignment="center")
+                        tkt_n_lote = sum(1 for g in gen_list if g.get("ticket_codigo"))
+                        z1.success(
+                            f"✅ **Último lote sellado ({lote_res_prev.get('fecha', '')}):** "
+                            f"**{len(gen_list)}** Ronda(s) Diaria(s) Autónoma(s) archivadas y bloqueadas"
+                            + (f" • 🎫 **{tkt_n_lote}** Ticket(s) Correctivo(s) abierto(s) por falla." if tkt_n_lote else " • Sin fallas críticas.")
+                        )
+                        if recs_zip:
+                            z2.download_button(
+                                f"📦 Descargar Lote PDFs ({len(recs_zip)})",
+                                data=_build_lote_pdfs_zip(recs_zip, cfg=cfg),
+                                file_name=f"Rondas_Autonomas_{lote_res_prev.get('fecha', date.today().strftime('%Y-%m-%d'))}.zip",
+                                mime="application/zip",
+                                type="primary",
+                                use_container_width=True,
+                                key=f"dl_zip_lote_{len(recs_zip)}_{recs_zip[0]['id']}",
+                            )
+                        for r_g in recs_zip:
+                            gc1, gc2 = st.columns([2.5, 1.0], vertical_alignment="center")
+                            tkt_g_s = f" • 🎫 `{r_g['ticket_generado_codigo']}`" if r_g.get("ticket_generado_codigo") else ""
+                            gc1.markdown(
+                                f"• **#{r_g['id']}** — **{r_g['equipo']}** ({r_g['area']}) • "
+                                f"{_badge_resultado(r_g['resultado'])}{tkt_g_s}"
+                            )
+                            gc2.download_button(
+                                "📥 PDF",
+                                data=build_inspeccion_pdf(r_g, cfg=cfg),
+                                file_name=f"Ronda_Autonoma_{r_g['id']}_{r_g['equipo'].replace(' ', '_')}.pdf",
+                                mime="application/pdf",
+                                use_container_width=True,
+                                key=f"dl_pdf_lote_it_{r_g['id']}",
+                            )
+
+                # Controles de evaluación y ejecución en lote
+                with st.container(border=True):
+                    st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                    lc1, lc2, lc3 = st.columns([1.4, 1.4, 1.0], vertical_alignment="bottom")
+                    flt_area_lote = lc1.selectbox(
+                        "Filtrar por Área",
+                        ["Todas las áreas"] + base_areas,
+                        key="lote_flt_area",
+                    )
+                    permitir_rep_hoy = lc2.toggle(
+                        "Permitir nueva ronda en equipos ya sellados hoy",
+                        value=False,
+                        key="lote_rep_hoy",
+                        help="Desactivado por defecto para evitar rondas duplicadas en el mismo día.",
+                    )
+                    if lc3.button("🔄 Re-evaluar Sensores", use_container_width=True, key="btn_lote_refresh"):
+                        st.rerun()
+
+                areas_eval_arg = base_areas if flt_area_lote == "Todas las áreas" else [flt_area_lote]
+                ev_lote = db_module.evaluar_lote_rondas_diarias_autonomas(areas_filtro=areas_eval_arg)
+                res_l = ev_lote["resumen"]
+                eqs_lote = ev_lote["equipos"]
+
+                # KPIs del lote
+                mk1, mk2, mk3, mk4 = st.columns(4)
+                mk1.metric("📡 Equipos Sensorizados", res_l["total_sensorizados"], ev_lote["fecha"])
+                mk2.metric(
+                    "✅ Elegibles 100 % Hoy",
+                    res_l["elegibles_hoy"],
+                    f"🔴 {res_l['elegibles_con_falla']} con falla" if res_l["elegibles_con_falla"] else "Listos para sellar",
+                )
+                mk3.metric("⏭️ Ya Sellados Hoy", res_l["ya_ejecutadas_hoy"], "Protección anti-duplicado")
+                mk4.metric(
+                    "👤 Híbridos / 🟠 Offline",
+                    res_l["requieren_tecnico"] + res_l["con_sensor_offline"],
+                    f"🟠 {res_l['con_sensor_offline']} offline • 👤 {res_l['requieren_tecnico']} en sitio",
+                )
+
+                if not eqs_lote:
+                    st.info(
+                        "No se encontraron equipos con sensores **Energy & Control** vinculados en el área seleccionada. "
+                        "Vincula balizas o nodos (`EC-Air`, `EC-Hydro`, `EC-Dose`, `EC-Diff`) en **Monitoreo IoT** para habilitar el sellado autónomo."
+                    )
+                else:
+                    EST_LOTE_BADGE = {
+                        "ELEGIBLE": "✅ Elegible 100 % Autónoma",
+                        "YA_EJECUTADA_HOY": "⏭️ Ya sellada hoy",
+                        "SENSOR_OFFLINE": "🟠 Sensor OFFLINE (Manual)",
+                        "REQUIERE_TECNICO": "👤 Requiere técnico (Híbrida)",
+                        "SIN_REGLAS_IOT": "📝 Plantilla sin reglas IoT",
+                        "SIN_PLANTILLA": "⚠️ Sin plantilla diaria",
+                    }
+                    rows_lote_df = []
+                    for it_l in eqs_lote:
+                        ev_i = it_l.get("evaluacion")
+                        rh_i = ev_i["resumen"] if ev_i else {}
+                        sens_s = f"{ev_i['sensores_online']}/{ev_i['sensores_total']}" if ev_i else "0/0"
+                        pts_auto_s = (
+                            f"{rh_i.get('auto_total', 0)}/{rh_i.get('total', 0)} "
+                            f"(🟢{rh_i.get('auto_ok', 0)} 🟡{rh_i.get('auto_obs', 0)} 🔴{rh_i.get('auto_falla', 0)})"
+                            if ev_i else "-"
+                        )
+                        pts_sitio_s = (
+                            f"👤{rh_i.get('manuales', 0) + rh_i.get('auditados', 0) + rh_i.get('sin_sensor', 0)} • "
+                            f"🟠{rh_i.get('offline_fallback', 0)}"
+                            if ev_i else "-"
+                        )
+                        tpl_l = it_l.get("plantilla")
+                        rows_lote_df.append({
+                            "Estado Lote": EST_LOTE_BADGE.get(it_l["estado_lote"], it_l["estado_lote"]),
+                            "Área": it_l["area"],
+                            "Equipo": f"{it_l['equipo']} ({it_l['codigo_equipo']})" if it_l.get("codigo_equipo") else it_l["equipo"],
+                            "Sensores": sens_s,
+                            "Auto IoT": pts_auto_s,
+                            "Sitio / Offline": pts_sitio_s,
+                            "Resultado Previsto": _badge_resultado(it_l["resultado_previsto"]) if it_l["resultado_previsto"] != "-" else "-",
+                            "Plantilla Diaria": tpl_l["titulo"] if tpl_l else "-",
+                            "Detalle": it_l["motivo"],
+                        })
+                    st.dataframe(pd.DataFrame(rows_lote_df), use_container_width=True, hide_index=True)
+
+                    # Candidatos seleccionables para ejecutar en lote
+                    cands_ejec = [
+                        it_l for it_l in eqs_lote
+                        if it_l["elegible_100"] and (permitir_rep_hoy or not it_l["ya_ejecutada_hoy"])
+                    ]
+
+                    with st.container(border=True):
+                        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                        if not cands_ejec:
+                            st.info(
+                                "ℹ️ Actualmente no hay equipos pendientes elegibles para sello **100 % Autónomo** en este filtro. "
+                                "Los equipos marcados como **👤 Requiere técnico** o **🟠 Sensor OFFLINE** deben completarse en **📱 Realizar Inspección (Tablet)**."
+                            )
+                        else:
+                            cand_map = {c["equipo_key"]: c for c in cands_ejec}
+                            cand_keys = list(cand_map.keys())
+
+                            def _fmt_cand_lote(ck: str) -> str:
+                                cx = cand_map[ck]
+                                rep_tag = " [Nueva ronda hoy]" if cx["ya_ejecutada_hoy"] else ""
+                                return f"{cx['equipo']} ({cx['area']}) • {_badge_resultado(cx['resultado_previsto'])}{rep_tag}"
+
+                            sel_keys_lote = st.multiselect(
+                                f"Equipos 100 % Elegibles a Sellar ({len(cands_ejec)} disponible(s))",
+                                cand_keys,
+                                default=cand_keys,
+                                format_func=_fmt_cand_lote,
+                                key=f"lote_sel_eqs_{flt_area_lote}_{int(permitir_rep_hoy)}",
+                            )
+                            op1, op2 = st.columns([2.1, 1.0], vertical_alignment="center")
+                            lote_crear_tkt = op1.checkbox(
+                                "🎫 Abrir automáticamente Ticket Correctivo si algún punto autónomo resulta en FALLA",
+                                value=True,
+                                key="lote_auto_tkt_chk",
+                            )
+                            lote_prio_tkt = op2.selectbox(
+                                "Prioridad Ticket",
+                                db_module.PRIORIDADES_TICKET,
+                                index=1,
+                                disabled=not lote_crear_tkt,
+                                key="lote_auto_tkt_prio",
+                            )
+
+                            n_sel_l = len(sel_keys_lote)
+                            if st.button(
+                                f"🤖 Generar y Sellar {n_sel_l} Ronda(s) Diaria(s) Autónoma(s)",
+                                type="primary",
+                                use_container_width=True,
+                                disabled=(n_sel_l == 0),
+                                key="btn_exec_lote_autonomo",
+                            ):
+                                res_exec_lote = db_module.generar_rondas_diarias_autonomas_lote(
+                                    equipos_keys_seleccionados=sel_keys_lote,
+                                    areas_filtro=areas_eval_arg,
+                                    autorizado_por=(user or {}).get("name", "Admin"),
+                                    autorizado_usuario=(user or {}).get("username", ""),
+                                    crear_ticket_si_falla=lote_crear_tkt,
+                                    prioridad_ticket=lote_prio_tkt,
+                                    permitir_repetir_hoy=permitir_rep_hoy,
+                                )
+                                st.session_state["insp_ultimo_lote_res"] = res_exec_lote
+                                if res_exec_lote["total_generadas"] > 0:
+                                    tkt_msg = (
+                                        f" Se abrieron {res_exec_lote['tickets_creados']} Ticket(s) Correctivo(s) automático(s)."
+                                        if res_exec_lote["tickets_creados"] else ""
+                                    )
+                                    st.session_state["insp_feedback_msg"] = (
+                                        f"🤖 Lote completado: {res_exec_lote['total_generadas']} Ronda(s) Diaria(s) Autónoma(s) sellada(s) y archivada(s).{tkt_msg}"
+                                    )
+                                else:
+                                    st.session_state["insp_error_msg"] = (
+                                        "⚠️ No se selló ninguna ronda (verifica que los sensores sigan EN LÍNEA al momento de la ejecución)."
+                                    )
+                                st.rerun()
+
+                    with st.expander("💡 ¿Cómo habilitar un equipo para Rondas Diarias 100 % Autónomas?", expanded=False):
+                        st.markdown(
+                            "1. Vincula los sensores **Energy & Control** necesarios al equipo (Baliza Rev. 2.1 + nodos BLE `EC-Air`, `EC-Hydro`, `EC-Dose`, `EC-Diff`).  \n"
+                            "2. En **🛠️ Plantillas y Documentos**, asigna o edita su plantilla de **Inspección Diaria** dejando todos sus puntos en modo **📡 Automático IoT** (ideal para chillers, sistemas de bombas de presión constante o AHUs de almacén donde la ronda física se realiza semanalmente).  \n"
+                            "3. Si un equipo exige maniobras físicas diarias por normativa (ej. purga LWCO en calderas), conserva esos puntos como **👤 Manual** o **🔄 Auditado IoT**; el equipo permanecerá en modo **Híbrido IoT** y el técnico solo tardará 3–4 minutos en completarlo desde su tablet."
+                        )
+
+    # =========================================================================
     # SUB-TAB 2: 📚 HISTORIAL Y AUDITORÍA (POR DÍA / MES DÍA-A-DÍA / AÑO)
     # =========================================================================
     if "hist" in tab_map:
@@ -1424,11 +1713,12 @@ def render_inspeccion_equipos_tab(
                     p3.empty()
                     p4.empty()
 
-                hf1, hf2, hf3, hf4 = st.columns([1.0, 1.1, 1.0, 1.3])
+                hf1, hf2, hf3, hf4, hf5 = st.columns([0.95, 1.05, 0.95, 0.95, 1.25])
                 flt_t = hf1.selectbox("Tipo", ["Todos"] + db_module.TIPOS_INSPECCION_CHECKLIST, key="ih_flt_t")
                 flt_a = hf2.selectbox("Área", ["Todas"] + base_areas, key="ih_flt_a")
                 flt_r = hf3.selectbox("Resultado", ["Todos", "Conforme", "Con observaciones", "Con fallas"], key="ih_flt_r")
-                flt_q = hf4.text_input("Buscar equipo / técnico / ticket", placeholder="Ej. Caldera, TKT-012...", key="ih_flt_q").strip().lower()
+                flt_m = hf4.selectbox("Modo", ["Todos", "🤖 Autónoma IoT", "📡 Híbrida IoT", "📝 Manual"], key="ih_flt_m")
+                flt_q = hf5.text_input("Buscar equipo / técnico / ticket", placeholder="Ej. Caldera, TKT-012...", key="ih_flt_q").strip().lower()
 
             # Aplicar filtro de periodo + filtros operativos
             execs_f = []
@@ -1457,6 +1747,8 @@ def render_inspeccion_equipos_tab(
                 if flt_a != "Todas" and e.get("area") != flt_a:
                     continue
                 if flt_r != "Todos" and e.get("resultado") != flt_r:
+                    continue
+                if flt_m != "Todos" and _badge_modo_ejecucion(e.get("origen_ejecucion") or "Manual") != flt_m:
                     continue
                 if flt_q:
                     blob = f"{e.get('equipo','')} {e.get('codigo_equipo','')} {e.get('tecnico','')} {e.get('ticket_generado_codigo','')} {e.get('titulo_checklist','')}".lower()
@@ -1554,7 +1846,7 @@ def render_inspeccion_equipos_tab(
                         "ID": f"#{e['id']}",
                         "Fecha / Hora": e["fecha_ejecucion"],
                         "Tipo": e["tipo_inspeccion"],
-                        "Modo": "📡 Híbrida IoT" if "híbrida" in str(e.get("origen_ejecucion") or "").lower() else "📝 Manual",
+                        "Modo": _badge_modo_ejecucion(e.get("origen_ejecucion") or "Manual"),
                         "Área": e["area"],
                         "Equipo": e["equipo"],
                         "Técnico": e["tecnico"],

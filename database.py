@@ -9911,6 +9911,401 @@ def evaluar_checklist_hibrido_equipo(area, equipo, codigo_equipo, plantilla):
     }
 
 
+def _inferir_perfil_equipo_hibrido(area, equipo, codigo_equipo="", cfg=None):
+    """Resuelve el perfil de equipo desde el catálogo maestro o por inferencia de nombre/área."""
+    if cfg is None:
+        cfg = get_config()
+    a_s = (area or "").strip()
+    eq_l = (equipo or "").strip().lower()
+    cod_l = (codigo_equipo or "").strip().lower()
+    for eq in (cfg.get("equiposPorArea") or {}).get(a_s, []):
+        if (cod_l and (eq.get("codigo") or "").strip().lower() == cod_l) or (eq.get("nombre") or "").strip().lower() == eq_l:
+            pf = (eq.get("perfil") or "").strip().lower()
+            if pf:
+                return pf
+    blob = _norm_txt_plan(f"{equipo} {codigo_equipo} {area}")
+    if "caldera" in blob:
+        return "caldera"
+    if "compresor" in blob:
+        return "compresor"
+    if "generador" in blob or "planta elect" in blob:
+        return "generador"
+    if "chiller" in blob or "hvac" in blob or "ahu" in blob or "uta" in blob:
+        return "chiller"
+    if "vfd" in blob or "variador" in blob:
+        return "motor_vfd"
+    if "bomba" in blob:
+        return "bomba"
+    if any(w in blob for w in ("tableteadora", "autoclave", "balanza", "cabina", "hplc", "blister", "estuchadora", "esteril", "sala limpia")):
+        return "farmaceutica"
+    return "motor"
+
+
+def obtener_plantilla_inspeccion_diaria_equipo(area, equipo, codigo_equipo="", perfil_hint="", plantillas_cache=None, cfg=None):
+    """
+    Resuelve la mejor plantilla de 'Inspección Diaria' para un equipo usando la misma herencia en 2 niveles
+    que la vista Tablet:
+      1) Plantilla específica asignada a este equipo concreto.
+      2) Plantilla reutilizable por familia/perfil.
+      3) Plantilla general ('motor') o primera disponible.
+    """
+    tpls = list(plantillas_cache) if plantillas_cache is not None else get_checklist_plantillas(tipo_inspeccion="Inspección Diaria")
+    if not tpls:
+        return None
+    perf_eq = (perfil_hint or "").strip().lower() or _inferir_perfil_equipo_hibrido(area, equipo, codigo_equipo, cfg=cfg)
+
+    esp = [t for t in tpls if _es_plantilla_especifica_equipo(t, area, equipo, codigo_equipo)]
+    if esp:
+        return esp[0]
+
+    fam = [
+        t for t in tpls
+        if not (t.get("equipo_asignado") or "").strip() and not (t.get("codigo_equipo_asignado") or "").strip()
+    ]
+    for t in fam:
+        if (t.get("clave_perfil") or "").strip().lower() == perf_eq:
+            return t
+    for t in fam:
+        if (t.get("clave_perfil") or "").strip().lower() == "motor":
+            return t
+    return tpls[0]
+
+
+def get_inspecciones_diarias_por_fecha(fecha_iso=None):
+    """
+    Retorna un mapa con las Inspecciones Diarias ya registradas en la fecha indicada (por defecto hoy)
+    para evitar duplicados en la generación autónoma por lote.
+    """
+    f_target = (fecha_iso or date.today().strftime("%Y-%m-%d")).strip()[:10]
+    execs = get_checklist_ejecuciones(limite=500, tipo_inspeccion="Inspección Diaria")
+    by_cod = {}
+    by_area_eq = {}
+    for e in execs:
+        fe = str(e.get("fecha_ejecucion") or "").strip()[:10]
+        if fe != f_target:
+            continue
+        cod_l = (e.get("codigo_equipo") or "").strip().lower()
+        ar_l = (e.get("area") or "").strip().lower()
+        eq_l = (e.get("equipo") or "").strip().lower()
+        if cod_l and cod_l not in by_cod:
+            by_cod[cod_l] = e
+        if ar_l and eq_l and (ar_l, eq_l) not in by_area_eq:
+            by_area_eq[(ar_l, eq_l)] = e
+    return {"fecha": f_target, "by_cod": by_cod, "by_area_eq": by_area_eq}
+
+
+def evaluar_lote_rondas_diarias_autonomas(areas_filtro=None, fecha_iso=None):
+    """
+    Evalúa en bloque todos los equipos de planta que cuentan con sensores Energy & Control vinculados
+    y determina cuáles cumplen el 100 % de requisitos para emitir su Ronda Diaria Autónoma hoy:
+      - 100 % de los puntos de su plantilla diaria configurados como AUTO_IOT.
+      - 0 puntos manuales, 0 puntos auditados y 0 puntos en respaldo OFFLINE.
+      - Todos los sensores requeridos EN LÍNEA con telemetría fresca.
+    """
+    f_target = (fecha_iso or date.today().strftime("%Y-%m-%d")).strip()[:10]
+    cfg = get_config()
+    balizas_act = get_balizas_config(solo_activas=True)
+    tpls_diarias = get_checklist_plantillas(tipo_inspeccion="Inspección Diaria")
+    hoy_map = get_inspecciones_diarias_por_fecha(f_target)
+
+    areas_permitidas = {a.strip() for a in areas_filtro} if areas_filtro is not None else None
+
+    # Recolectar equipos únicos que tengan al menos 1 sensor vinculado
+    equipos_cand = []
+    seen_keys = set()
+
+    # 1) Equipos del catálogo maestro con sensores vinculados
+    for area_nom, eqs_list in (cfg.get("equiposPorArea") or {}).items():
+        if areas_permitidas is not None and area_nom not in areas_permitidas:
+            continue
+        for eq_obj in (eqs_list or []):
+            eq_nom = (eq_obj.get("nombre") or "").strip()
+            eq_cod = (eq_obj.get("codigo") or "").strip()
+            if not eq_nom:
+                continue
+            eq_key = f"{area_nom.strip().lower()}|{(eq_cod or eq_nom).strip().lower()}"
+            if eq_key in seen_keys:
+                continue
+            # Comprobar si tiene sensores activos
+            sens_eq = get_sensores_vinculados_equipo(area_nom, eq_nom, eq_cod)
+            if not sens_eq:
+                continue
+            seen_keys.add(eq_key)
+            equipos_cand.append({
+                "equipo_key": eq_key,
+                "area": area_nom,
+                "sala": (eq_obj.get("sala") or "").strip(),
+                "equipo": eq_nom,
+                "codigo_equipo": eq_cod,
+                "perfil": (eq_obj.get("perfil") or "").strip().lower(),
+            })
+
+    # 2) Incluir equipos registrados en balizas_config que pudieran no estar aún en equiposPorArea
+    for b in balizas_act:
+        area_b = (b.get("area") or "").strip()
+        eq_b = (b.get("equipo") or "").strip()
+        cod_b = (b.get("codigo_equipo") or "").strip()
+        if not area_b or not eq_b:
+            continue
+        if areas_permitidas is not None and area_b not in areas_permitidas:
+            continue
+        eq_key = f"{area_b.lower()}|{(cod_b or eq_b).lower()}"
+        if eq_key in seen_keys:
+            continue
+        seen_keys.add(eq_key)
+        equipos_cand.append({
+            "equipo_key": eq_key,
+            "area": area_b,
+            "sala": (b.get("sala") or "").strip(),
+            "equipo": eq_b,
+            "codigo_equipo": cod_b,
+            "perfil": (b.get("perfil_equipo") or "").strip().lower(),
+        })
+
+    resultados = []
+    cnt_eleg = cnt_eleg_falla = cnt_ya_hoy = cnt_off = cnt_req_tec = cnt_sin_reg = 0
+
+    for cand in equipos_cand:
+        area = cand["area"]
+        equipo = cand["equipo"]
+        cod_eq = cand["codigo_equipo"]
+
+        tpl = obtener_plantilla_inspeccion_diaria_equipo(
+            area, equipo, cod_eq, perfil_hint=cand["perfil"], plantillas_cache=tpls_diarias, cfg=cfg
+        )
+        if not tpl:
+            cnt_sin_reg += 1
+            resultados.append({
+                **cand,
+                "plantilla": None,
+                "evaluacion": None,
+                "exec_hoy": None,
+                "ya_ejecutada_hoy": False,
+                "elegible_100": False,
+                "estado_lote": "SIN_PLANTILLA",
+                "motivo": "Sin plantilla de Inspección Diaria configurada.",
+                "resultado_previsto": "-",
+            })
+            continue
+
+        ev = evaluar_checklist_hibrido_equipo(area, equipo, cod_eq, tpl)
+        res_h = ev["resumen"]
+
+        cod_l = cod_eq.lower()
+        exec_hoy = (hoy_map["by_cod"].get(cod_l) if cod_l else None) or hoy_map["by_area_eq"].get((area.lower(), equipo.lower()))
+        ya_hoy = exec_hoy is not None
+
+        if res_h["auto_falla"] > 0:
+            res_prev = "Con fallas"
+        elif res_h["auto_obs"] > 0:
+            res_prev = "Con observaciones"
+        else:
+            res_prev = "Conforme"
+
+        reglas_n = len(tpl.get("reglas_iot") or [])
+        eleg_100 = bool(res_h["elegible_autonoma"])
+
+        if reglas_n == 0:
+            est_lote = "SIN_REGLAS_IOT"
+            motivo = "La plantilla diaria no tiene reglas IoT configuradas (100 % manual)."
+            cnt_sin_reg += 1
+        elif eleg_100 and ya_hoy:
+            est_lote = "YA_EJECUTADA_HOY"
+            motivo = f"Ya sellada hoy (#{exec_hoy['id']} • {exec_hoy.get('origen_ejecucion', 'Manual')} • {exec_hoy.get('fecha_ejecucion', '')[11:16]})."
+            cnt_ya_hoy += 1
+        elif eleg_100:
+            est_lote = "ELEGIBLE"
+            motivo = f"100 % sensores en línea ({res_h['auto_total']}/{res_h['total']} pts Auto IoT) — lista para sellar."
+            cnt_eleg += 1
+            if res_prev == "Con fallas":
+                cnt_eleg_falla += 1
+        elif res_h["offline_fallback"] > 0:
+            est_lote = "SENSOR_OFFLINE"
+            motivo = f"{res_h['offline_fallback']} punto(s) con sensor OFFLINE o sin dato válido (requiere verificación manual)."
+            cnt_off += 1
+        else:
+            est_lote = "REQUIERE_TECNICO"
+            partes_m = []
+            if res_h["manuales"] > 0:
+                partes_m.append(f"{res_h['manuales']} manual(es)")
+            if res_h["auditados"] > 0:
+                partes_m.append(f"{res_h['auditados']} auditado(s)")
+            if res_h["sin_sensor"] > 0:
+                partes_m.append(f"{res_h['sin_sensor']} sin sensor vinculado")
+            motivo = f"Requiere ronda híbrida en sitio ({', '.join(partes_m)})."
+            cnt_req_tec += 1
+
+        resultados.append({
+            **cand,
+            "plantilla": tpl,
+            "evaluacion": ev,
+            "exec_hoy": exec_hoy,
+            "ya_ejecutada_hoy": ya_hoy,
+            "elegible_100": eleg_100,
+            "estado_lote": est_lote,
+            "motivo": motivo,
+            "resultado_previsto": res_prev if eleg_100 else "-",
+        })
+
+    orden_est = {
+        "ELEGIBLE": 0,
+        "SENSOR_OFFLINE": 1,
+        "REQUIERE_TECNICO": 2,
+        "YA_EJECUTADA_HOY": 3,
+        "SIN_REGLAS_IOT": 4,
+        "SIN_PLANTILLA": 5,
+    }
+    resultados.sort(key=lambda r: (orden_est.get(r["estado_lote"], 9), r["area"], r["equipo"]))
+
+    return {
+        "fecha": f_target,
+        "equipos": resultados,
+        "resumen": {
+            "total_sensorizados": len(resultados),
+            "elegibles_hoy": cnt_eleg,
+            "elegibles_con_falla": cnt_eleg_falla,
+            "ya_ejecutadas_hoy": cnt_ya_hoy,
+            "con_sensor_offline": cnt_off,
+            "requieren_tecnico": cnt_req_tec,
+            "sin_reglas": cnt_sin_reg,
+        },
+    }
+
+
+def sellar_ronda_autonoma_equipo(
+    area,
+    sala,
+    equipo,
+    codigo_equipo,
+    plantilla,
+    autorizado_por="Sistema Automático",
+    autorizado_usuario="",
+    crear_ticket_si_falla=True,
+    prioridad_ticket="Alta",
+    observaciones="",
+):
+    """
+    Re-evalúa en vivo la telemetría de un equipo y, solo si el 100 % de sus puntos son AUTO_IOT
+    con sensores EN LÍNEA, sella y archiva la Ronda Diaria Autónoma (bloqueado=1, origen='Autónoma IoT').
+    """
+    ev = evaluar_checklist_hibrido_equipo(area, equipo, codigo_equipo, plantilla)
+    if not ev["resumen"]["elegible_autonoma"]:
+        return False, (
+            f"'{equipo}' no es elegible para sello 100 % autónomo en este instante "
+            f"(offline={ev['resumen']['offline_fallback']}, manuales={ev['resumen']['manuales']}, auditados={ev['resumen']['auditados']})."
+        ), None, ""
+
+    respuestas = []
+    balizas_usadas = []
+    for p in ev["puntos"]:
+        bid = p.get("baliza_id") or ""
+        if bid and bid not in balizas_usadas:
+            balizas_usadas.append(bid)
+        respuestas.append({
+            "tarea": p["tarea"],
+            "estado": p["estado_iot"],
+            "nota": f"Auto IoT: {p['resumen_sensor']}",
+            "origen_punto": "AUTO_IOT",
+            "estado_sensor": p["estado_iot"],
+            "lectura_sensor": p["resumen_sensor"],
+            "baliza_id": bid,
+            "trama_id": p.get("trama_id"),
+            "ts_lectura": p.get("ts_lectura") or "",
+        })
+
+    blz_txt = ", ".join(balizas_usadas[:3]) if balizas_usadas else "IoT"
+    auth_tag = f"{(autorizado_por or 'Admin').strip()}" + (f" (@{autorizado_usuario.strip()})" if (autorizado_usuario or "").strip() else "")
+    firma_auto = f"Sistema IoT Energy & Control • Auto-Sello [{blz_txt}] • Auth: {auth_tag}"
+    obs_base = f"Ronda Diaria generada y sellada automáticamente al 100 % por telemetría en vivo ({blz_txt}). Autorizada por {auth_tag}."
+    obs_final = f"{obs_base} | {observaciones.strip()}" if (observaciones or "").strip() else obs_base
+
+    return registrar_inspeccion_digital(
+        area=area,
+        sala=sala,
+        equipo=equipo,
+        codigo_equipo=codigo_equipo,
+        tipo_inspeccion="Inspección Diaria",
+        titulo_checklist=plantilla["titulo"],
+        tecnico="Sistema IoT Energy & Control",
+        firma_digital=firma_auto,
+        respuestas_lista=respuestas,
+        observaciones=obs_final,
+        fotos_lista=[],
+        crear_ticket_si_falla=crear_ticket_si_falla,
+        prioridad_ticket=prioridad_ticket,
+        solicitante_usuario=f"Sistema IoT ({(autorizado_por or 'Auto').strip()})",
+        origen_ejecucion="Autónoma IoT",
+        trazabilidad_iot=ev.get("trazabilidad_iot") or [],
+    )
+
+
+def generar_rondas_diarias_autonomas_lote(
+    equipos_keys_seleccionados=None,
+    areas_filtro=None,
+    autorizado_por="Sistema Automático",
+    autorizado_usuario="",
+    crear_ticket_si_falla=True,
+    prioridad_ticket="Alta",
+    permitir_repetir_hoy=False,
+):
+    """
+    Ejecuta en lote la generación y sellado de Rondas Diarias Autónomas para todos los equipos
+    100 % sensorizados elegibles (o un subconjunto seleccionado), re-validando conectividad en vivo
+    antes de sellar cada equipo y abriendo tickets correctivos automáticos únicamente si hay fallas reales.
+    """
+    eval_lote = evaluar_lote_rondas_diarias_autonomas(areas_filtro=areas_filtro)
+    keys_set = {k.strip().lower() for k in equipos_keys_seleccionados} if equipos_keys_seleccionados is not None else None
+
+    generadas = []
+    omitidas = []
+    errores = []
+
+    for item in eval_lote["equipos"]:
+        ek = item["equipo_key"].lower()
+        if keys_set is not None and ek not in keys_set:
+            continue
+        if not item["elegible_100"]:
+            omitidas.append({"equipo": item["equipo"], "motivo": item["motivo"]})
+            continue
+        if item["ya_ejecutada_hoy"] and not permitir_repetir_hoy:
+            omitidas.append({"equipo": item["equipo"], "motivo": item["motivo"]})
+            continue
+
+        ok_s, msg_s, new_id, tkt_cod = sellar_ronda_autonoma_equipo(
+            area=item["area"],
+            sala=item["sala"],
+            equipo=item["equipo"],
+            codigo_equipo=item["codigo_equipo"],
+            plantilla=item["plantilla"],
+            autorizado_por=autorizado_por,
+            autorizado_usuario=autorizado_usuario,
+            crear_ticket_si_falla=crear_ticket_si_falla,
+            prioridad_ticket=prioridad_ticket,
+        )
+        if ok_s:
+            generadas.append({
+                "id": new_id,
+                "area": item["area"],
+                "equipo": item["equipo"],
+                "codigo_equipo": item["codigo_equipo"],
+                "resultado": item["resultado_previsto"],
+                "ticket_codigo": tkt_cod or "",
+                "mensaje": msg_s,
+            })
+        else:
+            errores.append({"equipo": item["equipo"], "motivo": msg_s})
+
+    return {
+        "ok": True,
+        "fecha": eval_lote["fecha"],
+        "generadas": generadas,
+        "omitidas": omitidas,
+        "errores": errores,
+        "total_generadas": len(generadas),
+        "tickets_creados": sum(1 for g in generadas if g.get("ticket_codigo")),
+    }
+
+
 # ==============================================================================
 # AUTONOMÍA COMPLETA: INVENTARIO DE REPUESTOS CRÍTICOS, KITS PM Y REQUISICIÓN
 # ==============================================================================
@@ -11949,6 +12344,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_herramienta", "delete_herramienta", "asignar_devolver_herramienta",
     "delete_checklist_plantilla", "registrar_inspeccion_digital", "update_credenciales_firma_tecnico",
     "habilitar_edicion_inspeccion", "actualizar_inspeccion_corregida",
+    "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",
 )
 
 
