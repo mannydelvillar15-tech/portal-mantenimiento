@@ -20,6 +20,7 @@ import modulo_control_maquinas
 import modulo_guia_herramientas
 import modulo_inspeccion_equipos
 import modulo_alertas_voz
+import modulo_jarvis
 import unicodedata
 import urllib.parse
 
@@ -481,6 +482,7 @@ SECCIONES_MENU = [
     "🏢 Control por Sede",
     "📋 Inspección de Equipos",
     "🔊 Alertas por Voz",
+    "💠 JARVIS",
 ]
 
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
@@ -493,6 +495,7 @@ ETIQUETAS_MENU = {
 GRUPOS_MENU_SIDEBAR = [
     ("🧭 Inicio y Operación", [
         "🧭 Empieza aquí",
+        "💠 JARVIS",
         "📝 Registro de Solicitudes",
         "📋 Visor de Solicitudes",
         "🚨 Centro de Alarmas",
@@ -10792,6 +10795,14 @@ def render_dashboard():
         mes_corto_h = mes_home[:3]
         areas_sede_home = set(db.get_areas_de_sede(sede_activa_sb, cfg)) if multi_sede_activo else None
 
+        # Franja interactiva rápida de JARVIS en Pantalla de Inicio (si está habilitada para este departamento)
+        if tabs_perm.get(SECCIONES_MENU[19], True):
+            modulo_jarvis.render_jarvis_home_strip(
+                db, logic, cfg=cfg, user=user,
+                areas_filtro=areas_sede_home,
+                tab_jarvis_key=SECCIONES_MENU[19],
+            )
+
         # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
         abiertos_home = db.get_tickets("Abierto")
         if areas_sede_home is not None:
@@ -10940,6 +10951,15 @@ def render_dashboard():
     elif seccion_activa == SECCIONES_MENU[18]:
         modulo_alertas_voz.render_alertas_voz_tab(
             db, is_admin=is_admin, is_superadmin=is_superadmin,
+            user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+        )
+
+    # ==========================================================
+    # PESTAÑA 20: ASISTENTE INTELIGENTE JARVIS (FASE 1 — GEMINI + VOZ)
+    # ==========================================================
+    elif seccion_activa == SECCIONES_MENU[19]:
+        modulo_jarvis.render_jarvis_tab(
+            db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
             user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
         )
 
