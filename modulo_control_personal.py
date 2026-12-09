@@ -308,29 +308,35 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
     with c_g1:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            cats = ["% Preventivo", "% OTs Cerradas", "% Calidad", "% Con Responsable"]
+            cats_lbl = [
+                f"% Preventivo<br><b>{pct_preventivo:.0f}%</b>",
+                f"% OTs Cerradas<br><b>{pct_cerradas:.0f}%</b>",
+                f"Calidad<br><b>{pct_calidad:.0f}%</b>",
+                f"% Responsable<br><b>{pct_con_resp:.0f}%</b>",
+            ]
             vals = [pct_preventivo, pct_cerradas, pct_calidad, pct_con_resp]
             fig_rad = go.Figure()
             fig_rad.add_trace(go.Scatterpolar(
                 r=vals + [vals[0]],
-                theta=cats + [cats[0]],
+                theta=cats_lbl + [cats_lbl[0]],
                 fill="toself",
                 fillcolor="rgba(2, 132, 199, 0.22)",
-                line=dict(color="#0284c7", width=2.5),
-                marker=dict(size=7, color="#0f294a"),
+                line=dict(color="#0284c7", width=2.8),
+                marker=dict(size=8, color="#0f294a", line=dict(color="#ffffff", width=1.5)),
                 name="Desempeño",
+                hovertemplate="%{theta}: <b>%{r:.1f}%</b><extra></extra>",
             ))
             fig_rad.update_layout(
                 title=dict(text="🎯 ¿Cómo va tu equipo? (Cuanto más lleno, mejor)", font=dict(color="#0f294a", size=14)),
                 polar=dict(
                     bgcolor="#f8fafc",
-                    radialaxis=dict(visible=True, range=[0, 100], ticksuffix="%", gridcolor="#cbd5e1", tickfont=dict(size=10)),
-                    angularaxis=dict(gridcolor="#cbd5e1", tickfont=dict(size=11, color="#1e293b")),
+                    radialaxis=dict(visible=True, range=[0, 100], ticksuffix="%", gridcolor="#cbd5e1", tickfont=dict(size=9.5, color="#64748b")),
+                    angularaxis=dict(gridcolor="#cbd5e1", tickfont=dict(size=10.5, color="#0f294a")),
                 ),
                 showlegend=False,
-                paper_bgcolor="#ffffff",
-                height=340,
-                margin=dict(l=45, r=45, t=55, b=30),
+                paper_bgcolor="rgba(0,0,0,0)",
+                height=355,
+                margin=dict(l=72, r=72, t=58, b=38),
             )
             st.plotly_chart(fig_rad, use_container_width=True)
 
@@ -339,21 +345,28 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
             if not df_tecs.empty:
                 df_prev_plot = df_tecs[df_tecs["Activo"]].sort_values("% Preventivo", ascending=True).tail(10)
+                n_pr = len(df_prev_plot)
+                w_pr = 0.42 if n_pr <= 2 else (0.55 if n_pr <= 4 else 0.65)
                 fig_prev = go.Figure(go.Bar(
                     x=df_prev_plot["% Preventivo"],
                     y=df_prev_plot["Técnico"],
                     orientation="h",
-                    marker_color="#0284c7",
-                    text=[f"{v:.0f}%" for v in df_prev_plot["% Preventivo"]],
+                    width=w_pr,
+                    marker=dict(color="#0284c7", line=dict(color="#0369a1", width=0.8)),
+                    text=[f"  <b>{v:.0f}%</b>" if v > 0 else "  <span style='color:#94a3b8;'>0%</span>" for v in df_prev_plot["% Preventivo"]],
                     textposition="outside",
+                    textfont=dict(size=11.5, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{y}</b><br>% Preventivo: %{x:.1f}%<extra></extra>",
                 ))
                 fig_prev.update_layout(
                     title=dict(text="📊 % Preventivo por Técnico (Top 10 activos)", font=dict(color="#0f294a", size=14)),
-                    xaxis=dict(range=[0, 115], title="% Preventivo", gridcolor="#e2e8f0"),
-                    yaxis=dict(title=""),
-                    plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
+                    barcornerradius=8,
+                    xaxis=dict(range=[0, 122], title="% Preventivo", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                    yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
+                    plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
                     font=dict(color="#334155"),
-                    height=340, margin=dict(l=20, r=35, t=55, b=35),
+                    height=355, margin=dict(l=20, r=55, t=58, b=38),
                 )
                 st.plotly_chart(fig_prev, use_container_width=True)
             else:
@@ -369,21 +382,33 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
             if not df_tecs.empty:
                 df_hh_plot = df_tecs[df_tecs["Activo"]].sort_values("Horas-Hombre", ascending=True).tail(10)
+                n_hh = len(df_hh_plot)
+                w_hh = 0.42 if n_hh <= 2 else (0.55 if n_hh <= 4 else 0.65)
+                max_hh = max(1.0, float(df_hh_plot["Horas-Hombre"].max()))
                 fig_hh = go.Figure(go.Bar(
                     x=df_hh_plot["Horas-Hombre"],
                     y=df_hh_plot["Técnico"],
                     orientation="h",
-                    marker_color="#0f294a",
-                    text=[f"{h:.1f} h ({o} OTs)" for h, o in zip(df_hh_plot["Horas-Hombre"], df_hh_plot["OTs Cerradas"])],
+                    width=w_hh,
+                    marker=dict(color="#0f294a", line=dict(color="#0284c7", width=0.8)),
+                    text=[
+                        f"  <b>{h:.1f} h</b> <span style='color:#64748b;'>({o} OTs)</span>" if (h > 0 or o > 0)
+                        else "  <span style='color:#94a3b8;'>0.0 h (0 OTs)</span>"
+                        for h, o in zip(df_hh_plot["Horas-Hombre"], df_hh_plot["OTs Cerradas"])
+                    ],
                     textposition="outside",
+                    textfont=dict(size=11.5, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{y}</b><br>Horas-Hombre: %{x:.1f} h<extra></extra>",
                 ))
                 fig_hh.update_layout(
                     title=dict(text="⚡ Comparativo de Carga: Horas-Hombre y OTs Cerradas", font=dict(color="#0f294a", size=14)),
-                    xaxis=dict(title="Horas-Hombre (HH)", gridcolor="#e2e8f0"),
-                    yaxis=dict(title=""),
-                    plot_bgcolor="#ffffff", paper_bgcolor="#ffffff",
+                    barcornerradius=8,
+                    xaxis=dict(range=[0, max_hh * 1.42], title="Horas-Hombre (HH)", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                    yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
+                    plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
                     font=dict(color="#334155"),
-                    height=320, margin=dict(l=20, r=55, t=55, b=35),
+                    height=340, margin=dict(l=20, r=95, t=55, b=36),
                 )
                 st.plotly_chart(fig_hh, use_container_width=True)
             else:
@@ -395,17 +420,35 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             if not df_tecs.empty and not df_tecs[df_tecs["Activo"]].empty:
                 df_act_t = df_tecs[df_tecs["Activo"]]
                 cnt_esp = df_act_t["Especialidad"].value_counts()
+                tot_esp = int(cnt_esp.sum())
+                vals_esp = cnt_esp.values.tolist()
+                lbls_esp = [f"{k} ({v})" for k, v in zip(cnt_esp.index.tolist(), vals_esp)]
+                txt_esp = [f"<b>{v}</b><br>{(v / tot_esp) * 100:.0f}%" for v in vals_esp]
                 fig_esp = go.Figure(go.Pie(
-                    labels=cnt_esp.index.tolist(),
-                    values=cnt_esp.values.tolist(),
-                    hole=0.52,
-                    marker=dict(colors=["#0f294a", "#0284c7", "#0ea5e9", "#10b981", "#f59e0b"]),
-                    textinfo="label+value",
+                    labels=lbls_esp,
+                    values=vals_esp,
+                    hole=0.58,
+                    marker=dict(
+                        colors=["#0f294a", "#0284c7", "#0ea5e9", "#10b981", "#f59e0b", "#8b5cf6"],
+                        line=dict(color="#ffffff", width=2.5),
+                    ),
+                    text=txt_esp,
+                    textinfo="text",
+                    textposition="inside",
+                    insidetextorientation="horizontal",
+                    textfont=dict(color="#ffffff", size=11.5),
+                    hovertemplate="<b>%{label}</b><br>%{percent}<extra></extra>",
                 ))
                 fig_esp.update_layout(
                     title=dict(text="🧩 Reparto de Plantilla por Especialidad", font=dict(color="#0f294a", size=14)),
-                    paper_bgcolor="#ffffff", showlegend=False,
-                    height=320, margin=dict(l=15, r=15, t=55, b=15),
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    showlegend=True,
+                    legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+                    annotations=[dict(
+                        text=f"<b>{tot_esp}</b><br><span style='font-size:11px;color:#64748b;'>Técnicos</span>",
+                        x=0.5, y=0.5, showarrow=False, font=dict(size=15, color="#0f294a"),
+                    )],
+                    height=340, margin=dict(l=14, r=14, t=55, b=56),
                 )
                 st.plotly_chart(fig_esp, use_container_width=True)
             else:

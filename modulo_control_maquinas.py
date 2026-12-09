@@ -391,12 +391,13 @@ def render_control_maquinas_tab(
             )
             if flota_filt:
                 est_counts = {e: sum(1 for m in flota_filt if m["estado"] == e) for e in db_module.ESTADOS_MAQUINA}
-                labels_e = list(db_module.ESTADOS_MAQUINA)
-                vals_e = [est_counts[k] for k in labels_e]
-                cols_e = [ESTADO_META[k][1] for k in labels_e]
+                raw_labels_e = list(db_module.ESTADOS_MAQUINA)
+                vals_e = [est_counts[k] for k in raw_labels_e]
+                labels_e = [f"{k} ({v})" for k, v in zip(raw_labels_e, vals_e)]
+                cols_e = [ESTADO_META[k][1] for k in raw_labels_e]
                 activos_slices = sum(1 for v in vals_e if v > 0)
                 text_slices = [
-                    f"{v}<br>{(v / n_tot * 100.0):.0f}%" if (v > 0 and n_tot > 0) else ""
+                    f"<b>{v}</b><br>{(v / n_tot * 100.0):.0f}%" if (v > 0 and n_tot > 0 and (v / n_tot * 100.0) >= 6.0) else ""
                     for v in vals_e
                 ]
                 fig_est = go.Figure(data=[go.Pie(
@@ -475,20 +476,23 @@ def render_control_maquinas_tab(
                         name=crit_name,
                         x=areas_vis,
                         y=[sum(1 for m in flota_filt if m["area"] == a and m["criticidad"] == crit_k) for a in areas_vis],
-                        marker_color=crit_col,
+                        marker=dict(color=crit_col, line=dict(color="#ffffff", width=0.6)),
                     ))
                 fig_abc.add_trace(go.Scatter(
                     x=areas_vis,
                     y=totales_area,
                     mode="text",
-                    text=[str(t) if t > 0 else "" for t in totales_area],
+                    text=[f"<b>{t}</b>" if t > 0 else "" for t in totales_area],
                     textposition="top center",
-                    textfont=dict(color="#0f294a", size=10.5),
+                    textfont=dict(color="#0f294a", size=11),
+                    cliponaxis=False,
                     showlegend=False,
                     hoverinfo="skip",
                 ))
                 fig_abc.update_layout(
                     barmode="stack",
+                    bargap=0.26,
+                    barcornerradius=6,
                     paper_bgcolor="rgba(0,0,0,0)",
                     plot_bgcolor="#f8fafc",
                     height=315,
@@ -657,22 +661,28 @@ def render_control_maquinas_tab(
                 "#dc2626" if v >= 50.0 else ("#f59e0b" if v >= 25.0 else "#0284c7")
                 for v in df_plot_e["% Reposición"]
             ]
+            n_e_rows = len(df_plot_e)
+            w_e_bar = 0.38 if n_e_rows == 1 else (0.50 if n_e_rows <= 3 else 0.65)
             fig_econ = go.Figure(go.Bar(
                 x=df_plot_e["% Reposición"],
                 y=df_plot_e["Máquina"],
                 orientation="h",
-                marker_color=bar_cols_e,
-                text=[f"{v:.1f}%" for v in df_plot_e["% Reposición"]],
+                width=w_e_bar,
+                marker=dict(color=bar_cols_e, line=dict(color="rgba(15,41,74,0.2)", width=0.8)),
+                text=[f"  <b>{v:.1f}%</b>" for v in df_plot_e["% Reposición"]],
                 textposition="outside",
+                textfont=dict(size=11.5, color="#0f294a"),
+                cliponaxis=False,
             ))
             fig_econ.add_vline(x=50.0, line_dash="dash", line_color="#dc2626", annotation_text="Umbral Reemplazo (50%)")
             fig_econ.update_layout(
+                barcornerradius=8,
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="#f8fafc",
-                height=max(240, min(380, 90 + len(df_plot_e) * 32)),
-                margin=dict(l=20, r=60, t=24, b=32),
-                xaxis=dict(range=[0, max(65.0, float(df_plot_e["% Reposición"].max()) * 1.2)], title="% del Valor de Reposición consumido en Mantenimiento", showgrid=True, gridcolor="#e2e8f0"),
-                yaxis=dict(title=""),
+                height=max(220, min(390, 100 + n_e_rows * 38)),
+                margin=dict(l=20, r=70, t=24, b=34),
+                xaxis=dict(range=[0, max(65.0, float(df_plot_e["% Reposición"].max()) * 1.24)], title="% del Valor de Reposición consumido en Mantenimiento", showgrid=True, gridcolor="#e2e8f0"),
+                yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
             )
             st.plotly_chart(fig_econ, use_container_width=True)
             st.dataframe(df_econ, use_container_width=True, hide_index=True)

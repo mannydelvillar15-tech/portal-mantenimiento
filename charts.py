@@ -65,18 +65,24 @@ def plot_solicitudes_mensuales(df_mensual, anio):
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name='Creadas', x=df_mensual['Mes'], y=df_mensual['Creadas'],
-        marker_color='#0284c7', text=df_mensual['Creadas'], textposition='outside',
-        textfont=dict(color='#0f294a', size=11)
+        marker=dict(color='#0284c7', line=dict(color='#0369a1', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_mensual['Creadas']],
+        textposition='outside', cliponaxis=False,
+        textfont=dict(color='#0f294a', size=10.5)
     ))
     fig.add_trace(go.Bar(
         name='Resueltas', x=df_mensual['Mes'], y=df_mensual['Resueltas'],
-        marker_color='#10b981', text=df_mensual['Resueltas'], textposition='outside',
-        textfont=dict(color='#065f46', size=11)
+        marker=dict(color='#10b981', line=dict(color='#059669', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_mensual['Resueltas']],
+        textposition='outside', cliponaxis=False,
+        textfont=dict(color='#065f46', size=10.5)
     ))
     fig.add_trace(go.Bar(
         name='Pendientes', x=df_mensual['Mes'], y=df_mensual['Pendientes'],
-        marker_color='#ef4444', text=df_mensual['Pendientes'], textposition='outside',
-        textfont=dict(color='#991b1b', size=11)
+        marker=dict(color='#ef4444', line=dict(color='#dc2626', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_mensual['Pendientes']],
+        textposition='outside', cliponaxis=False,
+        textfont=dict(color='#991b1b', size=10.5)
     ))
     fig.update_layout(
         title=dict(
@@ -88,6 +94,9 @@ def plot_solicitudes_mensuales(df_mensual, anio):
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='#f8fafc',
         barmode='group',
+        bargap=0.24,
+        bargroupgap=0.08,
+        barcornerradius=6,
         height=410,
         margin=dict(l=34, r=14, t=90, b=48),
         xaxis=dict(
@@ -124,21 +133,27 @@ def plot_solicitudes_area(df_area, titulo_periodo):
         name='Creadas', x=etiquetas_x, y=df_area['Creadas'],
         customdata=nombres_full,
         hovertemplate='<b>%{customdata}</b><br>Creadas: %{y}<extra></extra>',
-        marker_color='#0284c7', text=df_area['Creadas'], textposition='outside',
+        marker=dict(color='#0284c7', line=dict(color='#0369a1', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_area['Creadas']],
+        textposition='outside', cliponaxis=False,
         textfont=dict(color='#0f294a', size=10.5)
     ))
     fig.add_trace(go.Bar(
         name='Resueltas', x=etiquetas_x, y=df_area['Resueltas'],
         customdata=nombres_full,
         hovertemplate='<b>%{customdata}</b><br>Resueltas: %{y}<extra></extra>',
-        marker_color='#10b981', text=df_area['Resueltas'], textposition='outside',
+        marker=dict(color='#10b981', line=dict(color='#059669', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_area['Resueltas']],
+        textposition='outside', cliponaxis=False,
         textfont=dict(color='#065f46', size=10.5)
     ))
     fig.add_trace(go.Bar(
         name='Pendientes', x=etiquetas_x, y=df_area['Pendientes'],
         customdata=nombres_full,
         hovertemplate='<b>%{customdata}</b><br>Pendientes: %{y}<extra></extra>',
-        marker_color='#ef4444', text=df_area['Pendientes'], textposition='outside',
+        marker=dict(color='#ef4444', line=dict(color='#dc2626', width=0.8)),
+        text=[f"<b>{v}</b>" if v > 0 else "" for v in df_area['Pendientes']],
+        textposition='outside', cliponaxis=False,
         textfont=dict(color='#991b1b', size=10.5)
     ))
     fig.update_layout(
@@ -152,7 +167,8 @@ def plot_solicitudes_area(df_area, titulo_periodo):
         plot_bgcolor='#f8fafc',
         barmode='group',
         bargap=0.22,
-        bargroupgap=0.06,
+        bargroupgap=0.08,
+        barcornerradius=6,
         height=410,
         margin=dict(l=34, r=14, t=90, b=88),
         xaxis=dict(
@@ -225,35 +241,48 @@ def plot_ots_abiertas_por_tecnico(df_ots, titulo="📌 OTs sin Cerrar por Técni
     if df_ots is None or df_ots.empty:
         return None
     df_p = df_ots.sort_values(["Total Sin Cerrar", "Tickets Abiertos"], ascending=[True, True]).tail(12)
+    n_rows = len(df_p)
+    bar_w = 0.42 if n_rows <= 2 else (0.55 if n_rows <= 4 else 0.66)
+
+    # Etiquetas limpias sin duplicar (solo muestra desglose si hay ambos tipos)
+    txt_tot = []
+    for t_ab, pm_p, tot in zip(df_p["Tickets Abiertos"], df_p["PMs Pendientes"], df_p["Total Sin Cerrar"]):
+        if tot == 0:
+            txt_tot.append("  <span style='color:#94a3b8;'>0</span>")
+        elif t_ab > 0 and pm_p > 0:
+            txt_tot.append(f"  <b>{tot}</b> <span style='color:#64748b;'>({t_ab} OT + {pm_p} PM)</span>")
+        elif t_ab > 0:
+            txt_tot.append(f"  <b>{tot}</b> <span style='color:#64748b;'>(OT)</span>")
+        else:
+            txt_tot.append(f"  <b>{tot}</b> <span style='color:#64748b;'>(PM)</span>")
+
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name="Tickets Abiertos",
         y=df_p["Técnico"],
         x=df_p["Tickets Abiertos"],
         orientation="h",
-        marker_color="#ef4444",
-        text=[str(v) if v > 0 else "" for v in df_p["Tickets Abiertos"]],
-        textposition="inside",
-        textfont=dict(color="#ffffff", size=11, family="Inter, sans-serif"),
+        width=bar_w,
+        marker=dict(color="#ef4444", line=dict(color="#dc2626", width=0.8)),
+        hovertemplate="<b>%{y}</b><br>Tickets Abiertos: %{x}<extra></extra>",
     ))
     fig.add_trace(go.Bar(
         name="PMs Pendientes",
         y=df_p["Técnico"],
         x=df_p["PMs Pendientes"],
         orientation="h",
-        marker_color="#f59e0b",
-        text=[str(v) if v > 0 else "" for v in df_p["PMs Pendientes"]],
-        textposition="inside",
-        textfont=dict(color="#0f172a", size=11, family="Inter, sans-serif"),
+        width=bar_w,
+        marker=dict(color="#f59e0b", line=dict(color="#d97706", width=0.8)),
+        hovertemplate="<b>%{y}</b><br>PMs Pendientes: %{x}<extra></extra>",
     ))
-    # Total al final de la barra
     fig.add_trace(go.Scatter(
         x=df_p["Total Sin Cerrar"],
         y=df_p["Técnico"],
         mode="text",
-        text=[f"  {t}" for t in df_p["Total Sin Cerrar"]],
+        text=txt_tot,
         textposition="middle right",
         textfont=dict(color="#0f294a", size=11.5),
+        cliponaxis=False,
         showlegend=False,
         hoverinfo="skip",
     ))
@@ -261,12 +290,13 @@ def plot_ots_abiertas_por_tecnico(df_ots, titulo="📌 OTs sin Cerrar por Técni
     fig.update_layout(
         title=dict(text=f"<b>{titulo}</b>", font=dict(color="#0f294a", size=14.5)),
         barmode="stack",
+        barcornerradius=7,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#f8fafc",
-        height=max(290, min(460, 120 + len(df_p) * 32)),
-        margin=dict(l=20, r=42, t=54, b=32),
+        height=max(270, min(460, 120 + n_rows * 36)),
+        margin=dict(l=20, r=95, t=56, b=36),
         xaxis=dict(
-            range=[0, max_x * 1.18 + 0.5],
+            range=[0, max_x * 1.28 + 0.3],
             dtick=1 if max_x <= 10 else None,
             title=dict(text="<b>Cantidad de OTs / PMs sin cerrar</b>", font=dict(color="#0f294a", size=11)),
             showgrid=True,
@@ -274,7 +304,7 @@ def plot_ots_abiertas_por_tecnico(df_ots, titulo="📌 OTs sin Cerrar por Técni
             zeroline=True,
             zerolinecolor="#cbd5e1",
         ),
-        yaxis=dict(title="", tickfont=dict(color="#0f294a", size=11)),
+        yaxis=dict(title="", tickfont=dict(color="#0f294a", size=11.5)),
         legend=dict(
             orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
             font=dict(color="#0f294a", size=11)
@@ -295,18 +325,21 @@ def plot_pmp_global(df_pmp, anio):
     fig = go.Figure(data=[go.Bar(
         x=df_pmp['Mes'],
         y=df_pmp['Cumplimiento (%)'],
-        marker_color=colors,
-        text=text_labels,
+        marker=dict(color=colors, line=dict(color='rgba(15,41,74,0.18)', width=0.8)),
+        text=[f"<b>{t}</b>" if t != 'N/A' else t for t in text_labels],
         textposition='outside',
+        cliponaxis=False,
         textfont=dict(color='#0f294a', size=11),
         hovertext=[f"Realizado: {r} / {p}" for r, p in zip(df_pmp['Prev. Real.'], df_pmp['Prev. Prog.'])]
     )])
     fig.update_layout(
         title=dict(text=f"<b>Tendencia Global de Cumplimiento PMP ({anio})</b>", font=dict(color='#0f294a', size=15)),
+        barcornerradius=7,
+        bargap=0.28,
         paper_bgcolor='rgba(0,0,0,0)',
         plot_bgcolor='#f8fafc',
         yaxis=dict(
-            range=[0, 115],
+            range=[0, 120],
             title=dict(text="<b>% Cumplimiento</b>", font=dict(color='#0f294a', size=11.5)),
             showgrid=True,
             gridcolor='#e2e8f0',
