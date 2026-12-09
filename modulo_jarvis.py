@@ -2893,10 +2893,12 @@ def render_jarvis_tab(
 def _inject_jarvis_wake_word_js(activo: bool) -> None:
     """
     Mantiene un escucha continuo de Web Speech API (SpeechRecognition) en window.parent
-    que permanece atento a la palabra de activación 'JARVIS' en cualquier pestaña del portal.
-    - No consume API de Gemini mientras escucha (procesamiento 100% local del navegador).
-    - Pausa automáticamente la captura mientras JARVIS está hablando (anti-eco).
-    - Envía el comando detectado al puente oculto de Streamlit sin recargar la página ni cerrar sesión.
+    optimizado para español (es-ES) con detección instantánea de 'JARVIS':
+    - interimResults = true: detecta 'JARVIS' al instante sin esperar pausa larga.
+    - maxAlternatives = 3: evalúa las 3 mejores hipótesis fonéticas del navegador.
+    - Watchdog automático cada 2.5s para evitar que Chrome/Edge duerma el micrófono.
+    - Píldora interactiva: hacer clic en ella activa 'Te escucho...' manualmente al instante.
+    - Control anti-eco: ignora captura mientras JARVIS está hablando.
     """
     activo_js = "true" if activo else "false"
     components.html(f"""
@@ -2907,7 +2909,6 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             var D = W.document;
             var ENABLED = {activo_js};
 
-            // Crear o actualizar píldora flotante de estado en el documento padre
             function setPill(state, text) {{
                 var pill = D.getElementById("ec-jarvis-wake-pill");
                 if (!ENABLED) {{
@@ -2917,6 +2918,7 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                 if (!pill) {{
                     pill = D.createElement("div");
                     pill.id = "ec-jarvis-wake-pill";
+                    pill.title = "Haz clic para activar JARVIS al instante sin decir su nombre";
                     pill.style.cssText = [
                         "position:fixed", "bottom:16px", "left:16px", "z-index:999999",
                         "display:flex", "align-items:center", "gap:8px",
@@ -2924,8 +2926,16 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                         "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
                         "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",
                         "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",
-                        "backdrop-filter:blur(6px)", "transition:all 0.2s ease", "pointer-events:auto"
+                        "backdrop-filter:blur(6px)", "transition:all 0.2s ease",
+                        "pointer-events:auto", "cursor:pointer", "user-select:none"
                     ].join(";");
+                    pill.onclick = function() {{
+                        if (W.__ecJarvisWake && W.__ecJarvisWake.enabled) {{
+                            W.__ecJarvisWake.armedUntil = Date.now() + 11000;
+                            playWakeChime();
+                            setPill("armed", "💠 JARVIS: Te escucho...");
+                        }}
+                    }};
                     D.body.appendChild(pill);
                 }}
                 var dotCol = "#38bdf8";
@@ -2977,10 +2987,17 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                 }}, 2500);
             }}
 
-            // Si se desactivó el modo siempre activo, detener limpiamente
+            function normText(t) {{
+                return (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+            }}
+
             if (!ENABLED) {{
                 if (W.__ecJarvisWake) {{
                     W.__ecJarvisWake.enabled = false;
+                    if (W.__ecJarvisWake.watchdog) {{
+                        W.clearInterval(W.__ecJarvisWake.watchdog);
+                        W.__ecJarvisWake.watchdog = null;
+                    }}
                     try {{ if (W.__ecJarvisWake.rec) W.__ecJarvisWake.rec.stop(); }} catch (e) {{}}
                 }}
                 setPill("off", "");
@@ -2999,7 +3016,9 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                     running: false,
                     armedUntil: 0,
                     lastSentAt: 0,
-                    rec: null
+                    lastChimeAt: 0,
+                    rec: null,
+                    watchdog: null
                 }};
             }}
             var st = W.__ecJarvisWake;
@@ -3014,15 +3033,28 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
             var rec = new SpeechRec();
             rec.lang = "es-ES";
             rec.continuous = true;
-            rec.interimResults = false;
-            rec.maxAlternatives = 1;
+            rec.interimResults = true;
+            rec.maxAlternatives = 3;
             st.rec = rec;
 
-            var wakeRe = /\\b(jarvis|yarvis|harvis|jarbis|yarbis|charvis|garvis|jarvi|yarvi)\\b[,.:;!?\\s-]*(.*)/i;
+            // Variantes fonéticas frecuentes de "JARVIS" en reconocimiento en español + alias "asistente"
+            var wakeRe = /\b(jarvis|yarvis|harvis|jarbis|yarbis|charvis|garvis|jarvi|yarvi|yaris|harvey|djarvis|gervis|jervis|arvis|larvis|marvis|yarbi|harbi|asistente)\b[,.:;!?\\s-]*(.*)/i;
+
+            function findWakeMatch(resItem) {{
+                for (var a = 0; a < resItem.length; a++) {{
+                    var raw = (resItem[a].transcript || "").trim();
+                    var m = normText(raw).match(wakeRe);
+                    if (m) {{
+                        return {{ raw: raw, after: (m[2] || "").trim() }};
+                    }}
+                }}
+                return null;
+            }}
 
             rec.onstart = function() {{
                 st.running = true;
-                setPill("listening", "🎙️ JARVIS Atento");
+                setPill(Date.now() < st.armedUntil ? "armed" : "listening",
+                        Date.now() < st.armedUntil ? "💠 JARVIS: Te escucho..." : "🎙️ JARVIS Atento");
             }};
 
             rec.onresult = function(event) {{
@@ -3033,29 +3065,51 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                 }} catch (eSp) {{}}
 
                 var now = Date.now();
-                if (now - st.lastSentAt < 1800) return;
+                if (now - st.lastSentAt < 1200) return;
 
                 for (var i = event.resultIndex; i < event.results.length; i++) {{
-                    if (!event.results[i].isFinal) continue;
-                    var transcript = (event.results[i][0].transcript || "").trim();
-                    if (!transcript) continue;
+                    var resItem = event.results[i];
+                    var isFinal = resItem.isFinal;
+                    var wakeHit = findWakeMatch(resItem);
 
-                    var m = transcript.match(wakeRe);
-                    if (m) {{
-                        var afterWake = (m[2] || "").trim();
-                        playWakeChime();
-                        if (afterWake.length >= 3) {{
+                    // 1. Detección INSTANTÁNEA en resultado parcial (interim) para activar "Te escucho..." sin demora
+                    if (!isFinal) {{
+                        if (wakeHit && now >= st.armedUntil) {{
+                            st.armedUntil = now + 11000;
+                            if (now - st.lastChimeAt > 1500) {{
+                                st.lastChimeAt = now;
+                                playWakeChime();
+                            }}
+                            setPill("armed", "💠 JARVIS: Te escucho...");
+                        }}
+                        continue;
+                    }}
+
+                    // 2. Resultado final confirmado
+                    var bestTranscript = (resItem[0].transcript || "").trim();
+                    if (!bestTranscript) continue;
+
+                    if (wakeHit) {{
+                        if (wakeHit.after.length >= 3) {{
                             st.armedUntil = 0;
                             st.lastSentAt = now;
-                            dispatchToStreamlit(afterWake);
+                            if (now - st.lastChimeAt > 1500) {{
+                                st.lastChimeAt = now;
+                                playWakeChime();
+                            }}
+                            dispatchToStreamlit(wakeHit.after);
                         }} else {{
-                            st.armedUntil = now + 9000;
+                            st.armedUntil = now + 11000;
+                            if (now - st.lastChimeAt > 1500) {{
+                                st.lastChimeAt = now;
+                                playWakeChime();
+                            }}
                             setPill("armed", "💠 JARVIS: Te escucho...");
                         }}
                     }} else if (now < st.armedUntil) {{
                         st.armedUntil = 0;
                         st.lastSentAt = now;
-                        dispatchToStreamlit(transcript);
+                        dispatchToStreamlit(bestTranscript);
                     }}
                 }}
             }};
@@ -3075,9 +3129,21 @@ def _inject_jarvis_wake_word_js(activo: bool) -> None:
                         if (st.enabled && !st.running) {{
                             try {{ rec.start(); }} catch (eR) {{}}
                         }}
-                    }}, 450);
+                    }}, 300);
                 }}
             }};
+
+            if (!st.watchdog) {{
+                st.watchdog = W.setInterval(function() {{
+                    if (!st.enabled) return;
+                    if (!st.running) {{
+                        try {{ st.rec.start(); }} catch (eW) {{}}
+                    }} else if (st.armedUntil > 0 && Date.now() >= st.armedUntil) {{
+                        st.armedUntil = 0;
+                        setPill("listening", "🎙️ JARVIS Atento");
+                    }}
+                }}, 2500);
+            }}
 
             try {{
                 rec.start();
