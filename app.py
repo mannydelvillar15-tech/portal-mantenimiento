@@ -495,7 +495,6 @@ ETIQUETAS_MENU = {
 GRUPOS_MENU_SIDEBAR = [
     ("🧭 Inicio y Operación", [
         "🧭 Empieza aquí",
-        "💠 BETA",
         "📝 Registro de Solicitudes",
         "📋 Visor de Solicitudes",
         "🚨 Centro de Alarmas",
@@ -519,9 +518,6 @@ GRUPOS_MENU_SIDEBAR = [
         "📡 Monitorización en Vivo",
         "💧 KPIs Ósmosis BWT",
         "🧪 Control Químico (Hydro + Dose)",
-    ]),
-    ("🔊 Alertas por Voz", [
-        "🔊 Alertas por Voz",
     ]),
 ]
 
@@ -6706,28 +6702,59 @@ def render_dashboard():
         puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
         puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
         puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
-        if puede_escuchar_voz:
-            st.divider()
-            st.session_state.setdefault("mant_voz_activa", True)
-            st.checkbox(
-                "🔊 Alerta por voz activa",
-                key="mant_voz_activa",
-                help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
-            )
-            alcance_v = []
-            if puede_voz_tkts:
-                alcance_v.append("Tickets")
-            if puede_voz_crit:
-                alcance_v.append("Equipos Críticos")
-            st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
-            if voz_cfg_sb.get("ntfy_habilitado", False):
-                _tema_sb = db.resolver_tema_ntfy_departamento(user.get("departamento", ""), voz_cfg=voz_cfg_sb)
-                if _tema_sb:
-                    st.caption(f"📲 Push ntfy: `{_tema_sb}`")
-            if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
-                st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
-        if tabs_perm.get(SECCIONES_MENU[19], True):
-            modulo_beta.render_beta_sidebar_control()
+
+        secs_cfg_sb = ["🔊 Alertas por Voz", "💠 BETA"]
+        secs_cfg_vis = [s for s in secs_cfg_sb if tabs_perm.get(s, True) or modo_bloq == "bloquear"]
+        if secs_cfg_vis or puede_escuchar_voz:
+            exp_cfg_def = st.session_state.seccion_activa in secs_cfg_sb
+            with st.expander("⚙️ Configuración", expanded=exp_cfg_def):
+                for sec in secs_cfg_vis:
+                    habilitada = tabs_perm.get(sec, True)
+                    disp_name = ETIQUETAS_MENU.get(sec, sec)
+                    if not habilitada:
+                        lbl_bloq = f"🔒 {disp_name.split(' ', 1)[1] if ' ' in disp_name else disp_name}"
+                        st.button(
+                            lbl_bloq,
+                            key=f"nav_{sec}",
+                            type="secondary",
+                            disabled=True,
+                            help="Módulo deshabilitado por el Administrador",
+                            use_container_width=True
+                        )
+                        continue
+                    es_activa = (st.session_state.seccion_activa == sec)
+                    if st.button(
+                        disp_name,
+                        key=f"nav_{sec}",
+                        type="primary" if es_activa else "secondary",
+                        use_container_width=True
+                    ):
+                        st.session_state.seccion_activa = sec
+                        st.rerun()
+
+                if puede_escuchar_voz:
+                    st.divider()
+                    st.session_state.setdefault("mant_voz_activa", True)
+                    st.checkbox(
+                        "🔊 Alerta por voz activa",
+                        key="mant_voz_activa",
+                        help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
+                    )
+                    alcance_v = []
+                    if puede_voz_tkts:
+                        alcance_v.append("Tickets")
+                    if puede_voz_crit:
+                        alcance_v.append("Equipos Críticos")
+                    st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
+                    if voz_cfg_sb.get("ntfy_habilitado", False):
+                        _tema_sb = db.resolver_tema_ntfy_departamento(user.get("departamento", ""), voz_cfg=voz_cfg_sb)
+                        if _tema_sb:
+                            st.caption(f"📲 Push ntfy: `{_tema_sb}`")
+                    if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
+                        st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
+
+                if tabs_perm.get(SECCIONES_MENU[19], True):
+                    modulo_beta.render_beta_sidebar_control()
         st.divider()
         st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
 
@@ -10776,9 +10803,14 @@ def render_dashboard():
         modo_taller_on = bool(st.session_state.get("modo_pantalla_taller", False))
 
         # Barra superior de Pantalla de Inicio + Modo Pantalla Taller + Filtros rápidos
-        h_top1, h_top2, h_top3, h_top4 = st.columns([2.1, 0.85, 1.0, 1.15], vertical_alignment="bottom")
+        h_top1, h_top2, h_top3, h_top4 = st.columns([2.85, 0.75, 0.85, 1.05], vertical_alignment="bottom")
         with h_top1:
-            st.subheader("🏠 Pantalla de Inicio — Panel Operativo del Taller")
+            st.markdown(
+                '<div style="font-size:clamp(1.1rem, 1.55vw, 1.48rem); font-weight:800; color:#0f172a; '
+                'white-space:nowrap; line-height:1.25; margin-bottom:4px;">'
+                '🏠 Pantalla de Inicio — Panel Operativo del Taller</div>',
+                unsafe_allow_html=True
+            )
             st.caption(
                 f"Estado en tiempo real de planta • Actualizado: **{now_home.strftime('%d/%m/%Y %I:%M %p')}** "
                 + ("• 📺 **Modo Pantalla Taller activo**" if modo_taller_on else "")
