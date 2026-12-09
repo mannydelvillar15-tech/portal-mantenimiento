@@ -1156,40 +1156,105 @@ def render_control_por_sede_tab(
 
     # Gráficos comparativos
     df_s = pd.DataFrame(filas_sede)
+    n_sedes_g = len(df_s)
+    w_sede_bar = 0.28 if n_sedes_g == 1 else (0.36 if n_sedes_g == 2 else None)
+
     cg1, cg2 = st.columns(2)
     with cg1:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
             fig_s1 = go.Figure()
-            fig_s1.add_trace(go.Bar(name="Disponibilidad (%)", x=df_s["Sede"], y=df_s["Disponibilidad (%)"], marker_color="#10b981"))
-            fig_s1.add_trace(go.Bar(name="Cumplimiento PMP (%)", x=df_s["Sede"], y=df_s["Cumplimiento PMP (%)"], marker_color="#0284c7"))
+            bar_kw_1 = dict(width=w_sede_bar) if w_sede_bar else {}
+            fig_s1.add_trace(go.Bar(
+                name="Disponibilidad (%)",
+                x=df_s["Sede"],
+                y=df_s["Disponibilidad (%)"],
+                marker=dict(color="#10b981", line=dict(color="#059669", width=1)),
+                text=[f"<b>{v:.1f}%</b>" for v in df_s["Disponibilidad (%)"]],
+                textposition="outside",
+                textfont=dict(size=11, color="#065f46"),
+                cliponaxis=False,
+                hovertemplate="<b>%{x}</b><br>Disponibilidad: %{y:.1f}%<extra></extra>",
+                **bar_kw_1,
+            ))
+            fig_s1.add_trace(go.Bar(
+                name="Cumplimiento PMP (%)",
+                x=df_s["Sede"],
+                y=df_s["Cumplimiento PMP (%)"],
+                marker=dict(color="#0284c7", line=dict(color="#0369a1", width=1)),
+                text=[f"<b>{v:.1f}%</b>" for v in df_s["Cumplimiento PMP (%)"]],
+                textposition="outside",
+                textfont=dict(size=11, color="#0f294a"),
+                cliponaxis=False,
+                hovertemplate="<b>%{x}</b><br>Cumplimiento PMP: %{y:.1f}%<extra></extra>",
+                **bar_kw_1,
+            ))
             fig_s1.update_layout(
                 title=dict(text="<b>Disponibilidad vs. Cumplimiento PMP por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
                 barmode="group",
+                bargap=0.28,
+                bargroupgap=0.12,
+                barcornerradius=7,
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="#f8fafc",
-                height=320,
-                margin=dict(l=36, r=20, t=68, b=36),
-                yaxis=dict(range=[0, 110], ticksuffix="%", gridcolor="#e2e8f0"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
+                height=335,
+                margin=dict(l=40, r=24, t=72, b=36),
+                xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
+                yaxis=dict(range=[0, 122], ticksuffix="%", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
             )
             st.plotly_chart(fig_s1, use_container_width=True)
 
     with cg2:
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            cost_col = f"Costo ({sim})"
+            cost_vals = [float(v or 0.0) for v in df_s[cost_col]]
+            hrs_vals = [float(v or 0.0) for v in df_s["Horas Parada"]]
+            max_c_s = max([1.0] + cost_vals)
+            max_h_s = max([1.0] + hrs_vals)
+            bar_kw_2 = dict(width=0.35 if n_sedes_g == 1 else (0.45 if n_sedes_g == 2 else None))
+            if bar_kw_2["width"] is None:
+                bar_kw_2 = {}
+
             fig_s2 = go.Figure()
-            fig_s2.add_trace(go.Bar(name=f"Costo ({sim})", x=df_s["Sede"], y=df_s[f"Costo ({sim})"], marker_color="#0f294a"))
-            fig_s2.add_trace(go.Scatter(name="Horas Parada", x=df_s["Sede"], y=df_s["Horas Parada"], mode="lines+markers", yaxis="y2", line=dict(color="#ef4444", width=2.5), marker=dict(size=8)))
+            fig_s2.add_trace(go.Bar(
+                name=f"Costo ({sim})",
+                x=df_s["Sede"],
+                y=cost_vals,
+                marker=dict(color="#0284c7", line=dict(color="#0f294a", width=1)),
+                text=[f"<b>{sim}{v:,.0f}</b>" if v > 0 else f"{sim}0" for v in cost_vals],
+                textposition="outside",
+                textfont=dict(size=11, color="#0f294a"),
+                cliponaxis=False,
+                hovertemplate=f"<b>%{{x}}</b><br>Costo: {sim}%{{y:,.2f}}<extra></extra>",
+                **bar_kw_2,
+            ))
+            fig_s2.add_trace(go.Scatter(
+                name="Horas Parada",
+                x=df_s["Sede"],
+                y=hrs_vals,
+                mode="lines+markers+text",
+                yaxis="y2",
+                line=dict(color="#ef4444", width=2.8, shape="spline", smoothing=0.35),
+                marker=dict(size=8.5, color="#ef4444", line=dict(color="#ffffff", width=1.8)),
+                text=[f"{v:.1f}h" for v in hrs_vals],
+                textposition="top center",
+                textfont=dict(size=10.5, color="#b91c1c"),
+                cliponaxis=False,
+                hovertemplate="<b>%{x}</b><br>Horas Parada: %{y:.2f} h<extra></extra>",
+            ))
             fig_s2.update_layout(
                 title=dict(text="<b>Costo de Mantenimiento y Horas de Parada por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
+                barcornerradius=7,
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="#f8fafc",
-                height=320,
-                margin=dict(l=46, r=46, t=68, b=36),
-                yaxis=dict(title=f"Costo ({sim})", gridcolor="#e2e8f0", rangemode="nonnegative"),
-                yaxis2=dict(title="Horas Parada", overlaying="y", side="right", showgrid=False, rangemode="nonnegative"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5),
+                height=335,
+                margin=dict(l=48, r=50, t=72, b=36),
+                xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
+                yaxis=dict(title=f"Costo ({sim})", range=[0, max_c_s * 1.26], gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                yaxis2=dict(title="Horas Parada", range=[0, max_h_s * 1.28], overlaying="y", side="right", showgrid=False),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
             )
             st.plotly_chart(fig_s2, use_container_width=True)
 
