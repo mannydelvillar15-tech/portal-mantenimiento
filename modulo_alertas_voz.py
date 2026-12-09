@@ -668,10 +668,38 @@ def render_alertas_voz_tab(
                 4. Pulsa **📲 Probar** arriba y verifica que el teléfono suene y muestre la notificación aunque el navegador esté cerrado.
 
                 **Paso 2 — Hacer que el teléfono Android lea el mensaje EN VOZ ALTA automáticamente (pantalla bloqueada):**
-                * **Opción rápida (MacroDroid — gratuita):**
-                  1. Instala **MacroDroid** en el teléfono Android del técnico.
-                  2. Crea una macro con **Disparador:** *Eventos del dispositivo → Notificación → Notificación recibida → Seleccionar aplicación: `ntfy`*.
-                  3. Añade la **Acción:** *Acciones del dispositivo → Hablar texto* y coloca `{not_title}. {not_body}` en idioma **Español**.
+                * **Opción rápida (MacroDroid — gratuita):** Instala **MacroDroid** en el teléfono Android del técnico y crea la macro paso a paso:
+                  1. Abre **MacroDroid** y pulsa **Añadir macro** (o ve a la pestaña **Macros** abajo y pulsa el botón **`+`**).
+                  2. En la parte superior, donde dice *Introduce el nombre de la macro*, escribe: `Alertas Mantenimiento`.
+
+                  **A) Configurar el Disparador (bloque rojo — Disparadores)**
+                  1. Pulsa el botón **`+`** dentro del recuadro rojo **Disparadores**.
+                  2. Selecciona *Eventos del dispositivo → Notificación*.
+                  3. Elige **Notificación recibida** y pulsa **Aceptar**.
+                  4. Marca **Seleccionar aplicación(es)** y pulsa **Aceptar**.
+                     * Si Android te pide permiso de *"Acceso a notificaciones"*: pulsa **Aceptar**, busca **MacroDroid** en la lista que se abre, activa el interruptor, confirma el aviso de seguridad y vuelve atrás hacia MacroDroid.
+                  5. En la lista de aplicaciones, busca **`ntfy`**, marca su casilla y pulsa **Aceptar**.
+                  6. En la ventana *Contenido del texto*, deja marcada la opción **Cualquiera** (para que lea todas las alertas del canal) y pulsa **Aceptar**.
+
+                  **B) Configurar la Acción de voz (bloque azul — Acciones)**
+                  1. Pulsa el botón **`+`** dentro del recuadro azul **Acciones**.
+                  2. Selecciona *Acciones del dispositivo → Hablar texto*.
+                  3. En el campo *Introduce el texto a hablar*, no escribas las llaves a mano; usa el selector automático:
+                     * Pulsa el botón **`...`** (tres puntos) a la derecha del cuadro de texto.
+                     * Busca y toca **Título de notificación** (se insertará `{not_title}`).
+                     * Escribe un punto y un espacio (`. `).
+                     * Vuelve a pulsar **`...`**, busca y toca **Texto de notificación** (en MacroDroid se insertará `{notification}`).
+                     * El cuadro debe quedar así: `{not_title}. {notification}`
+                  4. En esa misma ventana de **Hablar texto**, revisa estas opciones antes de aceptar:
+                     * **Idioma:** selecciona **Español**.
+                     * **Canal de audio:** elige **Alarma** (recomendado para planta, porque suena incluso si el móvil está en vibración) o **Multimedia** (asegurándote de tener el volumen de multimedia subido).
+                     * Pulsa el botón **Probar** dentro de esa misma ventana para confirmar que el teléfono habla en voz alta.
+                  5. Pulsa **Aceptar**.
+
+                  **C) Guardar y activar**
+                  1. Pulsa el botón **Guardar** (el ícono blanco de disquete o marca de verificación en la esquina inferior derecha) para guardar la macro.
+                  2. Vuelve a la pantalla principal de **MacroDroid** y comprueba que el interruptor general de la esquina superior derecha esté **ENCENDIDO** (color verde/azul) y que tu macro `Alertas Mantenimiento` también esté activada.
+
                   4. Prueba pulsando **📲 Probar** arriba con la pantalla bloqueada: el teléfono anunciará el ticket o la alarma de equipo crítico por el altavoz o auricular automáticamente.
                 * **En iPhone (iOS):** Apple no permite lectura automática en segundo plano sin auriculares; con AirPods o auriculares compatibles, activa *Ajustes → Notificaciones → Anunciar notificaciones → ntfy*.
                 """
