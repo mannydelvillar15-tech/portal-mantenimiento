@@ -27,9 +27,9 @@ import streamlit.components.v1 as components
 
 
 DEFAULT_GEMINI_MODELS = [
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
 ]
 
 
