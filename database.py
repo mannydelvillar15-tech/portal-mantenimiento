@@ -2237,6 +2237,175 @@ def save_config(cfg_dict):
 
 
 # ==============================================================================
+# CONTROL DE SESIONES, MODO TALLER Y RECONEXIÓN PERSISTENTE
+# ==============================================================================
+
+DEFAULT_SESION_CFG = {
+    "timeout_min": 30,             # 0 = Nunca cerrar sesión; >0 = minutos de inactividad
+    "accion_expiracion": "logout", # "logout" (cerrar sesión) | "inicio" (volver a Pantalla de Inicio)
+    "retorno_inicio_min": 5,       # Minutos para volver a Pantalla de Inicio si está en otra pestaña (0 = desactivado)
+    "excepciones_usuario": {},     # {username_lower: {"username": str, "timeout_min": int, "accion_expiracion": str, "retorno_inicio_min": int, "modo_taller_auto": bool}}
+}
+
+
+def get_sesion_config(cfg=None):
+    """Retorna la configuración normalizada de duración de sesión y modo taller."""
+    if cfg is None:
+        cfg = get_config()
+    raw = cfg.get("sesion_cfg") if isinstance(cfg.get("sesion_cfg"), dict) else {}
+    try:
+        t_min = int(raw.get("timeout_min", 30))
+    except Exception:
+        t_min = 30
+    if t_min < 0:
+        t_min = 0
+
+    accion = str(raw.get("accion_expiracion") or "logout").strip().lower()
+    if accion not in ("logout", "inicio"):
+        accion = "logout"
+
+    try:
+        ret_min = int(raw.get("retorno_inicio_min", 5))
+    except Exception:
+        ret_min = 5
+    if ret_min < 0:
+        ret_min = 0
+
+    exc_clean = {}
+    raw_exc = raw.get("excepciones_usuario") if isinstance(raw.get("excepciones_usuario"), dict) else {}
+    for k_u, v_u in raw_exc.items():
+        if not isinstance(v_u, dict):
+            continue
+        u_orig = str(v_u.get("username") or k_u or "").strip()
+        if not u_orig:
+            continue
+        try:
+            u_tmin = int(v_u.get("timeout_min", 0))
+        except Exception:
+            u_tmin = 0
+        u_acc = str(v_u.get("accion_expiracion") or "inicio").strip().lower()
+        if u_acc not in ("logout", "inicio"):
+            u_acc = "inicio"
+        try:
+            u_ret = int(v_u.get("retorno_inicio_min", 5))
+        except Exception:
+            u_ret = 5
+        exc_clean[u_orig.lower()] = {
+            "username": u_orig,
+            "timeout_min": max(0, u_tmin),
+            "accion_expiracion": u_acc,
+            "retorno_inicio_min": max(0, u_ret),
+            "modo_taller_auto": bool(v_u.get("modo_taller_auto", False)),
+        }
+
+    return {
+        "timeout_min": t_min,
+        "accion_expiracion": accion,
+        "retorno_inicio_min": ret_min,
+        "excepciones_usuario": exc_clean,
+    }
+
+
+def save_sesion_config(sesion_dict):
+    """Guarda la política global y excepciones por usuario de sesiones en config."""
+    cfg = get_config()
+    norm = get_sesion_config({"sesion_cfg": sesion_dict})
+    cfg["sesion_cfg"] = norm
+    save_config(cfg)
+    return True, "Configuración de sesiones y Modo Taller guardada correctamente."
+
+
+def resolver_politica_sesion_usuario(user, cfg=None):
+    """Resuelve la política efectiva de sesión (timeout, acción y modo taller) para un usuario dado."""
+    scfg = get_sesion_config(cfg)
+    uname_l = str((user or {}).get("username") or "").strip().lower()
+    exc = scfg["excepciones_usuario"].get(uname_l)
+    if exc:
+        return {
+            "timeout_min": exc["timeout_min"],
+            "accion_expiracion": exc["accion_expiracion"],
+            "retorno_inicio_min": exc["retorno_inicio_min"],
+            "modo_taller_auto": bool(exc.get("modo_taller_auto", False)),
+            "es_excepcion": True,
+        }
+    return {
+        "timeout_min": scfg["timeout_min"],
+        "accion_expiracion": scfg["accion_expiracion"],
+        "retorno_inicio_min": scfg["retorno_inicio_min"],
+        "modo_taller_auto": False,
+        "es_excepcion": False,
+    }
+
+
+def _get_or_create_kiosk_secret():
+    """Obtiene o genera la clave secreta persistente para tokens de sesión de taller/quiosco."""
+    cfg = get_config()
+    sec = str(cfg.get("kiosk_secret_key") or "").strip()
+    if len(sec) < 32:
+        import secrets as _sec_mod
+        sec = _sec_mod.token_hex(32)
+        cfg["kiosk_secret_key"] = sec
+        save_config(cfg)
+    return sec
+
+
+def generar_token_sesion_persistente(username):
+    """Genera un token HMAC firmado para mantener abierta la sesión del taller ante recargas del navegador."""
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hmac
+
+    u_clean = str(username or "").strip()
+    if not u_clean:
+        return ""
+    secret = _get_or_create_kiosk_secret()
+    u_b64 = _b64.urlsafe_b64encode(u_clean.encode("utf-8")).decode("ascii").rstrip("=")
+    sig = _hmac.new(secret.encode("utf-8"), u_clean.lower().encode("utf-8"), _hl.sha256).hexdigest()[:32]
+    return f"{u_b64}.{sig}"
+
+
+def verificar_token_sesion_persistente(token):
+    """Valida el token persistente y retorna el diccionario del usuario activo en BD, o None si es inválido."""
+    import base64 as _b64
+    import hashlib as _hl
+    import hmac as _hmac
+
+    tok = str(token or "").strip()
+    if "." not in tok:
+        return None
+    u_b64, sig_in = tok.split(".", 1)
+    try:
+        pad = "=" * ((4 - len(u_b64) % 4) % 4)
+        u_clean = _b64.urlsafe_b64decode((u_b64 + pad).encode("ascii")).decode("utf-8").strip()
+    except Exception:
+        return None
+    if not u_clean:
+        return None
+    secret = _get_or_create_kiosk_secret()
+    expected_sig = _hmac.new(secret.encode("utf-8"), u_clean.lower().encode("utf-8"), _hl.sha256).hexdigest()[:32]
+    if not _hmac.compare_digest(sig_in, expected_sig):
+        return None
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute(
+        f"SELECT username, name, departamento, role FROM users WHERE LOWER(username) = LOWER({ph})",
+        (u_clean,)
+    )
+    row = c.fetchone()
+    conn.close()
+    if not row:
+        return None
+    return {
+        "username": row[0],
+        "name": row[1],
+        "departamento": row[2],
+        "role": _normalizar_role(row[0], row[3]),
+    }
+
+
+# ==============================================================================
 # CONTROL POR SEDE / MULTI-PLANTA (ACTIVABLE Y DESACTIVABLE DESDE ADMIN)
 # ==============================================================================
 
@@ -13123,6 +13292,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "habilitar_edicion_inspeccion", "actualizar_inspeccion_corregida",
     "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",
     "save_alertas_voz_config",
+    "save_sesion_config",
 )
 
 

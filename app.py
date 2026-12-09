@@ -3,6 +3,7 @@ import html
 import json
 import re
 import calendar
+import time
 from datetime import datetime, date
 import pandas as pd
 import streamlit as st
@@ -484,6 +485,7 @@ SECCIONES_MENU = [
 
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
 ETIQUETAS_MENU = {
+    "🧭 Empieza aquí": "🏠 Pantalla de Inicio",
     "🤖 Centro de Autonomía": "📦 Repuestos y QR",
 }
 
@@ -681,6 +683,34 @@ if "current_user" not in st.session_state:
 if "seccion_activa" not in st.session_state or st.session_state.seccion_activa not in SECCIONES_MENU:
     st.session_state.seccion_activa = "🧭 Empieza aquí"
 
+# Restaurar sesión persistente de Pantalla de Taller (?kiosk=<token>) si el navegador se recargó
+if not st.session_state.authenticated:
+    try:
+        _kiosk_tok = str(st.query_params.get("kiosk", "")).strip()
+        if _kiosk_tok:
+            _u_kiosk = db.verificar_token_sesion_persistente(_kiosk_tok)
+            if _u_kiosk:
+                _pol_k = db.resolver_politica_sesion_usuario(_u_kiosk)
+                if _pol_k["timeout_min"] == 0 or _pol_k["accion_expiracion"] == "inicio":
+                    st.session_state.current_user = _u_kiosk
+                    st.session_state.authenticated = True
+                    st.session_state.seccion_activa = "🧭 Empieza aquí"
+                    st.session_state["last_human_activity_ts"] = time.time()
+                    if _pol_k.get("modo_taller_auto"):
+                        st.session_state["modo_pantalla_taller"] = True
+                else:
+                    try:
+                        del st.query_params["kiosk"]
+                    except Exception:
+                        pass
+            else:
+                try:
+                    del st.query_params["kiosk"]
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
 # Capturar parámetros QR desde el celular (?qr_modo=ticket|hoja_vida&area=...&sala=...&equipo=...&codigo=...)
 try:
     _qp = st.query_params
@@ -746,6 +776,8 @@ def render_auth_screen():
         with tab_login:
             st.subheader("Bienvenido de nuevo")
             st.caption("Ingresa tus credenciales para continuar.")
+            if st.session_state.get("auth_timeout_msg"):
+                st.warning(st.session_state.pop("auth_timeout_msg"))
             with st.form("form_login"):
                 u_login = st.text_input("Usuario", placeholder="Ej. J.Perez")
                 p_login = st.text_input("Contraseña", type="password", placeholder="••••••••")
@@ -759,6 +791,17 @@ def render_auth_screen():
                             db.log_login(user_match)
                             st.session_state.current_user = user_match
                             st.session_state.authenticated = True
+                            st.session_state.seccion_activa = "🧭 Empieza aquí"
+                            st.session_state["last_human_activity_ts"] = time.time()
+                            pol_u = db.resolver_politica_sesion_usuario(user_match)
+                            st.session_state["modo_pantalla_taller"] = bool(pol_u.get("modo_taller_auto", False))
+                            try:
+                                if pol_u["timeout_min"] == 0 or pol_u["accion_expiracion"] == "inicio":
+                                    st.query_params["kiosk"] = db.generar_token_sesion_persistente(user_match["username"])
+                                elif "kiosk" in st.query_params:
+                                    del st.query_params["kiosk"]
+                            except Exception:
+                                pass
                             st.rerun()
                         else:
                             st.error("Usuario o contraseña incorrectos.")
@@ -2546,6 +2589,217 @@ def modal_historial_accesos():
     # =========================================================================
     if es_superadmin:
         st.divider()
+
+        # --- 0. CONTROL DE DURACIÓN DE SESIÓN, PANTALLA DE INICIO Y MODO TALLER ---
+        ses_cfg_cur = db.get_sesion_config(cfg)
+        ses_msg = st.session_state.pop("admin_sesion_msg", None)
+        ses_err = st.session_state.pop("admin_sesion_err", None)
+        if ses_msg:
+            st.success(ses_msg)
+        if ses_err:
+            st.error(ses_err)
+
+        def _fmt_min_ses(m):
+            if m == 0:
+                return "♾️ Nunca cerrar sesión"
+            if m < 60:
+                return f"{m} minutos"
+            hrs = m // 60
+            return f"{hrs} hora" if hrs == 1 else f"{hrs} horas ({m} min)"
+
+        t_glob_lbl = _fmt_min_ses(ses_cfg_cur["timeout_min"])
+        acc_glob_lbl = "🏠 Pantalla de Inicio" if ses_cfg_cur["accion_expiracion"] == "inicio" else "🔒 Cerrar sesión"
+        n_exc_ses = len(ses_cfg_cur["excepciones_usuario"])
+
+        with st.expander(
+            f"⏱️ Control de Sesiones y Modo Pantalla Taller (Global: {t_glob_lbl} → {acc_glob_lbl} • {n_exc_ses} regla(s) por usuario)",
+            expanded=bool(ses_msg or ses_err)
+        ):
+            st.caption(
+                "Define cuánto tiempo permanece activa una sesión por inactividad y qué ocurre al agotarse el tiempo: "
+                "**cerrar sesión (Login)** o **mantener la sesión abierta y volver automáticamente a la Pantalla de Inicio** "
+                "(ideal para la pantalla compartida del taller de mantenimiento)."
+            )
+
+            opciones_timeout = [5, 10, 15, 30, 60, 120, 240, 480, 0]
+            if ses_cfg_cur["timeout_min"] not in opciones_timeout:
+                opciones_timeout.append(ses_cfg_cur["timeout_min"])
+            opciones_retorno = [0, 2, 3, 5, 10, 15, 30]
+            if ses_cfg_cur["retorno_inicio_min"] not in opciones_retorno:
+                opciones_retorno.append(ses_cfg_cur["retorno_inicio_min"])
+
+            sg1, sg2 = st.columns(2)
+            g_timeout_sel = sg1.selectbox(
+                "Duración de sesión por inactividad (Global)",
+                opciones_timeout,
+                index=opciones_timeout.index(ses_cfg_cur["timeout_min"]),
+                format_func=_fmt_min_ses,
+                key="ses_glob_timeout"
+            )
+            g_accion_sel = sg2.selectbox(
+                "Al agotarse el tiempo (Global)",
+                ["logout", "inicio"],
+                index=0 if ses_cfg_cur["accion_expiracion"] == "logout" else 1,
+                format_func=lambda x: "🔒 Cerrar sesión (volver al Login)" if x == "logout" else "🏠 Volver a Pantalla de Inicio (Mantener sesión abierta)",
+                key="ses_glob_accion"
+            )
+            g_retorno_sel = st.selectbox(
+                "Si está en 'Volver a Pantalla de Inicio': regresar automáticamente tras inactividad en otras pestañas",
+                opciones_retorno,
+                index=opciones_retorno.index(ses_cfg_cur["retorno_inicio_min"]),
+                format_func=lambda m: "Desactivado" if m == 0 else f"A los {m} minuto(s) sin tocar la pantalla",
+                disabled=(g_accion_sel != "inicio"),
+                key="ses_glob_retorno"
+            )
+
+            if st.button("💾 Guardar Política Global de Sesión", type="primary", use_container_width=True, key="btn_save_ses_global"):
+                nuevo_ses = dict(ses_cfg_cur)
+                nuevo_ses["timeout_min"] = int(g_timeout_sel)
+                nuevo_ses["accion_expiracion"] = g_accion_sel
+                nuevo_ses["retorno_inicio_min"] = int(g_retorno_sel)
+                _, m_sg = db.save_sesion_config(nuevo_ses)
+                st.session_state["admin_sesion_msg"] = f"✅ {m_sg}"
+                st.rerun()
+
+            st.markdown("---")
+            st.markdown("**🏭 Reglas Personalizadas por Usuario (ej. Cuenta del Taller `Mantenimiento`)**")
+            st.caption(
+                "Asigna una regla especial a usuarios específicos (como la pantalla fija del taller) sin afectar al resto del personal."
+            )
+
+            users_ses_list = db.get_all_users()
+            u_opts_ses = [u["username"] for u in users_ses_list]
+            u_lbls_ses = {u["username"]: f"@{u['username']} — {u['name']} ({u['departamento']})" for u in users_ses_list}
+            for k_ex, v_ex in ses_cfg_cur["excepciones_usuario"].items():
+                if v_ex["username"] not in u_opts_ses:
+                    u_opts_ses.append(v_ex["username"])
+                    u_lbls_ses[v_ex["username"]] = f"@{v_ex['username']} (pendiente de crear)"
+            u_opts_ses.append("__CUSTOM__")
+            u_lbls_ses["__CUSTOM__"] = "➕ Escribir nombre de usuario (si aún no lo has creado)..."
+
+            # Preseleccionar Mantenimiento o Taller si existe
+            def_idx_u = 0
+            for idx_u_s, u_cand in enumerate(u_opts_ses):
+                if u_cand.lower() in ("mantenimiento", "taller"):
+                    def_idx_u = idx_u_s
+                    break
+
+            su1, su2 = st.columns([1.4, 1.2])
+            sel_u_exc = su1.selectbox(
+                "Usuario a configurar",
+                u_opts_ses,
+                index=def_idx_u,
+                format_func=lambda k: u_lbls_ses.get(k, k),
+                key="ses_exc_user_sel"
+            )
+            if sel_u_exc == "__CUSTOM__":
+                target_u_exc = su2.text_input(
+                    "Nombre de usuario exacto",
+                    placeholder="Ej. Mantenimiento",
+                    key="ses_exc_user_custom"
+                ).strip()
+            else:
+                target_u_exc = sel_u_exc
+                su2.text_input("Usuario seleccionado", value=target_u_exc, disabled=True, key="ses_exc_user_ro")
+
+            prev_exc = ses_cfg_cur["excepciones_usuario"].get(target_u_exc.lower(), {})
+            opts_u_to = [0, 5, 10, 15, 30, 60, 120, 240, 480]
+            def_u_to = prev_exc.get("timeout_min", 0)
+            if def_u_to not in opts_u_to:
+                opts_u_to.append(def_u_to)
+            def_u_acc = prev_exc.get("accion_expiracion", "inicio")
+            opts_u_ret = [2, 3, 5, 10, 15, 30, 0]
+            def_u_ret = prev_exc.get("retorno_inicio_min", 5)
+            if def_u_ret not in opts_u_ret:
+                opts_u_ret.append(def_u_ret)
+            def_u_taller = bool(prev_exc.get("modo_taller_auto", True if target_u_exc.lower() in ("mantenimiento", "taller") else False))
+
+            eu1, eu2, eu3 = st.columns([1.15, 1.35, 1.0])
+            u_to_val = eu1.selectbox(
+                "Duración de sesión",
+                opts_u_to,
+                index=opts_u_to.index(def_u_to),
+                format_func=_fmt_min_ses,
+                key="ses_exc_timeout"
+            )
+            u_acc_val = eu2.selectbox(
+                "Al agotarse el tiempo",
+                ["inicio", "logout"],
+                index=0 if def_u_acc == "inicio" else 1,
+                format_func=lambda x: "🏠 Volver a Pantalla de Inicio (No cerrar)" if x == "inicio" else "🔒 Cerrar sesión (Login)",
+                key="ses_exc_accion"
+            )
+            u_ret_val = eu3.selectbox(
+                "Retorno a Inicio (min)",
+                opts_u_ret,
+                index=opts_u_ret.index(def_u_ret),
+                format_func=lambda m: "Desact." if m == 0 else f"{m} min",
+                disabled=(u_acc_val != "inicio"),
+                key="ses_exc_retorno"
+            )
+            u_taller_chk = st.checkbox(
+                "📺 Activar Modo Pantalla Taller (ocultar barra lateral automáticamente al iniciar sesión)",
+                value=def_u_taller,
+                key="ses_exc_taller_chk"
+            )
+
+            eb1, eb2 = st.columns([1.2, 1.3])
+            if eb1.button("➕ Guardar Regla de Usuario", type="primary", use_container_width=True, key="btn_save_ses_user"):
+                if not target_u_exc:
+                    st.session_state["admin_sesion_err"] = "⚠️ Escribe o selecciona un nombre de usuario válido."
+                    st.rerun()
+                nuevo_ses = dict(ses_cfg_cur)
+                excs = dict(nuevo_ses["excepciones_usuario"])
+                excs[target_u_exc.lower()] = {
+                    "username": target_u_exc,
+                    "timeout_min": int(u_to_val),
+                    "accion_expiracion": u_acc_val,
+                    "retorno_inicio_min": int(u_ret_val),
+                    "modo_taller_auto": bool(u_taller_chk),
+                }
+                nuevo_ses["excepciones_usuario"] = excs
+                db.save_sesion_config(nuevo_ses)
+                st.session_state["admin_sesion_msg"] = f"✅ Regla de sesión guardada para @{target_u_exc}."
+                st.rerun()
+
+            if eb2.button("🏭 Preset Taller 1-Clic (Nunca cerrar + Inicio + Pantalla Taller)", use_container_width=True, key="btn_preset_taller_ses"):
+                if not target_u_exc:
+                    st.session_state["admin_sesion_err"] = "⚠️ Selecciona o escribe primero el usuario del taller (ej. Mantenimiento)."
+                    st.rerun()
+                nuevo_ses = dict(ses_cfg_cur)
+                excs = dict(nuevo_ses["excepciones_usuario"])
+                excs[target_u_exc.lower()] = {
+                    "username": target_u_exc,
+                    "timeout_min": 0,
+                    "accion_expiracion": "inicio",
+                    "retorno_inicio_min": 5,
+                    "modo_taller_auto": True,
+                }
+                nuevo_ses["excepciones_usuario"] = excs
+                db.save_sesion_config(nuevo_ses)
+                st.session_state["admin_sesion_msg"] = (
+                    f"✅ Modo Taller 24/7 configurado para @{target_u_exc}: nunca cierra sesión, vuelve a Pantalla de Inicio "
+                    "tras 5 min de inactividad en otras pestañas y oculta la barra lateral."
+                )
+                st.rerun()
+
+            if ses_cfg_cur["excepciones_usuario"]:
+                st.markdown("**Reglas por usuario activas:**")
+                for k_ex, v_ex in list(ses_cfg_cur["excepciones_usuario"].items()):
+                    rc1, rc2, rc3 = st.columns([1.4, 2.4, 0.7], vertical_alignment="center")
+                    rc1.markdown(f"👤 **`@{v_ex['username']}`**")
+                    t_lbl = _fmt_min_ses(v_ex["timeout_min"])
+                    a_lbl = f"🏠 Pantalla de Inicio (retorno {v_ex['retorno_inicio_min']}m)" if v_ex["accion_expiracion"] == "inicio" else "🔒 Cerrar sesión"
+                    m_lbl = " • 📺 Pantalla Taller" if v_ex.get("modo_taller_auto") else ""
+                    rc2.caption(f"{t_lbl} → {a_lbl}{m_lbl}")
+                    if rc3.button("🗑️", key=f"del_ses_exc_{k_ex}", help=f"Quitar regla de @{v_ex['username']}"):
+                        nuevo_ses = dict(ses_cfg_cur)
+                        excs = dict(nuevo_ses["excepciones_usuario"])
+                        excs.pop(k_ex, None)
+                        nuevo_ses["excepciones_usuario"] = excs
+                        db.save_sesion_config(nuevo_ses)
+                        st.session_state["admin_sesion_msg"] = f"🗑️ Regla personalizada de @{v_ex['username']} eliminada."
+                        st.rerun()
 
         # --- A. CREAR Y GESTIONAR ADMINISTRADORES INTERNOS DE PLANTA ---
         usuarios_all_pre = db.get_all_users()
@@ -5821,6 +6075,32 @@ def render_dashboard():
     is_admin = is_superadmin or is_admin_interno
     can_close_tickets = is_admin or (user.get("departamento") == "Mantenimiento")
 
+    # Registrar actividad humana real (las ejecuciones de fragmentos en segundo plano no reinician este reloj)
+    if not st.session_state.pop("_skip_activity_bump", False):
+        st.session_state["last_human_activity_ts"] = time.time()
+
+    # Modo Pantalla Taller: oculta la barra lateral y optimiza legibilidad a distancia
+    if st.session_state.get("modo_pantalla_taller", False):
+        st.markdown("""
+        <style>
+            section[data-testid="stSidebar"],
+            [data-testid="stSidebarCollapsedControl"] {
+                display: none !important;
+            }
+            .block-container {
+                max-width: 100% !important;
+                padding-left: 1.6rem !important;
+                padding-right: 1.6rem !important;
+            }
+            div[data-testid="stMetricValue"] {
+                font-size: 2.15rem !important;
+            }
+            .ec-table {
+                font-size: 14px !important;
+            }
+        </style>
+        """, unsafe_allow_html=True)
+
     cfg = db.get_config()
     permisos = get_permisos_portal(cfg)
     grupo_dept, tabs_perm, w_perm = resolver_permisos_usuario(permisos, user)
@@ -5915,7 +6195,13 @@ def render_dashboard():
             if b4.button("🚪 Salir", use_container_width=True):
                 st.session_state.authenticated = False
                 st.session_state.current_user = None
-                st.session_state.seccion_activa = SECCIONES_MENU[0]
+                st.session_state["modo_pantalla_taller"] = False
+                st.session_state.seccion_activa = "🧭 Empieza aquí"
+                try:
+                    if "kiosk" in st.query_params:
+                        del st.query_params["kiosk"]
+                except Exception:
+                    pass
                 st.rerun()
 
         u_name_esc = html.escape(str(user.get("name", "")))
@@ -6042,6 +6328,44 @@ def render_dashboard():
         cfg_live = db.get_config()
         notif_live = cfg_live.get("notificaciones_cfg") or {}
         voz_cfg_live = db.get_alertas_voz_config(cfg_live)
+
+        # 0. Control automático de inactividad de sesión (Cerrar sesión vs Volver a Pantalla de Inicio)
+        pol_ses = db.resolver_politica_sesion_usuario(user, cfg=cfg_live)
+        idle_sec = time.time() - float(st.session_state.get("last_human_activity_ts", time.time()))
+        if pol_ses["accion_expiracion"] == "inicio":
+            limit_ini_sec = (
+                pol_ses["timeout_min"] * 60
+                if pol_ses["timeout_min"] > 0 else
+                (pol_ses["retorno_inicio_min"] * 60 if pol_ses["retorno_inicio_min"] > 0 else 0)
+            )
+            if limit_ini_sec > 0 and idle_sec >= limit_ini_sec:
+                en_otra_vista = (st.session_state.get("seccion_activa") != "🧭 Empieza aquí") or modal_abierto_global
+                if en_otra_vista:
+                    st.session_state.seccion_activa = "🧭 Empieza aquí"
+                    st.session_state["modal_activos_abierto"] = False
+                    st.session_state["modal_accesos_abierto"] = False
+                    st.session_state["modal_ejemplos_prod_abierto"] = False
+                    st.session_state["scada_ot_modal_open"] = False
+                    st.session_state["pm_checklist_modal_item"] = None
+                    st.session_state["limpiar_registro_pendiente"] = True
+                    st.session_state["limpiar_cierre_pendiente"] = True
+                    if pol_ses.get("modo_taller_auto"):
+                        st.session_state["modo_pantalla_taller"] = True
+                    st.session_state["_skip_activity_bump"] = True
+                    st.session_state["last_human_activity_ts"] = time.time()
+                    st.rerun(scope="app")
+        elif pol_ses["accion_expiracion"] == "logout" and pol_ses["timeout_min"] > 0:
+            if idle_sec >= pol_ses["timeout_min"] * 60:
+                st.session_state.authenticated = False
+                st.session_state.current_user = None
+                st.session_state["modo_pantalla_taller"] = False
+                st.session_state["auth_timeout_msg"] = f"⏱️ Sesión cerrada automáticamente tras {pol_ses['timeout_min']} minutos de inactividad."
+                try:
+                    if "kiosk" in st.query_params:
+                        del st.query_params["kiosk"]
+                except Exception:
+                    pass
+                st.rerun(scope="app")
 
         # 1. Escaneo automático de TODAS las balizas, EC-Air y EC-Hydro en línea (aunque se esté en otra pestaña)
         if bool(notif_live.get("auto_ot_iot_alarma", False)) or bool(notif_live.get("auto_ot_iot_horometro", False)):
@@ -10009,13 +10333,159 @@ def render_dashboard():
         )
 
     # ==========================================================
-    # PESTAÑA 15: EMPIEZA AQUÍ (GUÍA INTERACTIVA POR ROL)
+    # PESTAÑA 15: PANTALLA DE INICIO OPERATIVA (TABLERO DE TALLER Y SUPERVISIÓN)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[14]:
-        modulo_guia_herramientas.render_empieza_aqui_tab(
-            db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
-            tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+        now_home = datetime.now()
+        matriz_home = db.get_matriz_solicitudes()
+        anios_home = db.get_anios_disponibles(matriz_home)
+        mes_cur_home = logic.NOMBRES_MESES[now_home.month - 1]
+        modo_taller_on = bool(st.session_state.get("modo_pantalla_taller", False))
+
+        # Barra superior de Pantalla de Inicio + Modo Pantalla Taller + Filtros rápidos
+        h_top1, h_top2, h_top3, h_top4 = st.columns([2.1, 0.85, 1.0, 1.15], vertical_alignment="bottom")
+        with h_top1:
+            st.subheader("🏠 Pantalla de Inicio — Panel Operativo del Taller")
+            st.caption(
+                f"Estado en tiempo real de planta • Actualizado: **{now_home.strftime('%d/%m/%Y %I:%M %p')}** "
+                + ("• 📺 **Modo Pantalla Taller activo**" if modo_taller_on else "")
+            )
+        anio_home = h_top2.selectbox("Año", anios_home, index=_idx_anio_actual(anios_home), key="home_anio_sel")
+        mes_home = h_top3.selectbox(
+            "Mes KPIs",
+            logic.NOMBRES_MESES,
+            index=logic.NOMBRES_MESES.index(mes_cur_home) if mes_cur_home in logic.NOMBRES_MESES else 0,
+            key="home_mes_sel",
         )
+        lbl_btn_taller = "☰ Mostrar Menú" if modo_taller_on else "📺 Modo Taller"
+        hlp_btn_taller = (
+            "Mostrar nuevamente la barra lateral de navegación"
+            if modo_taller_on else
+            "Ocultar barra lateral y ampliar indicadores para pantalla del taller"
+        )
+        if h_top4.button(lbl_btn_taller, type="primary" if not modo_taller_on else "secondary", use_container_width=True, key="btn_toggle_modo_taller", help=hlp_btn_taller):
+            st.session_state["modo_pantalla_taller"] = not modo_taller_on
+            st.rerun()
+
+        mes_corto_h = mes_home[:3]
+        areas_sede_home = set(db.get_areas_de_sede(sede_activa_sb, cfg)) if multi_sede_activo else None
+
+        # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
+        abiertos_home = db.get_tickets("Abierto")
+        if areas_sede_home is not None:
+            abiertos_home = [t for t in abiertos_home if t.get("area") in areas_sede_home]
+
+        alertas_act_home = db.get_alertas_automaticas_live(solo_activas=True, limite=150)
+        prox_7d_home = db.get_proximos_mantenimientos_semana(dias=7)
+        if areas_sede_home is not None:
+            prox_7d_home = [p for p in prox_7d_home if p.get("Área") in areas_sede_home]
+
+        reps_inv_home = db.get_repuestos_inventario()
+        reps_bajos_home = [r for r in reps_inv_home if r["stock_actual"] <= r["stock_minimo"]]
+        try:
+            herr_inv_home = db.get_herramientas_inventario()
+            herr_uso_home = sum(1 for h in herr_inv_home if h.get("estado") == "En Uso")
+        except Exception:
+            herr_uso_home = 0
+
+        hk1, hk2, hk3, hk4 = st.columns(4)
+        hk1.metric("🎫 OTs Abiertas", len(abiertos_home), "Pendientes de cierre")
+        hk2.metric("🚨 Alarmas Activas", len(alertas_act_home), "En Centro de Alarmas")
+        hk3.metric("📅 PMs Próx. 7 Días", len(prox_7d_home), f"Agenda {mes_corto_h} {anio_home}")
+        hk4.metric("📦 Stock Bajo / Taller", f"{len(reps_bajos_home)} rep.", f"{herr_uso_home} herramienta(s) en uso")
+
+        # --- FILA 1B: 4 TARJETAS DE CUMPLIMIENTO PREVENTIVO DEL MES ---
+        items_plan_h = db.get_plan_items(anio_home, mes=mes_home)
+        if areas_sede_home is not None:
+            items_plan_h = [it for it in items_plan_h if it.get("area") in areas_sede_home]
+        items_mat_h = matriz_home.get(anio_home, {}).get(mes_home, [])
+        if areas_sede_home is not None:
+            items_mat_h = [x for x in items_mat_h if x.get("area") in areas_sede_home]
+
+        tot_pp_h = len(items_plan_h)
+        tot_pr_h = sum(x.get("prevRealizados", 0) for x in items_mat_h)
+        tot_cr_h = sum(x.get("corrRealizados", 0) for x in items_mat_h)
+        pct_mes_h = round((tot_pr_h / tot_pp_h) * 100, 1) if tot_pp_h > 0 else 0.0
+
+        pk1, pk2, pk3, pk4 = st.columns(4)
+        pk1.metric("Prev. Programados", tot_pp_h, f"{mes_corto_h} {anio_home}")
+        pk2.metric("Preventivos Realizados", tot_pr_h, f"{mes_corto_h} {anio_home}")
+        pk3.metric("Correctivos Realizados", tot_cr_h, f"{mes_corto_h} {anio_home}")
+        pk4.metric("Cumplimiento del Mes", f"{pct_mes_h}%", "PMP Mensual")
+
+        # --- FILA 2: SOLICITUDES MÁS URGENTES + OTs SIN CERRAR POR TÉCNICO ---
+        hu_col1, hu_col2 = st.columns([1.15, 1.15])
+        with hu_col1:
+            _render_bloque_solicitudes_urgentes(
+                anio=anio_home, mes="Todos", can_reassign=is_admin, key_prefix="home_urg"
+            )
+        with hu_col2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
+                df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
+                if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
+                    fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
+                        df_ots_home,
+                        titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
+                    )
+                    if fig_ots_home is not None:
+                        fig_ots_home.update_layout(
+                            title=dict(y=0.96, yanchor="top"),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0),
+                            margin=dict(t=68, b=36, l=10, r=25),
+                        )
+                        st.plotly_chart(fig_ots_home, use_container_width=True)
+                else:
+                    st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
+                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
+
+        # --- FILA 3: ESCALAMIENTO AUTOMÁTICO MTTR ---
+        meta_g_home = db.get_meta_mttr("GLOBAL")
+        escalados_home = db.detectar_escalamientos_mttr(horas_limite=meta_g_home)
+        if areas_sede_home is not None:
+            escalados_home = [e for e in escalados_home if e.get("area") in areas_sede_home]
+
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown(f"### ⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_home} hrs)")
+            if escalados_home:
+                st.error(f"⚠️ **{len(escalados_home)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_home} hrs**:")
+                df_esc_home = pd.DataFrame(escalados_home)
+                df_esc_home.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
+                _render_tabla_industrial(df_esc_home, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
+                if is_admin:
+                    notif_cfg_h = cfg.get("notificaciones_cfg") or {}
+                    txt_esc_h = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
+                        f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
+                        for e in escalados_home
+                    )
+                    eh1, eh2 = st.columns(2)
+                    eh1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_h)}", use_container_width=True)
+                    if eh2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_home_tab"):
+                        ok_eh, msg_eh = db.enviar_correo_smtp(
+                            notif_cfg_h, notif_cfg_h.get("correo_supervision", ""),
+                            f"ESCALAMIENTO MTTR ({len(escalados_home)} tickets vencidos)", txt_esc_h
+                        )
+                        if ok_eh:
+                            st.success(msg_eh)
+                        else:
+                            st.error(msg_eh)
+            else:
+                st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_home} hrs**.")
+
+        # --- FILA 4: PRÓXIMOS MANTENIMIENTOS — SIGUIENTES 7 DÍAS ---
+        _render_bloque_proximos_7_dias()
+
+        # --- FILA 5: GUÍA RÁPIDA COLAPSADA AL FINAL ---
+        with st.expander("📖 Guía rápida del portal por rol", expanded=False):
+            try:
+                modulo_guia_herramientas.render_empieza_aqui_tab(
+                    db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
+                    tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+                )
+            except Exception:
+                st.caption("Usa el menú lateral para registrar solicitudes, ejecutar inspecciones digitales, consultar el plan preventivo o revisar alarmas activas.")
 
     # ==========================================================
     # PESTAÑA 16: CONTROL DE HERRAMIENTAS E INSTRUMENTOS
