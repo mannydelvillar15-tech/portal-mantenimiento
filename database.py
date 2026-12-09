@@ -2192,6 +2192,21 @@ def init_db():
         _sync_matriz_prev_programados_conn(c, db_type, a_sync)
 
     # Índices de alto rendimiento para consultas frecuentes
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS jarvis_historial (
+            id {pk_auto},
+            timestamp TEXT NOT NULL,
+            username TEXT DEFAULT '',
+            nombre_usuario TEXT DEFAULT '',
+            departamento TEXT DEFAULT '',
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            modelo TEXT DEFAULT '',
+            tools_json TEXT DEFAULT '[]',
+            origen TEXT DEFAULT 'chat'
+        )
+    """)
+
     indices_sql = [
         "CREATE INDEX IF NOT EXISTS idx_tel_baliza_id ON telemetria_equipos (baliza_id, id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_tel_codigo_id ON telemetria_equipos (codigo_equipo, id DESC)",
@@ -2199,6 +2214,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_plan_anio_mes_area ON plan_mantenimiento_items (anio, mes, area)",
         "CREATE INDEX IF NOT EXISTS idx_prod_bloq_anio_mes ON produccion_bloqueos (anio, mes, fecha)",
         "CREATE INDEX IF NOT EXISTS idx_chk_exec_plan_item ON checklist_ejecuciones (plan_item_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_jarvis_hist_user ON jarvis_historial (username, id DESC)",
     ]
     for idx_q in indices_sql:
         try:
@@ -12504,6 +12520,180 @@ def get_herramientas_movimientos(limite=80):
 
 
 # ==============================================================================
+# CONFIGURACIÓN DE JARVIS E HISTORIAL PERSISTENTE CON AUTO-PURGA ESTRICTA
+# ==============================================================================
+
+DEFAULT_JARVIS_CONFIG = {
+    "modelo_preferido": "gemini-3.8-flash",
+    "voz_velocidad": 1.03,
+    "voz_tono": 0.96,
+    "voz_chime": True,
+    "voz_max_chars": 560,
+    "modo_taller_siempre_activo": False,
+    "deptos_habilitados": ["TODOS"],
+    "deptos_acciones": ["Mantenimiento"],
+    "deptos_costos": ["Mantenimiento"],
+    "historial_activo": True,
+    "historial_max_registros": 100,
+}
+
+
+def get_jarvis_config(cfg=None):
+    """Retorna la configuración normalizada de JARVIS guardada en config['jarvis_cfg']."""
+    if cfg is None:
+        cfg = get_config()
+    raw = cfg.get("jarvis_cfg") if isinstance(cfg, dict) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = dict(DEFAULT_JARVIS_CONFIG)
+    for k, v_def in DEFAULT_JARVIS_CONFIG.items():
+        if k in raw and raw[k] is not None:
+            out[k] = raw[k]
+    out["voz_velocidad"] = max(0.75, min(1.35, float(out.get("voz_velocidad", 1.03))))
+    out["voz_tono"] = max(0.75, min(1.25, float(out.get("voz_tono", 0.96))))
+    out["voz_chime"] = bool(out.get("voz_chime", True))
+    out["voz_max_chars"] = max(200, min(1200, int(out.get("voz_max_chars", 560))))
+    out["modo_taller_siempre_activo"] = bool(out.get("modo_taller_siempre_activo", False))
+    out["historial_activo"] = bool(out.get("historial_activo", True))
+    out["historial_max_registros"] = max(10, min(500, int(out.get("historial_max_registros", 100))))
+    for lk in ("deptos_habilitados", "deptos_acciones", "deptos_costos"):
+        val_l = out.get(lk)
+        if not isinstance(val_l, list):
+            out[lk] = list(DEFAULT_JARVIS_CONFIG[lk])
+    return out
+
+
+def save_jarvis_config(j_cfg):
+    """Guarda la configuración de JARVIS en config y aplica el nuevo límite de historial."""
+    cfg = get_config()
+    clean = get_jarvis_config({"jarvis_cfg": j_cfg})
+    cfg["jarvis_cfg"] = clean
+    save_config(cfg)
+    if clean["historial_activo"]:
+        purgar_jarvis_historial(conservar_ultimos=clean["historial_max_registros"])
+    return True, "Configuración de JARVIS guardada correctamente."
+
+
+def add_jarvis_mensaje(
+    username,
+    nombre_usuario,
+    departamento,
+    role,
+    content,
+    modelo="",
+    tools=None,
+    origen="chat",
+    max_registros=None,
+):
+    """
+    Guarda un mensaje de JARVIS en `jarvis_historial` y ejecuta auto-purga inmediata
+    para garantizar que nunca se supere `max_registros` en la base de datos.
+    """
+    jcfg = get_jarvis_config()
+    if not jcfg.get("historial_activo", True):
+        return False
+    cap = max(10, min(500, int(max_registros if max_registros is not None else jcfg.get("historial_max_registros", 100))))
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    ts_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    tools_str = json.dumps(list(tools or []), ensure_ascii=False)
+    c.execute(
+        f"""
+        INSERT INTO jarvis_historial (
+            timestamp, username, nombre_usuario, departamento, role, content, modelo, tools_json, origen
+        ) VALUES ({', '.join([ph] * 9)})
+        """,
+        (
+            ts_now,
+            str(username or "").strip(),
+            str(nombre_usuario or "").strip(),
+            str(departamento or "").strip(),
+            str(role or "user").strip(),
+            str(content or "")[:6000],
+            str(modelo or "").strip(),
+            tools_str,
+            str(origen or "chat").strip(),
+        ),
+    )
+    # Auto-purga estricta: conservar solo los últimos `cap` registros globales
+    c.execute(
+        f"DELETE FROM jarvis_historial WHERE id NOT IN (SELECT id FROM (SELECT id FROM jarvis_historial ORDER BY id DESC LIMIT {ph}) AS keep_j)",
+        (cap,),
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def get_jarvis_historial(username=None, limite=50):
+    """Recupera el historial reciente de JARVIS (filtrado por usuario o global para auditoría)."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    lim = max(1, min(500, int(limite or 50)))
+    if username:
+        c.execute(
+            f"SELECT * FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}",
+            (str(username).strip(), lim),
+        )
+    else:
+        c.execute(f"SELECT * FROM jarvis_historial ORDER BY id DESC LIMIT {ph}", (lim,))
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        try:
+            d["tools"] = json.loads(d.get("tools_json") or "[]")
+        except Exception:
+            d["tools"] = []
+        rows.append(d)
+    conn.close()
+    rows.reverse()
+    return rows
+
+
+def get_jarvis_historial_count():
+    """Retorna la cantidad actual de registros almacenados en `jarvis_historial`."""
+    conn, _ = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM jarvis_historial")
+    cnt = int((c.fetchone() or [0])[0] or 0)
+    conn.close()
+    return cnt
+
+
+def purgar_jarvis_historial(conservar_ultimos=0, username=None):
+    """Elimina registros antiguos o todos los registros de `jarvis_historial`."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    keep = max(0, int(conservar_ultimos or 0))
+    if username:
+        if keep == 0:
+            c.execute(f"DELETE FROM jarvis_historial WHERE LOWER(username) = LOWER({ph})", (str(username).strip(),))
+        else:
+            c.execute(
+                f"DELETE FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) AND id NOT IN "
+                f"(SELECT id FROM (SELECT id FROM jarvis_historial WHERE LOWER(username) = LOWER({ph}) ORDER BY id DESC LIMIT {ph}) AS keep_u)",
+                (str(username).strip(), str(username).strip(), keep),
+            )
+    else:
+        if keep == 0:
+            c.execute("DELETE FROM jarvis_historial")
+        else:
+            c.execute(
+                f"DELETE FROM jarvis_historial WHERE id NOT IN "
+                f"(SELECT id FROM (SELECT id FROM jarvis_historial ORDER BY id DESC LIMIT {ph}) AS keep_all)",
+                (keep,),
+            )
+    eliminados = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    return eliminados
+
+
+# ==============================================================================
 # CACHÉ AUTOMÁTICA DE LECTURAS E INVALIDACIÓN EN ESCRITURAS (RENDIMIENTO CLOUD)
 # ==============================================================================
 import functools as _functools
@@ -13293,6 +13483,7 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",
     "save_alertas_voz_config",
     "save_sesion_config",
+    "save_jarvis_config",
 )
 
 

@@ -49,13 +49,14 @@ def _get_gemini_api_key() -> str:
     return key
 
 
-def _get_gemini_model_chain() -> list[str]:
-    """Retorna la cadena de modelos Gemini ordenada (modelo preferido + respaldos)."""
-    pref = ""
-    try:
-        pref = str(st.secrets.get("GEMINI_MODEL", "") or "").strip()
-    except Exception:
-        pref = ""
+def _get_gemini_model_chain(jcfg: dict | None = None) -> list[str]:
+    """Retorna la cadena de modelos Gemini ordenada (config Admin > st.secrets > respaldos)."""
+    pref = str((jcfg or {}).get("modelo_preferido") or "").strip()
+    if not pref or pref == "auto":
+        try:
+            pref = str(st.secrets.get("GEMINI_MODEL", "") or "").strip()
+        except Exception:
+            pref = ""
     if not pref:
         pref = str(os.environ.get("GEMINI_MODEL", "") or "").strip()
 
@@ -125,14 +126,19 @@ def _limpiar_texto_para_voz(texto: str, max_chars: int = 560) -> str:
     return s.strip()
 
 
-def reproducir_voz_jarvis_js(texto_respuesta: str, nonce_id: str, con_chime: bool = True) -> None:
+def reproducir_voz_jarvis_js(texto_respuesta: str, nonce_id: str, con_chime: bool = True, jcfg: dict | None = None) -> None:
     """Reproduce un sutil tono futurista (Web Audio API) y lee la respuesta de JARVIS en español."""
-    texto_limpio = _limpiar_texto_para_voz(texto_respuesta)
+    jc = jcfg or {}
+    max_ch = int(jc.get("voz_max_chars") or 560)
+    rate_v = float(jc.get("voz_velocidad") or 1.03)
+    pitch_v = float(jc.get("voz_tono") or 0.96)
+    chime_on = bool(con_chime and jc.get("voz_chime", True))
+    texto_limpio = _limpiar_texto_para_voz(texto_respuesta, max_chars=max_ch)
     if not texto_limpio:
         return
     txt_js = json.dumps(texto_limpio, ensure_ascii=False)
     nonce_js = json.dumps(str(nonce_id), ensure_ascii=False)
-    chime_js = "true" if con_chime else "false"
+    chime_js = "true" if chime_on else "false"
     components.html(f"""
     <script>
     (function() {{
@@ -176,8 +182,8 @@ def reproducir_voz_jarvis_js(texto_respuesta: str, nonce_id: str, con_chime: boo
                         synth.cancel();
                         var u = new SpeechSynthesisUtterance({txt_js});
                         u.lang = "es-ES";
-                        u.rate = 1.03;
-                        u.pitch = 0.96;
+                        u.rate = {rate_v:.2f};
+                        u.pitch = {pitch_v:.2f};
                         u.volume = 1.0;
                         var voices = synth.getVoices() || [];
                         var pref = voices.find(function(v) {{
@@ -215,6 +221,99 @@ def detener_voz_jarvis_js(nonce_id: str) -> None:
 # ==============================================================================
 # 2. DEFINICIÓN DE HERRAMIENTAS (FUNCTION CALLING) CONECTADAS A BD EN VIVO
 # ==============================================================================
+
+
+
+RUTAS_NAVEGACION_PORTAL = {
+    "inicio": "🧭 Empieza aquí",
+    "pantalla de inicio": "🧭 Empieza aquí",
+    "home": "🧭 Empieza aquí",
+    "jarvis": "💠 JARVIS",
+    "registro": "📝 Registro de Solicitudes",
+    "solicitudes": "📝 Registro de Solicitudes",
+    "tickets": "📝 Registro de Solicitudes",
+    "visor de solicitudes": "📋 Visor de Solicitudes",
+    "historial de tickets": "📋 Visor de Solicitudes",
+    "fallas": "🔍 Análisis de Fallas",
+    "analisis de fallas": "🔍 Análisis de Fallas",
+    "rca": "🔍 Análisis de Fallas",
+    "plan": "🗓️ Plan de Mantenimiento",
+    "plan de mantenimiento": "🗓️ Plan de Mantenimiento",
+    "preventivo": "🗓️ Plan de Mantenimiento",
+    "cumplimiento": "✅ Visor Cumplimiento Prev.",
+    "pmp": "✅ Visor Cumplimiento Prev.",
+    "resultados": "📊 Visor de Resultados",
+    "kpis": "📊 Visor de Resultados",
+    "monitorizacion": "📡 Monitorización en Vivo",
+    "iot": "📡 Monitorización en Vivo",
+    "balizas": "📡 Monitorización en Vivo",
+    "sensores": "📡 Monitorización en Vivo",
+    "alarmas": "🚨 Centro de Alarmas",
+    "centro de alarmas": "🚨 Centro de Alarmas",
+    "repuestos": "🤖 Centro de Autonomía",
+    "almacen": "🤖 Centro de Autonomía",
+    "qr": "🤖 Centro de Autonomía",
+    "osmosis": "💧 KPIs Ósmosis BWT",
+    "bwt": "💧 KPIs Ósmosis BWT",
+    "quimico": "🧪 Control Químico (Hydro + Dose)",
+    "agua": "🧪 Control Químico (Hydro + Dose)",
+    "personal": "👷 Control de Personal",
+    "tecnicos": "👷 Control de Personal",
+    "costos": "💰 Control de Costos",
+    "presupuesto": "💰 Control de Costos",
+    "maquinas": "🏭 Control de Máquinas",
+    "equipos": "🏭 Control de Máquinas",
+    "herramientas": "🧰 Control de Herramientas",
+    "panol": "🧰 Control de Herramientas",
+    "sede": "🏢 Control por Sede",
+    "sedes": "🏢 Control por Sede",
+    "inspeccion": "📋 Inspección de Equipos",
+    "checklists": "📋 Inspección de Equipos",
+    "alertas por voz": "🔊 Alertas por Voz",
+    "voz": "🔊 Alertas por Voz",
+}
+
+
+def usuario_puede_usar_jarvis(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
+    if is_admin:
+        return True
+    deptos = jcfg.get("deptos_habilitados") or ["TODOS"]
+    if "TODOS" in deptos:
+        return True
+    d_u = ((user or {}).get("departamento") or "").strip().lower()
+    return any(str(x).strip().lower() == d_u for x in deptos)
+
+
+def usuario_puede_acciones_jarvis(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
+    if is_admin:
+        return True
+    deptos = jcfg.get("deptos_acciones") or ["Mantenimiento"]
+    if "TODOS" in deptos:
+        return True
+    d_u = ((user or {}).get("departamento") or "").strip().lower()
+    return any(str(x).strip().lower() == d_u for x in deptos)
+
+
+def usuario_puede_costos_jarvis(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
+    if is_admin:
+        return True
+    deptos = jcfg.get("deptos_costos") or ["Mantenimiento"]
+    if "TODOS" in deptos:
+        return True
+    d_u = ((user or {}).get("departamento") or "").strip().lower()
+    return any(str(x).strip().lower() == d_u for x in deptos)
+
+
+def _resolver_destino_navegacion(texto_dest: str) -> str | None:
+    import unicodedata
+    raw = str(texto_dest or "").strip().lower()
+    norm = "".join(c for c in unicodedata.normalize("NFD", raw) if unicodedata.category(c) != "Mn")
+    if norm in RUTAS_NAVEGACION_PORTAL:
+        return RUTAS_NAVEGACION_PORTAL[norm]
+    for k, target in RUTAS_NAVEGACION_PORTAL.items():
+        if k in norm or norm in k:
+            return target
+    return None
 
 
 def _resolver_equipo_catalogo(cfg: dict, equipo_q: str, area_q: str = "", codigo_q: str = "") -> dict:
@@ -257,7 +356,7 @@ def _resolver_equipo_catalogo(cfg: dict, equipo_q: str, area_q: str = "", codigo
     }
 
 
-def _build_tool_declarations(puede_ver_costos: bool) -> list[dict]:
+def _build_tool_declarations(puede_ver_costos: bool, puede_acciones: bool = True) -> list[dict]:
     """Declara las herramientas disponibles para Gemini respetando permisos del usuario."""
     decls = [
         {
@@ -503,7 +602,84 @@ def _build_tool_declarations(puede_ver_costos: bool) -> list[dict]:
             },
         },
 
+        {
+            "name": "navegar_o_controlar_portal",
+            "description": (
+                "Navega a una pestaña del portal o controla la interfaz cuando el usuario lo pide por voz o chat "
+                "(ej. 'abre Monitorización en Vivo', 'llévame al Plan de Mantenimiento', 'activa Modo Taller', 'muestra el menú', 'abre Excel')."
+            ),
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "accion": {
+                        "type": "STRING",
+                        "description": "Tipo de control: 'navegar', 'activar_taller', 'desactivar_taller' o 'abrir_excel'.",
+                    },
+                    "destino": {
+                        "type": "STRING",
+                        "description": "Solo si accion='navegar': nombre de la pestaña destino (ej. 'Monitorización en Vivo', 'Plan de Mantenimiento', 'Tickets', 'Costos', 'Máquinas', 'Inicio', 'Inspección', 'Alarmas').",
+                    },
+                },
+                "required": ["accion"],
+            },
+        },
     ]
+
+    if puede_acciones:
+        decls.extend([
+            {
+                "name": "preparar_reasignacion_ticket",
+                "description": (
+                    "Prepara un borrador para reasignar el técnico o cambiar la prioridad de un ticket abierto "
+                    "(ej. 'asigna el TKT-005 a Luis con prioridad Alta'). Requiere confirmación en 1 clic."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "codigo": {"type": "STRING", "description": "Código del ticket abierto (ej. 'TKT-005')."},
+                        "tecnico_asignado": {"type": "STRING", "description": "Opcional: nuevo técnico asignado."},
+                        "prioridad": {"type": "STRING", "description": "Opcional: 'Crítica', 'Alta', 'Media' o 'Baja'."},
+                    },
+                    "required": ["codigo"],
+                },
+            },
+            {
+                "name": "preparar_registro_horometro",
+                "description": (
+                    "Prepara un borrador para registrar una nueva lectura de horómetro o contador de uso en una máquina "
+                    "(ej. 'registra 1450 horas en la Caldera 1'). Requiere confirmación en 1 clic."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "equipo": {"type": "STRING", "description": "Nombre o código del equipo."},
+                        "nueva_lectura": {"type": "NUMBER", "description": "Valor numérico de la lectura actual."},
+                        "unidad": {"type": "STRING", "description": "Opcional: 'hrs', 'km', 'ciclos' o 'golpes' (por defecto 'hrs')."},
+                        "observaciones": {"type": "STRING", "description": "Opcional: nota de la lectura."},
+                    },
+                    "required": ["equipo", "nueva_lectura"],
+                },
+            },
+            {
+                "name": "preparar_cierre_ticket",
+                "description": (
+                    "Prepara un borrador para cerrar un ticket abierto registrando la acción tomada, tipo de tarea, "
+                    "tipo de falla y tiempo total invertido. Requiere confirmación en 1 clic."
+                ),
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "codigo": {"type": "STRING", "description": "Código del ticket abierto (ej. 'TKT-005')."},
+                        "accion_tomada": {"type": "STRING", "description": "Trabajo realizado para resolver el problema."},
+                        "tiempo_horas": {"type": "NUMBER", "description": "Duración en horas decimales (ej. 1.5 para 1h 30m)."},
+                        "tipo_tarea": {"type": "STRING", "description": "'Correctivo', 'Preventivo' o 'Mejora' (por defecto 'Correctivo')."},
+                        "tipo_falla": {"type": "STRING", "description": "Tipo de falla (ej. 'Mecánica', 'Eléctrica', 'Neumática', 'Instrumentación', 'Operación', 'N/A')."},
+                        "tecnico": {"type": "STRING", "description": "Opcional: nombre del técnico que ejecutó el cierre."},
+                    },
+                    "required": ["codigo", "accion_tomada"],
+                },
+            },
+        ])
 
     if puede_ver_costos:
         decls.append({
@@ -1316,6 +1492,100 @@ def _ejecutar_herramienta(
                 "instruccion": "Resume los 5 Porqués y la causa raíz al usuario e indícale que revise y pulse 'Confirmar y Guardar 5 Porqués (RCA)' en la tarjeta inferior.",
             }
 
+        if fn_name == "navegar_o_controlar_portal":
+            acc = str(args.get("accion") or "navegar").strip().lower()
+            dest = str(args.get("destino") or "").strip()
+            if acc == "activar_taller":
+                if isinstance(pending_actions, dict):
+                    pending_actions["nav"] = {"accion": "activar_taller"}
+                return {"estado": "OK", "mensaje": "Activando Modo Pantalla Taller."}
+            if acc == "desactivar_taller":
+                if isinstance(pending_actions, dict):
+                    pending_actions["nav"] = {"accion": "desactivar_taller"}
+                return {"estado": "OK", "mensaje": "Mostrando menú lateral (saliendo de Modo Pantalla Taller)."}
+            if acc == "abrir_excel":
+                if not is_admin:
+                    return {"error": "El Centro de Exportación Excel está reservado para Administradores."}
+                if isinstance(pending_actions, dict):
+                    pending_actions["nav"] = {"accion": "abrir_excel"}
+                return {"estado": "OK", "mensaje": "Abriendo el Centro de Exportación Excel."}
+            sec_dest = _resolver_destino_navegacion(dest)
+            if not sec_dest:
+                return {"error": f"No reconocí la pestaña '{dest}'. Indica un módulo válido como Monitorización, Plan de Mantenimiento, Tickets, Costos, Máquinas o Inicio."}
+            if isinstance(pending_actions, dict):
+                pending_actions["nav"] = {"accion": "navegar", "destino": sec_dest}
+            return {"estado": "OK", "destino": sec_dest, "mensaje": f"Navegando hacia {sec_dest}."}
+
+        if fn_name == "preparar_reasignacion_ticket":
+            cod_r = str(args.get("codigo") or "").strip().upper()
+            ab_match = next((t for t in db.get_tickets("Abierto") if str(t.get("codigo") or "").upper() == cod_r), None)
+            if not ab_match:
+                return {"error": f"No encontré el ticket abierto '{cod_r}'."}
+            borr_re = {
+                "codigo": ab_match["codigo"],
+                "equipo": ab_match.get("equipo", ""),
+                "area": ab_match.get("area", ""),
+                "tecnico_actual": ab_match.get("tecnico_asignado") or "Sin asignar",
+                "prioridad_actual": ab_match.get("prioridad") or "Media",
+                "tecnico_nuevo": str(args.get("tecnico_asignado") or "").strip() or (ab_match.get("tecnico_asignado") or ""),
+                "prioridad_nueva": str(args.get("prioridad") or "").strip() or (ab_match.get("prioridad") or "Media"),
+            }
+            if isinstance(pending_actions, dict):
+                pending_actions["reasignar"] = borr_re
+            return {"estado": "BORRADOR_REASIGNACION_LISTO", "borrador": borr_re}
+
+        if fn_name == "preparar_registro_horometro":
+            eq_raw = str(args.get("equipo") or "").strip()
+            val_raw = float(args.get("nueva_lectura") or 0.0)
+            if not eq_raw or val_raw <= 0:
+                return {"error": "Indica un equipo y una lectura numérica mayor a 0."}
+            res_eq = _resolver_equipo_catalogo(cfg, eq_raw)
+            fichas = db.get_all_equipos_fichas()
+            ekey = db.make_equipo_ficha_key(res_eq["area"], res_eq["equipo"], res_eq["codigo_equipo"])
+            fi = fichas.get(ekey) or {}
+            borr_h = {
+                "area": res_eq["area"],
+                "sala": res_eq["sala"],
+                "equipo": res_eq["equipo"],
+                "codigo_equipo": res_eq["codigo_equipo"],
+                "lectura_anterior": float(fi.get("lectura_uso_actual") or 0.0),
+                "nueva_lectura": round(val_raw, 2),
+                "unidad": str(args.get("unidad") or fi.get("unidad_uso") or "hrs").strip(),
+                "observaciones": str(args.get("observaciones") or "Lectura dictada a JARVIS").strip(),
+                "tecnico": (user or {}).get("name") or "Mantenimiento",
+            }
+            if isinstance(pending_actions, dict):
+                pending_actions["horometro"] = borr_h
+            return {"estado": "BORRADOR_HOROMETRO_LISTO", "borrador": borr_h}
+
+        if fn_name == "preparar_cierre_ticket":
+            cod_c = str(args.get("codigo") or "").strip().upper()
+            acc_c = str(args.get("accion_tomada") or "").strip()
+            ab_match = next((t for t in db.get_tickets("Abierto") if str(t.get("codigo") or "").upper() == cod_c), None)
+            if not ab_match:
+                return {"error": f"No encontré el ticket abierto '{cod_c}' para cerrar."}
+            hrs_c = max(0.1, float(args.get("tiempo_horas") or 1.0))
+            h_int = int(hrs_c)
+            m_int = int(round((hrs_c - h_int) * 60))
+            borr_c = {
+                "codigo": ab_match["codigo"],
+                "anio": str(ab_match.get("anio") or anio_actual),
+                "mes": ab_match.get("mes") or mes_actual,
+                "area": ab_match.get("area", ""),
+                "sala": ab_match.get("sala", "Planta"),
+                "equipo": ab_match.get("equipo", ""),
+                "codigo_equipo": ab_match.get("codigo_equipo", ""),
+                "tipo": str(args.get("tipo_tarea") or ab_match.get("tipo_tarea") or "Correctivo").strip(),
+                "tipo_falla": str(args.get("tipo_falla") or "Mecánica").strip(),
+                "tecnico": str(args.get("tecnico") or ab_match.get("tecnico_asignado") or ((user or {}).get("name") or "Mantenimiento")).strip(),
+                "accion_tomada": acc_c,
+                "tiempo_horas": round(hrs_c, 2),
+                "tiempo_total": f"{h_int}h {m_int}m",
+            }
+            if isinstance(pending_actions, dict):
+                pending_actions["cierre"] = borr_c
+            return {"estado": "BORRADOR_CIERRE_LISTO", "borrador": borr_c}
+
         return {"error": f"Herramienta '{fn_name}' no reconocida."}
     except Exception as exc:
         return {"error": f"No se pudo consultar {fn_name}: {exc}"}
@@ -1394,6 +1664,8 @@ def ejecutar_turno_jarvis(
     doc_bytes: bytes | None = None,
     doc_mime: str = "application/pdf",
     doc_name: str = "",
+    jcfg: dict | None = None,
+    puede_acciones: bool = True,
 ) -> dict:
     """
     Ejecuta un turno completo de conversación con JARVIS usando Gemini + Function Calling.
@@ -1409,9 +1681,9 @@ def ejecutar_turno_jarvis(
             "error": "No se encontró `GEMINI_API_KEY` en `st.secrets`.",
         }
 
-    models_chain = _get_gemini_model_chain()
+    models_chain = _get_gemini_model_chain(jcfg)
     sys_inst = _construir_system_instruction(user, sede_activa, multi_sede_activo, puede_ver_costos)
-    tool_decls = _build_tool_declarations(puede_ver_costos)
+    tool_decls = _build_tool_declarations(puede_ver_costos, puede_acciones=puede_acciones)
 
     # Construir historial reciente (últimos 8 mensajes para agilidad y bajo costo de tokens)
     contents = []
@@ -1762,6 +2034,284 @@ def render_jarvis_home_strip(
                 st.rerun()
 
 
+
+def _aplicar_pending_actions(p_acts: dict) -> bool:
+    """Guarda borradores en session_state y ejecuta navegación/control inmediato si aplica. Retorna True si navegó."""
+    if not isinstance(p_acts, dict):
+        return False
+    for k_b, ss_k in [
+        ("ticket", "jarvis_pending_ticket"),
+        ("rca", "jarvis_pending_rca"),
+        ("reasignar", "jarvis_pending_reasignar"),
+        ("horometro", "jarvis_pending_horometro"),
+        ("cierre", "jarvis_pending_cierre"),
+    ]:
+        if p_acts.get(k_b):
+            st.session_state[ss_k] = p_acts[k_b]
+    nav = p_acts.get("nav")
+    if isinstance(nav, dict):
+        acc = nav.get("accion")
+        if acc == "navegar" and nav.get("destino"):
+            st.session_state.seccion_activa = nav["destino"]
+            return True
+        if acc == "activar_taller":
+            st.session_state["modo_pantalla_taller"] = True
+            return True
+        if acc == "desactivar_taller":
+            st.session_state["modo_pantalla_taller"] = False
+            return True
+        if acc == "abrir_excel":
+            st.session_state["jarvis_open_excel_req"] = True
+            return True
+    return False
+
+
+def _persistir_par_mensajes(db, user: dict, pregunta: str, respuesta: str, modelo: str, tools: list, origen: str = "chat"):
+    """Persiste el par pregunta/respuesta en jarvis_historial (con auto-purga estricta al límite configurado)."""
+    try:
+        u_name = (user or {}).get("username") or ""
+        n_usr = (user or {}).get("name") or ""
+        dep = (user or {}).get("departamento") or ""
+        db.add_jarvis_mensaje(u_name, n_usr, dep, "user", pregunta, modelo="", tools=[], origen=origen)
+        db.add_jarvis_mensaje(u_name, n_usr, dep, "assistant", respuesta, modelo=modelo, tools=tools, origen=origen)
+    except Exception:
+        pass
+
+
+def _render_tarjetas_confirmacion_extra(db, logic, user: dict, voz_activa: bool, jcfg: dict, key_prefix: str = "jt") -> None:
+    """Renderiza tarjetas de confirmación 1-clic para Reasignar Ticket, Horómetro y Cierre de Ticket."""
+    # A. Reasignación de ticket
+    pend_re = st.session_state.get("jarvis_pending_reasignar")
+    if pend_re:
+        with st.container(border=True):
+            st.markdown(f"### 🔄 Borrador de Reasignación — `{pend_re.get('codigo', '')}` ({pend_re.get('equipo', '')})")
+            tecs_act = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+            opts_t = [""] + tecs_act
+            if pend_re.get("tecnico_nuevo") and pend_re["tecnico_nuevo"] not in opts_t:
+                opts_t.append(pend_re["tecnico_nuevo"])
+            c1, c2 = st.columns(2)
+            sel_t = c1.selectbox(
+                "Nuevo Técnico Asignado",
+                opts_t,
+                index=opts_t.index(pend_re.get("tecnico_nuevo", "")) if pend_re.get("tecnico_nuevo", "") in opts_t else 0,
+                format_func=lambda x: "Sin asignar" if x == "" else x,
+                key=f"{key_prefix}_re_tec",
+            )
+            prios_l = list(db.PRIORIDADES_TICKET)
+            sel_p = c2.selectbox(
+                "Nueva Prioridad",
+                prios_l,
+                index=prios_l.index(pend_re.get("prioridad_nueva", "Media")) if pend_re.get("prioridad_nueva") in prios_l else 2,
+                key=f"{key_prefix}_re_prio",
+            )
+            b1, b2 = st.columns([1.4, 0.8])
+            if b1.button("✅ Confirmar Reasignación", type="primary", use_container_width=True, key=f"{key_prefix}_re_ok"):
+                ok_u, msg_u = db.update_ticket_asignacion(pend_re["codigo"], tecnico_asignado=sel_t, prioridad=sel_p)
+                if ok_u:
+                    st.session_state.pop("jarvis_pending_reasignar", None)
+                    st.session_state["jarvis_action_feedback"] = f"✅ {msg_u}"
+                    if voz_activa:
+                        st.session_state["jarvis_speak_pending"] = {
+                            "texto": f"Confirmado. Ticket {pend_re['codigo'].replace('-', ' ')} reasignado correctamente.",
+                            "nonce": f"jre_{pend_re['codigo']}_{datetime.now().strftime('%H%M%S%f')}",
+                        }
+                    st.rerun()
+                else:
+                    st.error(msg_u)
+            if b2.button("❌ Descartar", use_container_width=True, key=f"{key_prefix}_re_no"):
+                st.session_state.pop("jarvis_pending_reasignar", None)
+                st.rerun()
+
+    # B. Registro de horómetro / contador de uso
+    pend_h = st.session_state.get("jarvis_pending_horometro")
+    if pend_h:
+        with st.container(border=True):
+            st.markdown(f"### ⏱️ Borrador de Lectura de Horómetro — `{pend_h.get('equipo', '')}`")
+            st.caption(f"Lectura anterior registrada: **{pend_h.get('lectura_anterior', 0)} {pend_h.get('unidad', 'hrs')}**")
+            h1, h2, h3 = st.columns([1.2, 0.9, 1.5])
+            val_h = h1.number_input("Nueva Lectura *", min_value=0.0, value=float(pend_h.get("nueva_lectura", 0.0)), step=1.0, key=f"{key_prefix}_hor_val")
+            u_opts = list(db.UNIDADES_USO_MAQUINA) if hasattr(db, "UNIDADES_USO_MAQUINA") else ["hrs", "km", "ciclos", "golpes"]
+            u_cur = pend_h.get("unidad", "hrs")
+            sel_u = h2.selectbox("Unidad", u_opts, index=u_opts.index(u_cur) if u_cur in u_opts else 0, key=f"{key_prefix}_hor_u")
+            obs_h = h3.text_input("Observaciones", value=pend_h.get("observaciones", ""), key=f"{key_prefix}_hor_obs")
+            b1, b2 = st.columns([1.4, 0.8])
+            if b1.button("✅ Confirmar y Registrar Lectura", type="primary", use_container_width=True, key=f"{key_prefix}_hor_ok"):
+                res_h = db.registrar_lectura_uso_maquina(
+                    area=pend_h.get("area", ""),
+                    equipo=pend_h.get("equipo", ""),
+                    codigo_equipo=pend_h.get("codigo_equipo", ""),
+                    nueva_lectura=val_h,
+                    unidad=sel_u,
+                    tecnico=(user or {}).get("name") or pend_h.get("tecnico", ""),
+                    observaciones=obs_h,
+                    sala=pend_h.get("sala", ""),
+                )
+                ok_h = res_h[0] if isinstance(res_h, tuple) else True
+                msg_h = res_h[1] if isinstance(res_h, tuple) else f"Lectura {val_h:g} {sel_u} registrada en {pend_h.get('equipo', '')}."
+                if ok_h:
+                    st.session_state.pop("jarvis_pending_horometro", None)
+                    st.session_state["jarvis_action_feedback"] = f"✅ {msg_h}"
+                    if voz_activa:
+                        st.session_state["jarvis_speak_pending"] = {
+                            "texto": f"Lectura de {val_h:g} {sel_u} registrada para {pend_h.get('equipo', '')}.",
+                            "nonce": f"jhor_{datetime.now().strftime('%H%M%S%f')}",
+                        }
+                    st.rerun()
+                else:
+                    st.error(str(msg_h))
+            if b2.button("❌ Descartar", use_container_width=True, key=f"{key_prefix}_hor_no"):
+                st.session_state.pop("jarvis_pending_horometro", None)
+                st.rerun()
+
+    # C. Cierre de ticket
+    pend_c = st.session_state.get("jarvis_pending_cierre")
+    if pend_c:
+        with st.container(border=True):
+            st.markdown(f"### ✅ Borrador de Cierre de Ticket — `{pend_c.get('codigo', '')}` ({pend_c.get('equipo', '')})")
+            c1, c2, c3, c4 = st.columns([1.0, 1.1, 1.1, 0.9])
+            tipos_l = ["Correctivo", "Preventivo", "Mejora"]
+            sel_tp = c1.selectbox("Tipo Tarea", tipos_l, index=tipos_l.index(pend_c.get("tipo", "Correctivo")) if pend_c.get("tipo") in tipos_l else 0, key=f"{key_prefix}_cl_tp")
+            sel_fl = c2.text_input("Tipo de Falla", value=pend_c.get("tipo_falla", "Mecánica"), key=f"{key_prefix}_cl_fl")
+            sel_tc = c3.text_input("Técnico Ejecutor", value=pend_c.get("tecnico", ""), key=f"{key_prefix}_cl_tc")
+            hrs_v = c4.number_input("Tiempo (hrs)", min_value=0.1, max_value=72.0, value=float(pend_c.get("tiempo_horas", 1.0)), step=0.25, key=f"{key_prefix}_cl_hr")
+            acc_v = st.text_area("Acción Tomada *", value=pend_c.get("accion_tomada", ""), height=75, key=f"{key_prefix}_cl_acc")
+            b1, b2 = st.columns([1.4, 0.8])
+            if b1.button("✅ Confirmar y Cerrar Ticket", type="primary", use_container_width=True, key=f"{key_prefix}_cl_ok"):
+                if not acc_v.strip():
+                    st.error("Indica la acción tomada para cerrar el ticket.")
+                else:
+                    hi = int(hrs_v)
+                    mi = int(round((hrs_v - hi) * 60))
+                    now_c = datetime.now()
+                    db.close_ticket({
+                        "codigo": pend_c["codigo"],
+                        "anio": pend_c.get("anio", str(now_c.year)),
+                        "mes": pend_c.get("mes", logic.NOMBRES_MESES[now_c.month - 1]),
+                        "area": pend_c.get("area", ""),
+                        "sala": pend_c.get("sala", "Planta"),
+                        "equipo": pend_c.get("equipo", ""),
+                        "codigoEquipo": pend_c.get("codigo_equipo", ""),
+                        "tipo": sel_tp,
+                        "tipoFalla": sel_fl.strip() or "N/A",
+                        "tecnico": sel_tc.strip() or ((user or {}).get("name") or "Mantenimiento"),
+                        "accionTomada": acc_v.strip(),
+                        "horaInicio": "",
+                        "horaFin": now_c.strftime("%I:%M %p").lstrip("0"),
+                        "tiempoTotal": f"{hi}h {mi}m",
+                    }, float(hrs_v))
+                    st.session_state.pop("jarvis_pending_cierre", None)
+                    st.session_state["jarvis_action_feedback"] = f"✅ Ticket **{pend_c['codigo']}** cerrado correctamente ({hi}h {mi}m)."
+                    if voz_activa:
+                        st.session_state["jarvis_speak_pending"] = {
+                            "texto": f"Confirmado. Ticket {pend_c['codigo'].replace('-', ' ')} cerrado exitosamente.",
+                            "nonce": f"jcl_{pend_c['codigo']}_{datetime.now().strftime('%H%M%S%f')}",
+                        }
+                    st.rerun()
+            if b2.button("❌ Descartar", use_container_width=True, key=f"{key_prefix}_cl_no"):
+                st.session_state.pop("jarvis_pending_cierre", None)
+                st.rerun()
+
+
+def _render_jarvis_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
+    """Panel de Configuración y Auditoría de JARVIS (solo Administradores)."""
+    hist_cnt = db.get_jarvis_historial_count()
+    hist_cap = int(jcfg.get("historial_max_registros", 100))
+    deptos_all = ["TODOS"] + list(cfg.get("departamentos") or [])
+
+    with st.expander(f"⚙️ Configuración de JARVIS e Historial Auditable (Admin • {hist_cnt}/{hist_cap} msgs en BD)", expanded=False):
+        if st.session_state.get("jarvis_cfg_msg"):
+            st.success(st.session_state.pop("jarvis_cfg_msg"))
+
+        t_cfg, t_aud = st.tabs(["🎛️ Parámetros, Voz y Permisos", f"💾 Historial y Auto-Purga ({hist_cnt}/{hist_cap})"])
+
+        with t_cfg:
+            mc1, mc2 = st.columns([1.4, 1.4])
+            mod_opts = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "auto"]
+            cur_mod = jcfg.get("modelo_preferido", "gemini-3.8-flash")
+            if cur_mod not in mod_opts:
+                mod_opts.insert(0, cur_mod)
+            sel_mod = mc1.selectbox("🧠 Modelo Gemini Preferido", mod_opts, index=mod_opts.index(cur_mod), key="jcfg_mod")
+            chk_taller = mc2.checkbox(
+                "📺 Encender 'JARVIS Siempre Activo' automáticamente en Modo Taller",
+                value=bool(jcfg.get("modo_taller_siempre_activo", False)),
+                key="jcfg_taller_auto",
+            )
+
+            vc1, vc2, vc3, vc4 = st.columns(4)
+            v_vel = vc1.slider("Velocidad Voz", 0.80, 1.30, float(jcfg.get("voz_velocidad", 1.03)), 0.02, key="jcfg_vel")
+            v_ton = vc2.slider("Tono Voz", 0.80, 1.20, float(jcfg.get("voz_tono", 0.96)), 0.02, key="jcfg_ton")
+            v_max = vc3.number_input("Máx. caracteres voz", 200, 1200, int(jcfg.get("voz_max_chars", 560)), 40, key="jcfg_vmax")
+            v_chm = vc4.checkbox("🔔 Sonido Chime", value=bool(jcfg.get("voz_chime", True)), key="jcfg_chm")
+
+            st.markdown("**🔐 Permisos por Departamento (Administradores siempre tienen acceso total)**")
+            pc1, pc2, pc3 = st.columns(3)
+            d_hab = pc1.multiselect("Pueden usar JARVIS", deptos_all, default=[x for x in (jcfg.get("deptos_habilitados") or ["TODOS"]) if x in deptos_all] or ["TODOS"], key="jcfg_dhab")
+            d_acc = pc2.multiselect("Pueden ejecutar acciones (Tickets/RCA/Horóm.)", deptos_all, default=[x for x in (jcfg.get("deptos_acciones") or ["Mantenimiento"]) if x in deptos_all], key="jcfg_dacc")
+            d_cos = pc3.multiselect("Pueden consultar Costos/Presupuesto", deptos_all, default=[x for x in (jcfg.get("deptos_costos") or ["Mantenimiento"]) if x in deptos_all], key="jcfg_dcos")
+
+            st.markdown("**💾 Límite Estricto de Memoria Persistente en Base de Datos**")
+            hc1, hc2 = st.columns([1.2, 1.4])
+            h_on = hc1.checkbox("Guardar conversaciones en BD (persistente al recargar)", value=bool(jcfg.get("historial_activo", True)), key="jcfg_hon")
+            h_cap = hc2.number_input(
+                "Límite máximo de mensajes en BD (auto-borra los más antiguos al superarlo)",
+                min_value=10, max_value=500, value=hist_cap, step=10,
+                help="Cada vez que entra un mensaje nuevo, se borran automáticamente los más antiguos por encima de este tope para no consumir espacio en la nube.",
+                key="jcfg_hcap",
+            )
+
+            if st.button("💾 Guardar Configuración de JARVIS", type="primary", use_container_width=True, key="btn_save_jcfg"):
+                db.save_jarvis_config({
+                    "modelo_preferido": sel_mod,
+                    "voz_velocidad": float(v_vel),
+                    "voz_tono": float(v_ton),
+                    "voz_chime": bool(v_chm),
+                    "voz_max_chars": int(v_max),
+                    "modo_taller_siempre_activo": bool(chk_taller),
+                    "deptos_habilitados": d_hab or ["TODOS"],
+                    "deptos_acciones": d_acc,
+                    "deptos_costos": d_cos,
+                    "historial_activo": bool(h_on),
+                    "historial_max_registros": int(h_cap),
+                })
+                st.session_state["jarvis_cfg_msg"] = f"✅ Configuración guardada (límite de historial ajustado a {int(h_cap)} mensajes con auto-purga)."
+                st.rerun()
+
+        with t_aud:
+            st.caption(
+                f"Almacenamiento actual: **{hist_cnt} de {hist_cap} mensajes permitidos**. "
+                "Cuando se alcance el límite, los mensajes más antiguos se eliminan automáticamente."
+            )
+            st.progress(min(1.0, hist_cnt / max(1, hist_cap)))
+            pa1, pa2 = st.columns(2)
+            if pa1.button("🧹 Purgar Historial (Conservar últimos 20)", use_container_width=True, key="btn_j_purge_20"):
+                el = db.purgar_jarvis_historial(conservar_ultimos=20)
+                st.session_state["jarvis_cfg_msg"] = f"🧹 Se eliminaron {el} registros antiguos de JARVIS."
+                st.rerun()
+            if pa2.button("🗑️ Vaciar Todo el Historial de JARVIS", use_container_width=True, key="btn_j_purge_all"):
+                el = db.purgar_jarvis_historial(conservar_ultimos=0)
+                st.session_state["jarvis_messages"] = []
+                st.session_state["jarvis_cfg_msg"] = f"🗑️ Historial de JARVIS vaciado ({el} registros eliminados)."
+                st.rerun()
+
+            hist_aud = db.get_jarvis_historial(username=None, limite=30)
+            if hist_aud:
+                import pandas as _pd_j
+                df_aud = _pd_j.DataFrame([
+                    {
+                        "Fecha / Hora": h.get("timestamp", ""),
+                        "Usuario": h.get("nombre_usuario") or h.get("username", ""),
+                        "Depto.": h.get("departamento", ""),
+                        "Origen": h.get("origen", "chat"),
+                        "Rol": "JARVIS" if h.get("role") == "assistant" else "Usuario",
+                        "Mensaje": (h.get("content") or "")[:110],
+                    }
+                    for h in reversed(hist_aud)
+                ])
+                st.dataframe(df_aud, use_container_width=True, hide_index=True, height=240)
+            else:
+                st.info("No hay conversaciones guardadas en el historial de JARVIS.")
+
+
 def render_jarvis_tab(
     db,
     logic,
@@ -1775,12 +2325,33 @@ def render_jarvis_tab(
     _inject_jarvis_css()
     user = user or {}
     cfg = db.get_config()
+    jcfg = db.get_jarvis_config(cfg)
     areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
-    puede_ver_costos = bool(is_admin or (user.get("departamento") or "").strip().lower() == "mantenimiento")
+    if not usuario_puede_usar_jarvis(user, jcfg, is_admin=is_admin):
+        st.warning("🔒 El acceso a **JARVIS** no está habilitado para tu departamento. Solicítalo al Administrador.")
+        return
+    puede_ver_costos = usuario_puede_costos_jarvis(user, jcfg, is_admin=is_admin)
+    puede_acciones = usuario_puede_acciones_jarvis(user, jcfg, is_admin=is_admin)
 
     api_key = _get_gemini_api_key()
     api_conectada = bool(api_key)
-    models_chain = _get_gemini_model_chain()
+    models_chain = _get_gemini_model_chain(jcfg)
+
+    # Cargar historial persistente del usuario una vez por sesión (si está activo en config)
+    u_key_hist = (user.get("username") or "").strip().lower()
+    if jcfg.get("historial_activo", True) and st.session_state.get("jarvis_hist_loaded_user") != u_key_hist:
+        st.session_state["jarvis_hist_loaded_user"] = u_key_hist
+        prev_db = db.get_jarvis_historial(username=u_key_hist, limite=30)
+        if prev_db and not st.session_state.get("jarvis_messages"):
+            st.session_state["jarvis_messages"] = [
+                {
+                    "role": r.get("role", "assistant"),
+                    "content": r.get("content", ""),
+                    "tools": r.get("tools") or [],
+                    "modelo": r.get("modelo", ""),
+                }
+                for r in prev_db
+            ]
 
     # Pulso rápido en vivo para color del núcleo JARVIS
     abiertos_j = [t for t in db.get_tickets("Abierto") if areas_filtro is None or t.get("area") in areas_filtro]
@@ -1835,6 +2406,9 @@ def render_jarvis_tab(
         </div>
     </div>
     """, unsafe_allow_html=True)
+
+    if is_admin:
+        _render_jarvis_admin_config_panel(db, cfg, jcfg)
 
     # Controles superiores de voz y sesión de chat
     st.session_state.setdefault("jarvis_voz_out", True)
@@ -2071,7 +2645,7 @@ def render_jarvis_tab(
     # Reproducir voz pendiente si aplica
     speak_p = st.session_state.pop("jarvis_speak_pending", None)
     if speak_p and voz_activa:
-        reproducir_voz_jarvis_js(speak_p["texto"], speak_p["nonce"], con_chime=True)
+        reproducir_voz_jarvis_js(speak_p["texto"], speak_p["nonce"], con_chime=True, jcfg=jcfg)
 
     # --- TARJETAS DE CONFIRMACIÓN FASE 2 (TICKET Y 5 PORQUÉS RCA) ---
     if st.session_state.get("jarvis_action_feedback"):
@@ -2223,6 +2797,8 @@ def render_jarvis_tab(
                 st.session_state.pop("jarvis_pending_rca", None)
                 st.rerun()
 
+    _render_tarjetas_confirmacion_extra(db, logic, user, voz_activa, jcfg, key_prefix="jtab")
+
     # --- CAPTURA DE INPUT (COLA DE BOTÓN, VOZ O CHAT INPUT) ---
     queued_prompt = st.session_state.pop("jarvis_queued_prompt", None)
     typed_prompt = st.chat_input(
@@ -2265,21 +2841,21 @@ def render_jarvis_tab(
                 doc_bytes=(doc_ctx or {}).get("bytes"),
                 doc_mime=(doc_ctx or {}).get("mime", "application/pdf"),
                 doc_name=(doc_ctx or {}).get("name", ""),
+                jcfg=jcfg,
+                puede_acciones=puede_acciones,
             )
 
         if res_j["ok"]:
             st.session_state["jarvis_last_model"] = res_j["modelo"]
             p_acts = res_j.get("pending_actions") or {}
-            if p_acts.get("ticket"):
-                st.session_state["jarvis_pending_ticket"] = p_acts["ticket"]
-            if p_acts.get("rca"):
-                st.session_state["jarvis_pending_rca"] = p_acts["rca"]
+            _aplicar_pending_actions(p_acts)
             st.session_state["jarvis_messages"].append({
                 "role": "assistant",
                 "content": res_j["texto"],
                 "tools": res_j["tools_usadas"],
                 "modelo": res_j["modelo"],
             })
+            _persistir_par_mensajes(db, user, etq_usuario, res_j["texto"], res_j["modelo"], res_j["tools_usadas"], origen="chat")
             if voz_activa:
                 st.session_state["jarvis_speak_pending"] = {
                     "texto": res_j["texto"],
@@ -2302,7 +2878,7 @@ def render_jarvis_tab(
     # Pie informativo de alcance Fase 1 y seguridad
     with st.expander("🛡️ Seguridad y Capacidades de JARVIS (Fase 3)", expanded=False):
         st.markdown(f"""
-        * **Conexión en vivo (16 herramientas):** Tickets, Telemetría IoT (Balizas / EC-Air / EC-Hydro / EC-Dose / EC-Diff), Alarmas y MTTR, Plan Preventivo, KPIs de Confiabilidad, Fallas y RCA, Repuestos, Fichas de Máquinas, Personal y Carga, Herramientas, Manuales/SOPs de Hoja de Vida{', y Presupuesto/Costos' if puede_ver_costos else ''}.
+        * **Conexión en vivo (20 herramientas):** Tickets, Telemetría IoT (Balizas / EC-Air / EC-Hydro / EC-Dose / EC-Diff), Alarmas y MTTR, Plan Preventivo, KPIs de Confiabilidad, Fallas y RCA, Repuestos, Fichas de Máquinas, Personal y Carga, Herramientas, Manuales/SOPs de Hoja de Vida{', y Presupuesto/Costos' if puede_ver_costos else ''}.
         * **Visión Artificial y Manuales PDF (Fase 3):** Lee placas de motores, errores en VFD, manómetros y fallas visuales desde cámara o foto, y consulta manuales PDF/TXT adjuntos directamente en el chat.
         * **Acciones asistidas con confirmación (Fase 2):** JARVIS puede preparar borradores de **Tickets por voz/chat**, ejecutar **Diagnóstico Predictivo IoT** y redactar **Análisis 5 Porqués (RCA)**, pero **nunca escribe en la base de datos sin tu confirmación explícita en 1 clic**.
         * **Control de privacidad por rol:** Respeta tu departamento (`{user.get('departamento', 'Planta')}`), sede activa y oculta siempre contraseñas y PINs de firma.
@@ -2542,10 +3118,18 @@ def render_jarvis_global_overlay(
       - Muestra un banner limpio con la respuesta de JARVIS, locución por voz y confirmación 1-clic de Ticket/RCA.
     """
     user = user or {}
+    jcfg = db.get_jarvis_config(cfg)
+    if not usuario_puede_usar_jarvis(user, jcfg, is_admin=is_admin):
+        return
+    if jcfg.get("modo_taller_siempre_activo", False) and st.session_state.get("modo_pantalla_taller", False):
+        if "jarvis_always_listening_auto_applied" not in st.session_state:
+            st.session_state["jarvis_always_listening"] = True
+            st.session_state["jarvis_always_listening_auto_applied"] = True
     activo = bool(st.session_state.get("jarvis_always_listening", False))
     api_conectada = bool(_get_gemini_api_key())
     areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
-    puede_ver_costos = bool(is_admin or (user.get("departamento") or "").strip().lower() == "mantenimiento")
+    puede_ver_costos = usuario_puede_costos_jarvis(user, jcfg, is_admin=is_admin)
+    puede_acciones = usuario_puede_acciones_jarvis(user, jcfg, is_admin=is_admin)
 
     # Ocultar el input puente fuera de pantalla (0px)
     st.markdown("""
@@ -2597,20 +3181,20 @@ def render_jarvis_global_overlay(
                         multi_sede_activo=multi_sede_activo,
                         puede_ver_costos=puede_ver_costos,
                         is_admin=is_admin,
+                        jcfg=jcfg,
+                        puede_acciones=puede_acciones,
                     )
                 if res_w["ok"]:
                     st.session_state["jarvis_last_model"] = res_w["modelo"]
                     p_acts = res_w.get("pending_actions") or {}
-                    if p_acts.get("ticket"):
-                        st.session_state["jarvis_pending_ticket"] = p_acts["ticket"]
-                    if p_acts.get("rca"):
-                        st.session_state["jarvis_pending_rca"] = p_acts["rca"]
+                    nav_trig = _aplicar_pending_actions(p_acts)
                     st.session_state["jarvis_messages"].append({
                         "role": "assistant",
                         "content": res_w["texto"],
                         "tools": res_w["tools_usadas"],
                         "modelo": res_w["modelo"],
                     })
+                    _persistir_par_mensajes(db, user, f"🎙️ JARVIS: {cmd_txt}", res_w["texto"], res_w["modelo"], res_w["tools_usadas"], origen="voz_global")
                     st.session_state["jarvis_global_response"] = {
                         "pregunta": cmd_txt,
                         "respuesta": res_w["texto"],
@@ -2647,6 +3231,7 @@ def render_jarvis_global_overlay(
             g_resp["respuesta"],
             st.session_state.pop("jarvis_global_speak_nonce"),
             con_chime=True,
+            jcfg=jcfg,
         )
 
     if st.session_state.get("jarvis_global_stop_nonce"):
@@ -2709,6 +3294,29 @@ def render_jarvis_global_overlay(
                 if gt2.button("✏️ Editar en pestaña JARVIS", use_container_width=True, key="btn_jg_edit_tkt"):
                     st.session_state.seccion_activa = tab_jarvis_key
                     st.rerun()
+
+            # Confirmación 1-clic de 5 Porqués (RCA) y acciones extra desde cualquier pestaña
+            p_rca_g = st.session_state.get("jarvis_pending_rca")
+            if p_rca_g:
+                st.info(
+                    f"🕵️ **Borrador 5 Porqués (RCA) — {p_rca_g.get('equipo', '')}:** "
+                    f"{p_rca_g.get('problema', '')} → **Causa Raíz:** _{p_rca_g.get('causa_raiz', '')}_"
+                )
+                gr1, gr2 = st.columns([1.4, 0.9])
+                if gr1.button("💾 Confirmar y Guardar 5 Porqués (RCA)", type="primary", use_container_width=True, key="btn_jg_confirm_rca"):
+                    ok_rg, msg_rg = db.save_analisis_rca(p_rca_g)
+                    if ok_rg:
+                        st.session_state.pop("jarvis_pending_rca", None)
+                        st.session_state["jarvis_global_response"]["respuesta"] = f"✅ {msg_rg}"
+                        st.session_state["jarvis_global_speak_nonce"] = f"gw_rca_{datetime.now().strftime('%H%M%S%f')}"
+                        st.rerun()
+                    else:
+                        st.error(msg_rg)
+                if gr2.button("✏️ Editar en pestaña JARVIS", use_container_width=True, key="btn_jg_edit_rca"):
+                    st.session_state.seccion_activa = tab_jarvis_key
+                    st.rerun()
+
+            _render_tarjetas_confirmacion_extra(db, logic, user, True, jcfg, key_prefix="jg")
 
             gb1, gb2, gb3, gb4 = st.columns(4)
             if gb1.button("🔊 Repetir", use_container_width=True, key="btn_jg_replay"):

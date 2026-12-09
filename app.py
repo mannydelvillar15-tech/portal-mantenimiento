@@ -6615,7 +6615,7 @@ def render_dashboard():
 
             if st.session_state.get("modal_accesos_abierto", False):
                 modal_historial_accesos()
-            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
+            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores") or (is_admin and st.session_state.pop("jarvis_open_excel_req", False)):
                 modal_exportar_excel()
             if b4.button("🚪 Salir", use_container_width=True):
                 st.session_state.authenticated = False
