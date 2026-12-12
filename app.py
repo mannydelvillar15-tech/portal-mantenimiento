@@ -647,7 +647,17 @@ def get_permisos_portal(cfg=None):
 
 
 def resolver_permisos_usuario(permisos, user):
-    """Resuelve los mapas planos de pestañas y widgets aplicables al usuario actual según su departamento."""
+    """
+    Resuelve los mapas planos de pestañas y widgets aplicables al usuario actual.
+    El Administrador Principal (superadmin) no pertenece a ningún departamento y
+    siempre dispone de todos los permisos sin bloqueos; las restricciones aplican a
+    Mantenimiento, Demás departamentos y Administradores Internos de planta.
+    """
+    if get_user_role(user) == "superadmin":
+        tabs_u = {sec: True for sec in SECCIONES_MENU}
+        widgets_u = {wk: True for wk in permisos["widgets"]}
+        return "superadmin", tabs_u, widgets_u
+
     grp = get_grupo_departamento(user)
     tabs_u = {sec: bool(permisos["tabs"][sec][grp]) for sec in SECCIONES_MENU}
     if not any(tabs_u.values()):
@@ -665,6 +675,8 @@ def _iot_habilitado_global(permisos):
 def _iot_visible_en_portal(permisos, user=None):
     """Indica si las funciones/etiquetas de Telemetría IoT deben mostrarse para el usuario o portal."""
     if user is not None:
+        if get_user_role(user) == "superadmin":
+            return True
         grp = get_grupo_departamento(user)
         mon_user = bool(permisos["tabs"].get(SECCIONES_MENU[6], {}).get(grp, True))
         if mon_user:
@@ -892,8 +904,8 @@ def modal_gestion_activos():
     es_super_act = (get_user_role(cur_u_act) == "superadmin")
     cfg = db.get_config()
     permisos_act = get_permisos_portal(cfg)
-    # Solo el Administrador Principal puede gestionar Balizas, Perfiles IoT y Logo
-    mostrar_iot_maestros = es_super_act and _iot_visible_en_portal(permisos_act)
+    # El Administrador Principal siempre mantiene acceso total (incluidos Balizas, Perfiles IoT y Logo)
+    mostrar_iot_maestros = es_super_act
     base_areas = list(cfg["equiposPorArea"].keys())
     perfiles_all = db.get_all_perfiles()
 
@@ -2675,7 +2687,10 @@ def modal_historial_accesos():
 
             users_ses_list = db.get_all_users()
             u_opts_ses = [u["username"] for u in users_ses_list]
-            u_lbls_ses = {u["username"]: f"@{u['username']} — {u['name']} ({u['departamento']})" for u in users_ses_list}
+            u_lbls_ses = {
+                u["username"]: f"@{u['username']} — {u['name']} ({'Acceso Global' if u.get('role') == 'superadmin' else u['departamento']})"
+                for u in users_ses_list
+            }
             for k_ex, v_ex in ses_cfg_cur["excepciones_usuario"].items():
                 if v_ex["username"] not in u_opts_ses:
                     u_opts_ses.append(v_ex["username"])
@@ -2941,8 +2956,8 @@ def modal_historial_accesos():
         ):
             st.caption(
                 "Activa o bloquea pestañas completas y gráficos específicos diferenciando entre **🔧 Mantenimiento** "
-                "y **🏢 Demás departamentos** (Producción, Calidad, Almacén, etc.). "
-                "Si desmarcas *Monitorización en Vivo* en ambos grupos, se oculta por completo el módulo IoT para ese cliente."
+                "y **🏢 Demás departamentos** (Producción, Calidad, Almacén, etc.), incluyendo a quienes tengan rol de **👔 Administrador Interno**. "
+                "El **👑 Administrador Principal** no pertenece a ningún departamento y mantiene siempre acceso total sin bloqueos."
             )
 
             # Plantillas rápidas de Plan Comercial
@@ -3081,10 +3096,11 @@ def modal_historial_accesos():
                         "widgets": nuevos_widgets,
                     }
                     db.save_config(cfg)
-                    grp_cur = get_grupo_departamento(cur_u)
-                    if not nuevos_tabs.get(st.session_state.get("seccion_activa"), {}).get(grp_cur, True):
-                        primera_on = next((s for s in SECCIONES_MENU if nuevos_tabs[s][grp_cur]), SECCIONES_MENU[0])
-                        st.session_state.seccion_activa = primera_on
+                    if not es_superadmin:
+                        grp_cur = get_grupo_departamento(cur_u)
+                        if not nuevos_tabs.get(st.session_state.get("seccion_activa"), {}).get(grp_cur, True):
+                            primera_on = next((s for s in SECCIONES_MENU if nuevos_tabs[s][grp_cur]), SECCIONES_MENU[0])
+                            st.session_state.seccion_activa = primera_on
                     nm = sum(1 for v in nuevos_tabs.values() if v["mantenimiento"])
                     no = sum(1 for v in nuevos_tabs.values() if v["otros"])
                     st.session_state["admin_modulos_msg"] = (
@@ -3107,11 +3123,12 @@ def modal_historial_accesos():
             else:
                 rol_badge = "👤 Usuario"
 
+            u_depto_lbl = "Acceso Global (Sin depto.)" if u_role == "superadmin" else (u.get("departamento") or "-")
             if es_superadmin:
                 cu1, cu2, cu3, cu4, cu5, cu6 = st.columns([1.2, 1.5, 1.1, 0.95, 0.65, 0.55], vertical_alignment="center")
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
-                cu3.caption(u["departamento"])
+                cu3.caption(u_depto_lbl)
                 cu4.caption(rol_badge)
                 if u_role == "superadmin":
                     cu5.caption("🔒")
@@ -3137,7 +3154,7 @@ def modal_historial_accesos():
                 cu1, cu2, cu3, cu4, cu5 = st.columns([1.2, 1.6, 1.2, 1.0, 0.65], vertical_alignment="center")
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
-                cu3.caption(u["departamento"])
+                cu3.caption(u_depto_lbl)
                 cu4.caption(rol_badge)
                 if u_role == "usuario":
                     if cu5.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
@@ -6640,7 +6657,7 @@ def render_dashboard():
 
         u_name_esc = html.escape(str(user.get("name", "")))
         u_user_esc = html.escape(str(user.get("username", "")))
-        u_depto_esc = html.escape(str(user.get("departamento", "")))
+        u_depto_esc = html.escape("Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", "")))
         st.markdown(_html_compact(f"""
         <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; row-gap:6px; column-gap:10px;
                     border-top:1px solid #e2e8f0; margin-top:-8px; margin-bottom:6px; padding:14px 12px 10px 12px;
