@@ -13,6 +13,7 @@ Incluye los 5 bloques gerenciales:
 from __future__ import annotations
 
 import re
+import urllib.parse
 from datetime import date, datetime
 import pandas as pd
 import plotly.graph_objects as go
@@ -63,10 +64,12 @@ def render_control_maquinas_tab(
     logic_module,
     charts_module=None,
     is_admin: bool = False,
+    is_superadmin: bool = False,
     can_edit: bool = False,
     user: dict | None = None,
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
+    show_qr_hv: bool = True,
 ) -> None:
     st.subheader("🏭 Control de Máquinas y Gestión de Activos")
 
@@ -692,17 +695,46 @@ def render_control_maquinas_tab(
             )
 
     # =========================================================================
-    # 7. EXPEDIENTE COMPLETO POR MÁQUINA (FICHA, GARANTÍA, CALIBRACIONES, CONFIABILIDAD)
+    # 7. EXPEDIENTE COMPLETO POR MÁQUINA (FICHA, ÁRBOL, HORÓMETROS, CALIB., CONFIAB., HOJA DE VIDA Y QR)
     # =========================================================================
     if not flota:
         return
 
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown("**🔎 Expediente Técnico, Garantía, Calibraciones y Confiabilidad por Máquina**")
+        st.markdown("**🔎 Expediente Técnico, Confiabilidad, Hoja de Vida y Código QR por Máquina**")
 
         flota_by_key = {m["equipo_key"]: m for m in flota}
         keys_opts = [m["equipo_key"] for m in (flota_filt if flota_filt else flota)]
+
+        # Precarga automática al escanear un Código QR (?qr_modo=hoja_vida)
+        hv_a_qr = st.session_state.pop("hv_area_qr", None)
+        hv_e_qr = st.session_state.pop("hv_eq_qr", None)
+        hv_c_qr = st.session_state.pop("hv_cod_qr", None)
+        if hv_e_qr or hv_c_qr:
+            match_qr = None
+            if hv_c_qr:
+                match_qr = next((m for m in flota if _norm(m["codigo_equipo"]) == _norm(hv_c_qr)), None)
+            if match_qr is None and hv_e_qr:
+                match_qr = next(
+                    (m for m in flota if _norm(m["equipo"]) == _norm(hv_e_qr) and (not hv_a_qr or _norm(m["area"]) == _norm(hv_a_qr))),
+                    None,
+                )
+            if match_qr is not None:
+                if match_qr["equipo_key"] not in keys_opts:
+                    keys_opts.insert(0, match_qr["equipo_key"])
+                st.session_state["cm_exp_ekey"] = match_qr["equipo_key"]
+                st.session_state["cm_qr_banner"] = (
+                    f"📱 **Equipo cargado desde Código QR:** {match_qr['equipo']} (`{match_qr['codigo_equipo'] or 'S/C'}` — {match_qr['area']}). "
+                    "Abre la pestaña **🏷️ Hoja de Vida y QR** para consultar su historial y documentos."
+                )
+
+        if st.session_state.get("cm_qr_banner"):
+            st.info(st.session_state.pop("cm_qr_banner"))
+
+        if st.session_state.get("cm_exp_ekey") not in keys_opts:
+            st.session_state["cm_exp_ekey"] = keys_opts[0]
+
         sel_ekey = st.selectbox(
             "Seleccionar máquina para gestionar su expediente",
             keys_opts,
@@ -712,14 +744,19 @@ def render_control_maquinas_tab(
         m_sel = flota_by_key[sel_ekey]
         slug_k = re.sub(r"[^a-zA-Z0-9_]", "_", sel_ekey)
 
-        tab_ficha, tab_subs, tab_uso, tab_cal, tab_conf, tab_qr = st.tabs([
-            "📋 Ficha y Garantía",
-            "🧩 Subcomponentes (Árbol)",
-            "⏱️ Horas y km (Uso Manual)",
-            "📏 Calibraciones Legales",
-            "📊 Confiabilidad y Costos",
-            "🏷️ Hoja de Vida y QR",
-        ])
+        tab_labels = [
+            "📋 Ficha",
+            "🧩 Árbol",
+            "⏱️ Horómetros",
+            "📏 Calibraciones",
+            "📊 Confiabilidad",
+        ]
+        if show_qr_hv:
+            tab_labels.append("🏷️ Hoja de Vida y QR")
+
+        tabs_exp = st.tabs(tab_labels)
+        tab_ficha, tab_subs, tab_uso, tab_cal, tab_conf = tabs_exp[:5]
+        tab_qr = tabs_exp[5] if show_qr_hv else None
 
         with tab_ficha:
             c1, c2, c3, c4 = st.columns([1.1, 1.0, 1.2, 1.2])
@@ -946,14 +983,256 @@ def render_control_maquinas_tab(
             else:
                 st.caption("Sin checklists digitales PM firmados todavía para esta máquina.")
 
-        with tab_qr:
-            st.markdown(
-                f"Accede al historial completo de documentos, planos, repuestos vinculados y genera la **Etiqueta QR** "
-                f"para **{m_sel['equipo']}** en el Centro de Autonomía."
-            )
-            if st.button("🏷️ Abrir Hoja de Vida y Código QR de esta Máquina", type="primary", key=f"btn_cm_go_qr_{slug_k}"):
-                st.session_state["hv_area_qr"] = m_sel["area"]
-                st.session_state["hv_eq_qr"] = m_sel["equipo"]
-                st.session_state["hv_cod_qr"] = m_sel["codigo_equipo"]
-                st.session_state.seccion_activa = "🤖 Centro de Autonomía"
-                st.rerun()
+        if tab_qr is not None:
+            with tab_qr:
+                qr_area = m_sel["area"]
+                qr_eq_nom = m_sel["equipo"]
+                eq_qr_cod = m_sel["codigo_equipo"]
+                eq_qr_sala = m_sel["sala"]
+
+                url_guardada = (cfg.get("portal_base_url") or "").strip()
+                url_fallback = "https://app-mantenimiento-energia-control.streamlit.app"
+                base_url_qr = (url_guardada or url_fallback).strip().rstrip("/")
+
+                with st.expander(f"🌐 URL Base del Portal (enlaces QR): {base_url_qr}", expanded=False):
+                    if is_superadmin:
+                        if st.session_state.pop("qr_reset_base_url", False):
+                            st.session_state["inp_portal_base_url"] = ""
+                        u1, u2, u3 = st.columns([2.4, 0.75, 0.65], vertical_alignment="bottom")
+                        url_in = u1.text_input(
+                            "URL Base del Portal (para enlaces QR en celular)",
+                            value=url_guardada,
+                            placeholder="https://tu-portal.streamlit.app",
+                            key="inp_portal_base_url",
+                        )
+                        if u2.button("💾 Guardar URL", type="primary", use_container_width=True, key="btn_save_base_url"):
+                            nueva_url = (url_in or "").strip().rstrip("/")
+                            if not nueva_url:
+                                st.warning("⚠️ Ingresa una URL válida antes de guardar.")
+                            else:
+                                cfg["portal_base_url"] = nueva_url
+                                db_module.save_config(cfg)
+                                st.session_state["cm_feedback_msg"] = "✅ URL base para etiquetas QR actualizada."
+                                st.rerun()
+                        if u3.button("🗑️ Borrar", use_container_width=True, key="btn_clear_base_url", help="Borrar la URL guardada para escribir una nueva"):
+                            cfg["portal_base_url"] = ""
+                            db_module.save_config(cfg)
+                            st.session_state["qr_reset_base_url"] = True
+                            st.session_state["cm_feedback_msg"] = "🧹 URL base borrada. Escribe la nueva URL y pulsa Guardar."
+                            st.rerun()
+                        base_url_qr = (url_in or url_guardada or url_fallback).strip().rstrip("/")
+                    else:
+                        st.code(base_url_qr, language=None)
+                        st.caption("🔒 Solo el Administrador Principal puede modificar o borrar esta URL.")
+
+                params_tkt = urllib.parse.urlencode({
+                    "qr_modo": "ticket", "area": qr_area, "sala": eq_qr_sala,
+                    "equipo": qr_eq_nom, "codigo": eq_qr_cod,
+                })
+                params_hv = urllib.parse.urlencode({
+                    "qr_modo": "hoja_vida", "area": qr_area, "sala": eq_qr_sala,
+                    "equipo": qr_eq_nom, "codigo": eq_qr_cod,
+                })
+                url_tkt = f"{base_url_qr.rstrip('/')}/?{params_tkt}"
+                url_hv = f"{base_url_qr.rstrip('/')}/?{params_hv}"
+
+                # Bloque 1: Etiqueta QR individual + PDF masivo por Área / Planta
+                qv1, qv2 = st.columns([0.95, 2.05], vertical_alignment="center")
+                with qv2:
+                    qh1, qh2 = st.columns([1.45, 1.15], vertical_alignment="center")
+                    qh1.markdown(
+                        f"**🏷️ {qr_eq_nom}** `{eq_qr_cod or 'S/C'}`  \n"
+                        f"<span style='font-size:12.5px; color:#64748b;'>📍 {qr_area} • Sala: {eq_qr_sala or 'General'}</span>",
+                        unsafe_allow_html=True,
+                    )
+                    qr_modo_imp = qh2.selectbox(
+                        "Acción al escanear QR",
+                        ["ticket", "hoja_vida"],
+                        format_func=lambda m_i: "🚨 Abrir Ticket Rápido" if m_i == "ticket" else "📖 Abrir Hoja de Vida",
+                        key=f"cm_qr_modo_{slug_k}",
+                    )
+                    url_activo = url_tkt if qr_modo_imp == "ticket" else url_hv
+                    st.code(url_activo, language="text")
+
+                    eqs_qr_area = (cfg.get("equiposPorArea") or {}).get(qr_area, [])
+                    lista_area_pdf = [{"area": qr_area, **e} for e in eqs_qr_area]
+                    lista_planta_pdf = [
+                        {"area": a_k, **e_o}
+                        for a_k, e_l in (cfg.get("equiposPorArea") or {}).items()
+                        for e_o in e_l
+                    ]
+                    if charts_module is not None:
+                        qb1, qb2 = st.columns(2)
+                        if qb1.button(f"🖨️ Preparar PDF QR — {qr_area} ({len(lista_area_pdf)})", type="primary", use_container_width=True, key=f"cm_prep_qr_a_{slug_k}"):
+                            st.session_state["qr_pdf_ready"] = (
+                                f"Etiquetas_QR_{qr_area}_{qr_modo_imp}.pdf",
+                                charts_module.build_pdf_etiquetas_qr(lista_area_pdf, base_url_qr, modo=qr_modo_imp),
+                            )
+                        if qb2.button(f"🖨️ Preparar PDF QR — Planta ({len(lista_planta_pdf)})", use_container_width=True, key=f"cm_prep_qr_p_{slug_k}"):
+                            st.session_state["qr_pdf_ready"] = (
+                                f"Etiquetas_QR_Planta_Completa_{qr_modo_imp}.pdf",
+                                charts_module.build_pdf_etiquetas_qr(lista_planta_pdf, base_url_qr, modo=qr_modo_imp),
+                            )
+                        if st.session_state.get("qr_pdf_ready"):
+                            fname_qr, bytes_qr = st.session_state["qr_pdf_ready"]
+                            st.download_button(
+                                f"📥 Descargar {fname_qr}",
+                                data=bytes_qr,
+                                file_name=fname_qr,
+                                mime="application/pdf",
+                                use_container_width=True,
+                                key=f"cm_dl_qr_pdf_{slug_k}",
+                            )
+
+                with qv1:
+                    if charts_module is not None:
+                        png_qr = charts_module.build_qr_png_bytes(url_activo, scale=6, border=3)
+                        st.image(
+                            png_qr,
+                            caption=f"{eq_qr_cod or qr_eq_nom} • {'Ticket Rápido' if qr_modo_imp == 'ticket' else 'Hoja de Vida'}",
+                            width=190,
+                        )
+                        st.download_button(
+                            "📥 Descargar QR (.png)",
+                            data=png_qr,
+                            file_name=f"QR_{eq_qr_cod or qr_eq_nom}_{qr_modo_imp}.png",
+                            mime="image/png",
+                            use_container_width=True,
+                            key=f"cm_dl_qr_png_{slug_k}",
+                        )
+
+                st.divider()
+
+                # Bloque 2: Hoja de Vida Digital Completa del Equipo
+                hv = db_module.get_hoja_vida_equipo(qr_area, qr_eq_nom, eq_qr_cod)
+                hvh1, hvh2 = st.columns([2.3, 1.1], vertical_alignment="center")
+                hvh1.markdown(f"#### 📖 Hoja de Vida Digital — {qr_eq_nom}")
+                hv_key_cur = f"{qr_area}|{qr_eq_nom}|{eq_qr_cod}"
+                if charts_module is not None:
+                    if hvh2.button("⚙️ Preparar Hoja de Vida (.pdf)", type="primary", use_container_width=True, key=f"cm_prep_hv_{slug_k}"):
+                        st.session_state["hv_pdf_ready"] = (
+                            hv_key_cur,
+                            charts_module.build_pdf_hoja_vida_equipo(hv, qr_url_ticket=url_tkt),
+                        )
+                    hv_cached = st.session_state.get("hv_pdf_ready")
+                    if hv_cached and hv_cached[0] == hv_key_cur:
+                        st.download_button(
+                            f"📥 Descargar Hoja de Vida — {qr_eq_nom}.pdf",
+                            data=hv_cached[1],
+                            file_name=f"Hoja_Vida_{eq_qr_cod or qr_eq_nom}.pdf",
+                            mime="application/pdf",
+                            use_container_width=True,
+                            key=f"cm_dl_hv_pdf_{slug_k}",
+                        )
+
+                hm1, hm2, hm3, hm4 = st.columns(4)
+                hm1.metric("Averías Históricas", hv["total_averias"])
+                hm2.metric("Horas de Parada", f"{hv['horas_parada']} h")
+                hm3.metric("Checklists PM", len(hv["checklists"]))
+                hm4.metric("Manuales / Planos", len(hv["documentos"]))
+
+                hvt1, hvt2, hvt3, hvt4 = st.tabs([
+                    f"🚨 Fallas y Tickets ({len(hv['tickets'])})",
+                    f"🗓️ PMs y Checklists ({len(hv['plan_items']) + len(hv['checklists'])})",
+                    f"📦 Repuestos y RCA ({len(hv['repuestos']) + len(hv['rcas'])})",
+                    f"📎 Manuales y Planos ({len(hv['documentos'])})",
+                ])
+
+                with hvt1:
+                    if hv["tickets"]:
+                        df_hv_t = pd.DataFrame([
+                            {
+                                "Código": t["codigo"],
+                                "Estado": t["estado"],
+                                "Fecha": t.get("fecha_visual") or f"{t['mes']} {t['anio']}",
+                                "Tipo": t.get("tipo_tarea", ""),
+                                "Falla": t.get("tipo_falla", ""),
+                                "Tiempo": t.get("tiempo_total", ""),
+                                "Técnico": t.get("tecnico", ""),
+                                "Descripción": (t.get("descripcion") or "")[:70],
+                            }
+                            for t in hv["tickets"]
+                        ])
+                        st.dataframe(df_hv_t, use_container_width=True, hide_index=True)
+                    else:
+                        st.info("Este equipo no tiene tickets ni fallas registradas aún.")
+
+                with hvt2:
+                    if hv["plan_items"]:
+                        df_hv_p = pd.DataFrame([
+                            {
+                                "Periodo": f"{p['mes']} {p['anio']}",
+                                "Fecha Agendada": db_module.formatear_fecha_corta_es(p.get("fecha_programada", "")) or "Sin fecha",
+                                "Tipo PM": p.get("tipo_pm", ""),
+                                "Técnico": p.get("tecnico_slot") or "-",
+                                "Estado": p.get("estado", ""),
+                                "Handover": p.get("estado_handover") or "Programado",
+                            }
+                            for p in hv["plan_items"]
+                        ])
+                        st.dataframe(df_hv_p, use_container_width=True, hide_index=True)
+                    if hv["checklists"]:
+                        st.markdown("**Últimos Checklists Digitales Firmados:**")
+                        for ch_it in hv["checklists"][:5]:
+                            cc1, cc2 = st.columns([3.0, 1.0], vertical_alignment="center")
+                            cc1.write(f"• **{ch_it['fecha_ejecucion']}** — {ch_it['titulo_checklist']} ({ch_it['resultado']}) • Técnico: `{ch_it['tecnico']}`")
+                            if charts_module is not None:
+                                cc2.download_button(
+                                    "📄 PDF",
+                                    data=charts_module.build_pdf_comprobante_checklist(ch_it),
+                                    file_name=f"Comprobante_PM_{ch_it['id']}.pdf",
+                                    mime="application/pdf",
+                                    use_container_width=True,
+                                    key=f"cm_dl_hv_chk_{slug_k}_{ch_it['id']}",
+                                )
+                    if not hv["plan_items"] and not hv["checklists"]:
+                        st.info("Sin mantenimientos preventivos registrados para este activo.")
+
+                with hvt3:
+                    if hv["repuestos"]:
+                        df_hv_r = pd.DataFrame([
+                            {
+                                "Código": r["codigo"],
+                                "Repuesto": r["nombre"],
+                                "Stock": f"{r['stock_actual']:g} {r['unidad']}",
+                                "Mínimo": r["stock_minimo"],
+                                "Estado": r["estado_stock"],
+                            }
+                            for r in hv["repuestos"]
+                        ])
+                        st.dataframe(df_hv_r, use_container_width=True, hide_index=True)
+                    else:
+                        st.caption("Sin repuestos vinculados por código todavía (asocia el código del equipo en **📦 Repuestos**).")
+                    if hv["rcas"]:
+                        for rca_h in hv["rcas"]:
+                            st.write(f"🧠 **{rca_h['fecha']}** — Causa Raíz: {rca_h['causa_raiz']} | Acción: {rca_h['accion_correctiva']}")
+
+                with hvt4:
+                    if hv["documentos"]:
+                        for d_eq in hv["documentos"]:
+                            dc1, dc2 = st.columns([4.2, 0.7], vertical_alignment="center")
+                            link_md = f" — [Abrir enlace]({d_eq['url_referencia']})" if d_eq.get("url_referencia") else ""
+                            dc1.markdown(
+                                f"📎 **[{d_eq['tipo_doc']}] {d_eq['titulo']}**{link_md}  \n"
+                                f"<span style='font-size:12px; color:#64748b;'>{d_eq.get('notas', '')} ({d_eq['fecha_carga']})</span>",
+                                unsafe_allow_html=True,
+                            )
+                            if is_admin and dc2.button("🗑️", key=f"cm_del_doc_{slug_k}_{d_eq['id']}"):
+                                db_module.delete_documento_equipo(d_eq["id"])
+                                st.rerun()
+                    else:
+                        st.caption("No hay manuales, planos o fichas técnicas adjuntas todavía.")
+                    if is_admin:
+                        with st.expander("➕ Adjuntar Manual, Plano o Enlace Técnico", expanded=False):
+                            dd1, dd2 = st.columns([1.8, 1.0])
+                            doc_tit = dd1.text_input("Título del documento *", placeholder="Ej. Manual Eléctrico + Diagrama Unifilar", key=f"cm_doc_tit_{slug_k}")
+                            doc_tip = dd2.selectbox("Tipo", ["Manual", "Plano Eléctrico", "Plano Mecánico", "Ficha Técnica", "SOP / GMP"], key=f"cm_doc_tip_{slug_k}")
+                            doc_url = st.text_input("Enlace / Ruta (Google Drive, SharePoint, carpeta red)", placeholder="https://...", key=f"cm_doc_url_{slug_k}")
+                            doc_not = st.text_input("Notas / Ubicación física", placeholder="Ej. Carpeta técnica #3 / Estante Mantenimiento", key=f"cm_doc_not_{slug_k}")
+                            if st.button("💾 Adjuntar a Hoja de Vida", type="primary", use_container_width=True, key=f"cm_btn_add_doc_{slug_k}"):
+                                ok_d, msg_d = db_module.add_documento_equipo(qr_area, qr_eq_nom, eq_qr_cod, doc_tit, doc_tip, doc_url, doc_not)
+                                if ok_d:
+                                    st.session_state["cm_feedback_msg"] = f"✅ {msg_d}"
+                                    st.rerun()
+                                else:
+                                    st.error(msg_d)

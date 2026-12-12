@@ -96,11 +96,11 @@ def render_empieza_aqui_tab(
             st.markdown(
                 '<div style="background:#f8fafc; border-left:4px solid #0284c7; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
                 '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">1. 🧭 Inicio y Operación</div>'
-                '<div style="font-size:12.5px; color:#475569;">Pantalla de Inicio (Tablero del taller + Modo Taller) • Registro de Solicitudes (Crear/Cerrar OTs) • Visor de Solicitudes • Centro de Alarmas.</div>'
+                '<div style="font-size:12.5px; color:#475569;">Pantalla de Inicio (Tablero del taller + Modo Taller) • Registro de Solicitudes (Crear/Cerrar OTs) • Visor de Solicitudes • Centro de Alarmas (Alertas, MTTR, Despacho 48h y Auto-OT).</div>'
                 '</div>'
                 '<div style="background:#f8fafc; border-left:4px solid #10b981; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
                 '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">2. 🗓️ Planificación y Ejecución</div>'
-                '<div style="font-size:12.5px; color:#475569;">Inspección de Equipos (Checklists digitales, fotos y firma) • Plan de Mantenimiento (FOR-MAN-102 + Autoprogramador con Producción) • Visor Cumplimiento Prev. • Repuestos y QR • Control de Herramientas (Almacén, Cajas Fijas, Actas y Arqueos).</div>'
+                '<div style="font-size:12.5px; color:#475569;">Inspección de Equipos (Checklists digitales, fotos y firma) • Plan de Mantenimiento (FOR-MAN-102 + Autoprogramador con Producción) • Visor Cumplimiento Prev. • Repuestos (Stock Crítico, Kits PM y Requisición) • Control de Herramientas (Almacén, Cajas Fijas, Actas y Arqueos).</div>'
                 '</div>'
                 '<div style="background:#f8fafc; border-left:4px solid #0ea5e9; border-radius:8px; padding:11px 14px;">'
                 '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">5. ⚙️ Configuración</div>'
@@ -112,7 +112,7 @@ def render_empieza_aqui_tab(
             st.markdown(
                 f'<div style="background:#f8fafc; border-left:4px solid #0f294a; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
                 f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">3. 📊 Control Gerencial</div>'
-                f'<div style="font-size:12.5px; color:#475569;">Control de Máquinas (Árbol + Fichas + Horómetros) • Control de Personal • Control de Costos • Análisis de Fallas (Malos Actores + 5 Porqués) • Visor de Resultados{sede_txt}.</div>'
+                f'<div style="font-size:12.5px; color:#475569;">Control de Máquinas (Árbol + Fichas + Horómetros + QR y Hoja de Vida) • Control de Personal • Control de Costos • Análisis de Fallas (Malos Actores + 5 Porqués) • Visor de Resultados{sede_txt}.</div>'
                 f'</div>'
                 f'<div style="background:#f8fafc; border-left:4px solid #6366f1; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
                 f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">4. 📡 Telemetría IoT y Agua</div>'

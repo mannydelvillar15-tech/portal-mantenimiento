@@ -546,7 +546,7 @@ SECCIONES_MENU = [
 # Etiquetas visibles en el menú lateral (mantiene compatibilidad con permisos guardados en BD)
 ETIQUETAS_MENU = {
     "🧭 Empieza aquí": "🏠 Pantalla de Inicio",
-    "🤖 Centro de Autonomía": "📦 Repuestos y QR",
+    "🤖 Centro de Autonomía": "📦 Repuestos",
 }
 
 # Organización del menú lateral en 4 bloques lógicos (+ bloque desplegable ⚙️ Configuración para BETA y Alertas por Voz)
@@ -620,11 +620,13 @@ WIDGETS_POR_PESTANA = [
         ("al_activas", "🚨 Alertas Activas y Acciones Rápidas"),
         ("al_mttr", "⏱️ Monitor de Escalamiento MTTR (Tickets Vencidos)"),
         ("al_historial", "📜 Historial de Alertas Atendidas"),
+        ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
     ]),
     ("🤖 Centro de Autonomía", [
-        ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
         ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
-        ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
+    ]),
+    ("🏭 Control de Máquinas", [
+        ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
     ]),
     ("📋 Inspección de Equipos", [
         ("insp_ejecutar", "📱 Realizar Inspección / Checklist (Modo Tablet + Fotos + Auto-Ticket)"),
@@ -3038,7 +3040,7 @@ def modal_historial_accesos():
                 }
                 st.rerun()
             if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y QR/Hoja de Vida"):
-                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[8]}
+                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[13]}
                 w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs"}
                 st.session_state["admin_mod_preset_req"] = {
                     "modo_bloqueo": "ocultar",
@@ -3116,7 +3118,7 @@ def modal_historial_accesos():
 
             st.markdown("**2. Gráficos, Tablas y Secciones por Pestaña y Departamento** *(control fino)*")
             w_tabs_ui = st.tabs([
-                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "🤖 Autonomía", "📋 Inspección"
+                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "📦 Repuestos", "🏭 Máquinas", "📋 Inspección"
             ])
             nuevos_widgets = {}
             for idx_wt, (tab_title, items_w) in enumerate(WIDGETS_POR_PESTANA):
@@ -6642,8 +6644,8 @@ def render_dashboard():
                 if q_cod:
                     st.session_state["reg_cod_eq"] = q_cod
                 st.session_state["qr_ticket_banner"] = f"📱 **Equipo cargado desde Código QR:** {q_eq or q_cod} ({q_area} • {st.session_state.get('reg_sala', '')}). Solo describe la falla y pulsa Registrar Ticket."
-        elif q_modo == "hoja_vida" and tabs_perm.get(SECCIONES_MENU[8], True):
-            st.session_state.seccion_activa = SECCIONES_MENU[8]
+        elif q_modo == "hoja_vida" and tabs_perm.get(SECCIONES_MENU[13], True):
+            st.session_state.seccion_activa = SECCIONES_MENU[13]
             st.session_state["hv_area_qr"] = q_area
             st.session_state["hv_eq_qr"] = q_eq
             st.session_state["hv_cod_qr"] = q_cod
@@ -8901,7 +8903,7 @@ def render_dashboard():
                 st.rerun()
             kits_falt = db.verificar_kits_pm_proximos(anio_plan, mes_plan)
             if kits_falt:
-                ao3.warning(f"📦 **{len(kits_falt)} kit(s)/repuesto(s) PM en stock bajo** (revisa en 🤖 Centro de Autonomía)")
+                ao3.warning(f"📦 **{len(kits_falt)} kit(s)/repuesto(s) PM en stock bajo** (revisa en 📦 Repuestos)")
             else:
                 ao3.success("📦 Kits y repuestos PM del mes en orden")
 
@@ -10281,631 +10283,367 @@ def render_dashboard():
 
 
     # ==========================================================
-    # PESTAÑA 8: CENTRO DE ALARMAS ACTIVAS (OPERACIÓN DIARIA)
+    # PESTAÑA 8: CENTRO DE ALARMAS, DESPACHO 48H Y CONFIG. AUTO-OT
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[7]:
         ver_al_act = w_perm.get("al_activas", True)
         ver_al_mttr = w_perm.get("al_mttr", True)
         ver_al_hist = w_perm.get("al_historial", True)
+        ver_al_not = w_perm.get("auto_notifs", True)
 
         if st.session_state.get("alarmas_feedback_msg"):
             st.success(st.session_state.pop("alarmas_feedback_msg"))
         if st.session_state.get("alarmas_error_msg"):
             st.error(st.session_state.pop("alarmas_error_msg"))
 
-        if not any([ver_al_act, ver_al_mttr, ver_al_hist]):
+        tiene_bloque_alarmas = any([ver_al_act, ver_al_mttr, ver_al_hist])
+        if not tiene_bloque_alarmas and not ver_al_not:
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
         else:
-            alertas_all_live = db.get_alertas_automaticas_live(solo_activas=False, limite=150)
-            alertas_activas_all = [a for a in alertas_all_live if a.get("estado") == "Activa"]
-            alertas_atendidas_all = [a for a in alertas_all_live if a.get("estado") != "Activa"]
-            n_crit_al = sum(1 for a in alertas_activas_all if a.get("severidad") == "Alta")
-            n_warn_al = len(alertas_activas_all) - n_crit_al
+            def _render_centro_alarmas_operativo():
+                alertas_all_live = db.get_alertas_automaticas_live(solo_activas=False, limite=150)
+                alertas_activas_all = [a for a in alertas_all_live if a.get("estado") == "Activa"]
+                alertas_atendidas_all = [a for a in alertas_all_live if a.get("estado") != "Activa"]
+                n_crit_al = sum(1 for a in alertas_activas_all if a.get("severidad") == "Alta")
+                n_warn_al = len(alertas_activas_all) - n_crit_al
 
-            meta_g_al = db.get_meta_mttr("GLOBAL")
-            escalados_al = db.detectar_escalamientos_mttr(horas_limite=meta_g_al)
+                meta_g_al = db.get_meta_mttr("GLOBAL")
+                escalados_al = db.detectar_escalamientos_mttr(horas_limite=meta_g_al)
 
-            # KPIs superiores del Centro de Alarmas
-            ak1, ak2, ak3, ak4 = st.columns(4)
-            ak1.metric("🚨 Alarmas Activas", len(alertas_activas_all), "Pendientes de atención")
-            ak2.metric("🔴 Severidad Crítica", n_crit_al, "Prioridad inmediata")
-            ak3.metric("🟡 Advertencias", n_warn_al, "Seguimiento operativo")
-            ak4.metric("⏱️ Tickets > Meta MTTR", len(escalados_al), f"Límite: {meta_g_al} hrs")
+                # KPIs superiores del Centro de Alarmas
+                ak1, ak2, ak3, ak4 = st.columns(4)
+                ak1.metric("🚨 Alarmas Activas", len(alertas_activas_all), "Pendientes de atención")
+                ak2.metric("🔴 Severidad Crítica", n_crit_al, "Prioridad inmediata")
+                ak3.metric("🟡 Advertencias", n_warn_al, "Seguimiento operativo")
+                ak4.metric("⏱️ Tickets > Meta MTTR", len(escalados_al), f"Límite: {meta_g_al} hrs")
 
-            if ver_al_act:
-                st.divider()
-                st.subheader(f"🔔 Centro de Alertas Activas ({len(alertas_activas_all)})")
+                if ver_al_act:
+                    st.divider()
+                    st.subheader(f"🔔 Centro de Alertas Activas ({len(alertas_activas_all)})")
 
-                tipos_disp = ["Todos"] + sorted(list({str(a.get("tipo") or "General") for a in alertas_activas_all}))
-                af1, af2, af3, af4 = st.columns([1.0, 1.1, 1.5, 1.1], vertical_alignment="bottom")
-                flt_sev = af1.selectbox("Severidad", ["Todas", "Alta", "Media"], format_func=lambda x: "Todas" if x == "Todas" else ("🔴 Crítica (Alta)" if x == "Alta" else "🟡 Advertencia (Media)"), key="al_flt_sev")
-                flt_tipo = af2.selectbox("Origen / Tipo", tipos_disp, key="al_flt_tipo")
-                flt_busq = af3.text_input("Buscar equipo, ticket o detalle", placeholder="Ej. Bomba #3, TKT-005, Vibración...", key="al_flt_busq").strip().lower()
+                    tipos_disp = ["Todos"] + sorted(list({str(a.get("tipo") or "General") for a in alertas_activas_all}))
+                    af1, af2, af3, af4 = st.columns([1.0, 1.1, 1.5, 1.1], vertical_alignment="bottom")
+                    flt_sev = af1.selectbox("Severidad", ["Todas", "Alta", "Media"], format_func=lambda x: "Todas" if x == "Todas" else ("🔴 Crítica (Alta)" if x == "Alta" else "🟡 Advertencia (Media)"), key="al_flt_sev")
+                    flt_tipo = af2.selectbox("Origen / Tipo", tipos_disp, key="al_flt_tipo")
+                    flt_busq = af3.text_input("Buscar equipo, ticket o detalle", placeholder="Ej. Bomba #3, TKT-005, Vibración...", key="al_flt_busq").strip().lower()
 
-                if can_close_tickets and alertas_activas_all:
-                    if af4.button("✅ Atender Todas", use_container_width=True, key="btn_al_ack_all", help="Marca como atendidas todas las alertas que coincidan con el filtro actual"):
-                        n_cerr = db.marcar_todas_alertas_atendidas(tipo=flt_tipo, severidad=flt_sev)
-                        st.session_state["alarmas_feedback_msg"] = f"✅ Se marcaron **{n_cerr}** alerta(s) como atendidas."
-                        st.rerun()
+                    if can_close_tickets and alertas_activas_all:
+                        if af4.button("✅ Atender Todas", use_container_width=True, key="btn_al_ack_all", help="Marca como atendidas todas las alertas que coincidan con el filtro actual"):
+                            n_cerr = db.marcar_todas_alertas_atendidas(tipo=flt_tipo, severidad=flt_sev)
+                            st.session_state["alarmas_feedback_msg"] = f"✅ Se marcaron **{n_cerr}** alerta(s) como atendidas."
+                            st.rerun()
 
-                alertas_filtradas = []
-                for al in alertas_activas_all:
-                    if flt_sev != "Todas" and al.get("severidad") != flt_sev:
-                        continue
-                    if flt_tipo != "Todos" and al.get("tipo") != flt_tipo:
-                        continue
-                    if flt_busq:
-                        blob_al = f"{al.get('tipo','')} {al.get('titulo','')} {al.get('detalle','')} {al.get('referencia','')}".lower()
-                        if flt_busq not in blob_al:
+                    alertas_filtradas = []
+                    for al in alertas_activas_all:
+                        if flt_sev != "Todas" and al.get("severidad") != flt_sev:
                             continue
-                    alertas_filtradas.append(al)
+                        if flt_tipo != "Todos" and al.get("tipo") != flt_tipo:
+                            continue
+                        if flt_busq:
+                            blob_al = f"{al.get('tipo','')} {al.get('titulo','')} {al.get('detalle','')} {al.get('referencia','')}".lower()
+                            if flt_busq not in blob_al:
+                                continue
+                        alertas_filtradas.append(al)
 
-                if alertas_filtradas:
-                    abiertos_cods_al = {t["codigo"].upper() for t in db.get_tickets_abiertos_live()}
-                    for al in alertas_filtradas:
-                        es_alta = (al.get("severidad") == "Alta")
-                        borde_c = "#dc2626" if es_alta else "#f59e0b"
-                        bg_badge = "#fee2e2" if es_alta else "#fef3c7"
-                        fg_badge = "#991b1b" if es_alta else "#92400e"
-                        lbl_sev = "🔴 CRÍTICA" if es_alta else "🟡 ADVERTENCIA"
-                        ref_str = str(al.get("referencia") or "").strip().upper()
-                        tiene_tkt_abierto = ref_str.startswith("TKT-") and ref_str in abiertos_cods_al
+                    if alertas_filtradas:
+                        abiertos_cods_al = {t["codigo"].upper() for t in db.get_tickets_abiertos_live()}
+                        for al in alertas_filtradas:
+                            es_alta = (al.get("severidad") == "Alta")
+                            borde_c = "#dc2626" if es_alta else "#f59e0b"
+                            bg_badge = "#fee2e2" if es_alta else "#fef3c7"
+                            fg_badge = "#991b1b" if es_alta else "#92400e"
+                            lbl_sev = "🔴 CRÍTICA" if es_alta else "🟡 ADVERTENCIA"
+                            ref_str = str(al.get("referencia") or "").strip().upper()
+                            tiene_tkt_abierto = ref_str.startswith("TKT-") and ref_str in abiertos_cods_al
 
-                        st.markdown(_html_compact(f"""
-                        <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:5px solid {borde_c};
-                                    border-radius:12px; padding:12px 16px; margin-bottom:6px; box-shadow:0 2px 6px rgba(15,23,42,0.04);">
-                            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                                <div style="font-size:14px; font-weight:800; color:#0f172a;">
-                                    {html.escape(str(al.get('titulo') or ''))}
+                            st.markdown(_html_compact(f"""
+                            <div style="background:#ffffff; border:1px solid #e2e8f0; border-left:5px solid {borde_c};
+                                        border-radius:12px; padding:12px 16px; margin-bottom:6px; box-shadow:0 2px 6px rgba(15,23,42,0.04);">
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                                    <div style="font-size:14px; font-weight:800; color:#0f172a;">
+                                        {html.escape(str(al.get('titulo') or ''))}
+                                    </div>
+                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <span style="background:{bg_badge}; color:{fg_badge}; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{lbl_sev}</span>
+                                        <span style="background:#e0f2fe; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">{html.escape(str(al.get('tipo') or 'Sistema'))}</span>
+                                        <span class="scada-mono" style="font-size:11px; color:#64748b;">🕒 {html.escape(str(al.get('timestamp') or ''))}</span>
+                                    </div>
                                 </div>
-                                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                                    <span style="background:{bg_badge}; color:{fg_badge}; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:800;">{lbl_sev}</span>
-                                    <span style="background:#e0f2fe; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">{html.escape(str(al.get('tipo') or 'Sistema'))}</span>
-                                    <span class="scada-mono" style="font-size:11px; color:#64748b;">🕒 {html.escape(str(al.get('timestamp') or ''))}</span>
+                                <div style="font-size:12.6px; color:#475569; margin-top:6px; line-height:1.45;">
+                                    {html.escape(str(al.get('detalle') or ''))}
                                 </div>
                             </div>
-                            <div style="font-size:12.6px; color:#475569; margin-top:6px; line-height:1.45;">
-                                {html.escape(str(al.get('detalle') or ''))}
-                            </div>
-                        </div>
-                        """), unsafe_allow_html=True)
+                            """), unsafe_allow_html=True)
 
-                        if can_close_tickets:
-                            if tiene_tkt_abierto:
-                                bc_1, bc_2, _ = st.columns([1.2, 1.0, 2.2])
-                                if bc_1.button(f"📋 Atender {ref_str}", type="primary", key=f"al_go_tkt_{al['id']}", use_container_width=True):
-                                    st.session_state["prefill_cierre_ticket_code"] = ref_str
-                                    st.session_state.seccion_activa = SECCIONES_MENU[0]
-                                    st.rerun()
-                                if bc_2.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
-                                    db.marcar_alerta_atendida(al["id"])
-                                    st.rerun()
-                            else:
-                                bc_1, _ = st.columns([1.0, 3.4])
-                                if bc_1.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
-                                    db.marcar_alerta_atendida(al["id"])
-                                    st.rerun()
-                else:
-                    st.success("✅ No hay alarmas activas pendientes con los filtros seleccionados. Toda la planta opera sin alertas abiertas.")
-
-            if ver_al_mttr:
-                st.divider()
-                st.subheader(f"⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_al} hrs)")
-                notif_cfg_al = cfg.get("notificaciones_cfg") or {}
-                if escalados_al:
-                    st.error(f"⚠️ **{len(escalados_al)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_al} hrs**:")
-                    df_esc_al = pd.DataFrame(escalados_al)
-                    df_esc_al.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
-                    _render_tabla_industrial(df_esc_al, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
-                    txt_esc_al = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
-                        f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
-                        for e in escalados_al
-                    )
-                    es1, es2 = st.columns(2)
-                    es1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_al)}", use_container_width=True)
-                    if es2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_alarm_tab"):
-                        ok_es, msg_es = db.enviar_correo_smtp(
-                            notif_cfg_al, notif_cfg_al.get("correo_supervision", ""),
-                            f"ESCALAMIENTO MTTR ({len(escalados_al)} tickets vencidos)", txt_esc_al
-                        )
-                        st.session_state["alarmas_feedback_msg" if ok_es else "alarmas_error_msg"] = msg_es
-                        st.rerun()
-                else:
-                    st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_al} hrs**.")
-
-            if ver_al_hist:
-                st.divider()
-                with st.expander(f"📜 Historial de Alertas Atendidas ({len(alertas_atendidas_all)})", expanded=False):
-                    if alertas_atendidas_all:
-                        df_al_h = pd.DataFrame([
-                            {
-                                "Fecha / Hora": a.get("timestamp", ""),
-                                "Severidad": "🔴 Alta" if a.get("severidad") == "Alta" else "🟡 Media",
-                                "Origen": a.get("tipo", ""),
-                                "Referencia": a.get("referencia", ""),
-                                "Título": a.get("titulo", ""),
-                                "Detalle": a.get("detalle", ""),
-                            }
-                            for a in alertas_atendidas_all[:60]
-                        ])
-                        _render_tabla_industrial(df_al_h, center_cols=["Fecha / Hora", "Severidad", "Origen", "Referencia"], max_height=320)
+                            if can_close_tickets:
+                                if tiene_tkt_abierto:
+                                    bc_1, bc_2, _ = st.columns([1.2, 1.0, 2.2])
+                                    if bc_1.button(f"📋 Atender {ref_str}", type="primary", key=f"al_go_tkt_{al['id']}", use_container_width=True):
+                                        st.session_state["prefill_cierre_ticket_code"] = ref_str
+                                        st.session_state.seccion_activa = SECCIONES_MENU[0]
+                                        st.rerun()
+                                    if bc_2.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
+                                        db.marcar_alerta_atendida(al["id"])
+                                        st.rerun()
+                                else:
+                                    bc_1, _ = st.columns([1.0, 3.4])
+                                    if bc_1.button("✅ Atendida", key=f"al_ack_{al['id']}", use_container_width=True):
+                                        db.marcar_alerta_atendida(al["id"])
+                                        st.rerun()
                     else:
-                        st.info("Todavía no hay alertas atendidas en el historial.")
+                        st.success("✅ No hay alarmas activas pendientes con los filtros seleccionados. Toda la planta opera sin alertas abiertas.")
+
+                if ver_al_mttr:
+                    st.divider()
+                    st.subheader(f"⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_al} hrs)")
+                    notif_cfg_al = cfg.get("notificaciones_cfg") or {}
+                    if escalados_al:
+                        st.error(f"⚠️ **{len(escalados_al)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_al} hrs**:")
+                        df_esc_al = pd.DataFrame(escalados_al)
+                        df_esc_al.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
+                        _render_tabla_industrial(df_esc_al, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
+                        txt_esc_al = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
+                            f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
+                            for e in escalados_al
+                        )
+                        es1, es2 = st.columns(2)
+                        es1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_al)}", use_container_width=True)
+                        if es2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_alarm_tab"):
+                            ok_es, msg_es = db.enviar_correo_smtp(
+                                notif_cfg_al, notif_cfg_al.get("correo_supervision", ""),
+                                f"ESCALAMIENTO MTTR ({len(escalados_al)} tickets vencidos)", txt_esc_al
+                            )
+                            st.session_state["alarmas_feedback_msg" if ok_es else "alarmas_error_msg"] = msg_es
+                            st.rerun()
+                    else:
+                        st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_al} hrs**.")
+
+                if ver_al_hist:
+                    st.divider()
+                    with st.expander(f"📜 Historial de Alertas Atendidas ({len(alertas_atendidas_all)})", expanded=False):
+                        if alertas_atendidas_all:
+                            df_al_h = pd.DataFrame([
+                                {
+                                    "Fecha / Hora": a.get("timestamp", ""),
+                                    "Severidad": "🔴 Alta" if a.get("severidad") == "Alta" else "🟡 Media",
+                                    "Origen": a.get("tipo", ""),
+                                    "Referencia": a.get("referencia", ""),
+                                    "Título": a.get("titulo", ""),
+                                    "Detalle": a.get("detalle", ""),
+                                }
+                                for a in alertas_atendidas_all[:60]
+                            ])
+                            _render_tabla_industrial(df_al_h, center_cols=["Fecha / Hora", "Severidad", "Origen", "Referencia"], max_height=320)
+                        else:
+                            st.info("Todavía no hay alertas atendidas en el historial.")
+
+            def _render_despacho_y_auto_ot():
+                notif_cfg = cfg.get("notificaciones_cfg") or {}
+                cur_y_n = str(datetime.now().year)
+                cur_m_n = logic.NOMBRES_MESES[datetime.now().month - 1]
+
+                st.markdown("#### 📨 Despacho Automático de Aviso a Producción (Próximas 48h / Semana)")
+                dp1, dp2 = st.columns([2.2, 1.0], vertical_alignment="center")
+                dp1.caption("Genera automáticamente la lista de equipos agendados próximos a mantenimiento para enviar a Producción por WhatsApp, Correo o Telegram.")
+                dias_aviso = dp2.selectbox("Ventana de aviso", [2, 3, 7], format_func=lambda d: f"Próximas {d*24} horas ({d} días)", key="desp_dias_sel")
+
+                res_48 = db.generar_resumen_despacho_48h(cur_y_n, cur_m_n, dias_adelante=int(dias_aviso))
+                st.text_area("Mensaje listo para despachar a Producción", value=res_48["texto"], height=145, key="txt_despacho_48h")
+
+                wa_url = f"https://wa.me/?text={urllib.parse.quote(res_48['texto'])}"
+                db_c1, db_c2, db_c3 = st.columns(3)
+                db_c1.link_button("💬 Abrir en WhatsApp", wa_url, use_container_width=True)
+                if db_c2.button("📧 Enviar por Correo (SMTP)", use_container_width=True, key="btn_send_48_smtp"):
+                    ok_e, msg_e = db.enviar_correo_smtp(
+                        notif_cfg, notif_cfg.get("correo_produccion", ""),
+                        f"Aviso Preventivo Mantenimiento ({cur_m_n} {cur_y_n})", res_48["texto"]
+                    )
+                    st.session_state["alarmas_feedback_msg" if ok_e else "alarmas_error_msg"] = msg_e
+                    st.rerun()
+                if db_c3.button("✈️ Enviar por Telegram", use_container_width=True, key="btn_send_48_tg"):
+                    ok_tg, msg_tg = db.enviar_mensaje_telegram(
+                        notif_cfg.get("telegram_token", ""), notif_cfg.get("telegram_chat_id", ""), res_48["texto"]
+                    )
+                    st.session_state["alarmas_feedback_msg" if ok_tg else "alarmas_error_msg"] = msg_tg
+                    st.rerun()
+
+                if is_admin:
+                    st.divider()
+                    with st.expander("⚙️ Configuración de Canales (SMTP / Telegram) y Reglas Auto-OT IoT", expanded=True):
+                        nc1, nc2, nc3 = st.columns(3)
+                        auto_iot_al = nc1.checkbox("🤖 Auto-OT al entrar Baliza en ALARMA", value=bool(notif_cfg.get("auto_ot_iot_alarma", False)), key="cfg_auto_iot_al")
+                        auto_iot_pm = nc2.checkbox("⏱️ Auto-OT al superar % Horómetro PM", value=bool(notif_cfg.get("auto_ot_iot_horometro", False)), key="cfg_auto_iot_pm")
+                        auto_iot_pct = nc3.number_input("Umbral Horómetro (%)", min_value=50.0, max_value=100.0, value=float(notif_cfg.get("auto_ot_iot_horometro_pct", 90.0)), step=5.0, key="cfg_auto_iot_pct")
+
+                        st.markdown("**Correo Saliente (SMTP):**")
+                        sm1, sm2, sm3, sm4 = st.columns([1.4, 0.7, 1.3, 1.2])
+                        s_host = sm1.text_input("Servidor SMTP", value=notif_cfg.get("smtp_host", "smtp.gmail.com"), key="cfg_smtp_h")
+                        s_port = sm2.number_input("Puerto", min_value=25, max_value=65535, value=int(notif_cfg.get("smtp_port", 587)), key="cfg_smtp_p")
+                        s_user = sm3.text_input("Correo remitente", value=notif_cfg.get("smtp_user", ""), key="cfg_smtp_u")
+                        s_pass = sm4.text_input("Contraseña / App Password", value=notif_cfg.get("smtp_pass", ""), type="password", key="cfg_smtp_pw")
+                        sm5, sm6 = st.columns(2)
+                        s_prod = sm5.text_input("Correos Producción (separados por coma)", value=notif_cfg.get("correo_produccion", ""), key="cfg_c_prod")
+                        s_sup = sm6.text_input("Correos Supervisión / Escalamiento", value=notif_cfg.get("correo_supervision", ""), key="cfg_c_sup")
+
+                        st.markdown("**Telegram Bot (Opcional):**")
+                        tg1, tg2 = st.columns(2)
+                        t_tok = tg1.text_input("Bot Token", value=notif_cfg.get("telegram_token", ""), type="password", key="cfg_tg_tok")
+                        t_cid = tg2.text_input("Chat ID / Grupo", value=notif_cfg.get("telegram_chat_id", ""), key="cfg_tg_cid")
+
+                        if st.button("💾 Guardar Configuración de Notificaciones y Auto-OT", type="primary", use_container_width=True, key="btn_save_notif_cfg"):
+                            cfg["notificaciones_cfg"] = {
+                                "auto_ot_iot_alarma": bool(auto_iot_al),
+                                "auto_ot_iot_horometro": bool(auto_iot_pm),
+                                "auto_ot_iot_horometro_pct": float(auto_iot_pct),
+                                "smtp_host": s_host.strip(),
+                                "smtp_port": int(s_port),
+                                "smtp_user": s_user.strip(),
+                                "smtp_pass": s_pass.strip(),
+                                "correo_produccion": s_prod.strip(),
+                                "correo_supervision": s_sup.strip(),
+                                "telegram_token": t_tok.strip(),
+                                "telegram_chat_id": t_cid.strip(),
+                            }
+                            db.save_config(cfg)
+                            st.session_state["alarmas_feedback_msg"] = "✅ Configuración de canales y reglas Auto-OT IoT guardada."
+                            st.rerun()
+
+            if tiene_bloque_alarmas and ver_al_not:
+                t_al_1, t_al_2 = st.tabs([
+                    "🚨 Alarmas Activas y Escalamiento MTTR",
+                    "📨 Despacho 48h y Config. Auto-OT",
+                ])
+                with t_al_1:
+                    _render_centro_alarmas_operativo()
+                with t_al_2:
+                    _render_despacho_y_auto_ot()
+            elif tiene_bloque_alarmas:
+                _render_centro_alarmas_operativo()
+            else:
+                _render_despacho_y_auto_ot()
 
     # ==========================================================
-    # PESTAÑA 9: CENTRO DE AUTONOMÍA (QR + HOJA DE VIDA + REPUESTOS + CONFIG. AUTO-OT)
+    # PESTAÑA 9: ALMACÉN DE REPUESTOS CRÍTICOS Y KITS PM
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[8]:
-        ver_a_qr = w_perm.get("auto_qr", True)
         ver_a_rep = w_perm.get("auto_repuestos", True)
-        ver_a_not = w_perm.get("auto_notifs", True)
 
         if st.session_state.get("auto_feedback_msg"):
             st.success(st.session_state.pop("auto_feedback_msg"))
         if st.session_state.get("auto_error_msg"):
             st.error(st.session_state.pop("auto_error_msg"))
 
-        sub_tabs_def = []
-        if ver_a_qr:
-            sub_tabs_def.append(("qr", "🏷️ Códigos QR y Hoja de Vida"))
-        if ver_a_rep:
-            sub_tabs_def.append(("rep", "📦 Repuestos Críticos y Kits PM"))
-        if ver_a_not:
-            sub_tabs_def.append(("not", "📨 Despacho 48h y Config. Auto-OT"))
-
-        if not sub_tabs_def:
-            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        if not ver_a_rep:
+            st.info("🔒 Esta sección fue ocultada por el Administrador.")
         else:
-            tabs_ui_auto = st.tabs([lbl for _, lbl in sub_tabs_def])
-            for idx_st, (tk, _) in enumerate(sub_tabs_def):
-                with tabs_ui_auto[idx_st]:
-                    # ----------------------------------------------------------
-                    # SUB-TAB A: CÓDIGOS QR Y HOJA DE VIDA DIGITAL DEL ACTIVO
-                    # ----------------------------------------------------------
-                    if tk == "qr":
-                        url_guardada = (cfg.get("portal_base_url") or "").strip()
-                        url_fallback = "https://app-mantenimiento-energia-control.streamlit.app"
+            st.subheader("📦 Repuestos Críticos, Kits PM y Requisición")
+            repuestos_all = db.get_repuestos_inventario()
+            reps_bajos = [r for r in repuestos_all if r["stock_actual"] <= r["stock_minimo"]]
+            val_inv = sum(r["stock_actual"] * r["costo_unitario"] for r in repuestos_all)
 
-                        if is_superadmin:
-                            if st.session_state.pop("qr_reset_base_url", False):
-                                st.session_state["inp_portal_base_url"] = ""
+            rk1, rk2, rk3, rk4 = st.columns(4)
+            rk1.metric("Total Repuestos", len(repuestos_all))
+            rk2.metric("Stock Óptimo", len(repuestos_all) - len(reps_bajos))
+            rk3.metric("Stock Bajo / Crítico", len(reps_bajos), "Requieren compra" if reps_bajos else "Al día", delta_color="inverse")
+            rk4.metric("Valor Inventario Est.", f"${val_inv:,.2f}")
 
-                            u1, u2, u3 = st.columns([2.4, 0.75, 0.65], vertical_alignment="bottom")
-                            url_in = u1.text_input(
-                                "🌐 URL Base del Portal (para enlaces QR en celular)",
-                                value=url_guardada,
-                                placeholder="https://tu-portal.streamlit.app",
-                                key="inp_portal_base_url"
-                            )
-                            if u2.button("💾 Guardar URL", type="primary", use_container_width=True, key="btn_save_base_url"):
-                                nueva_url = (url_in or "").strip().rstrip("/")
-                                if not nueva_url:
-                                    st.warning("⚠️ Ingresa una URL válida antes de guardar.")
-                                else:
-                                    cfg["portal_base_url"] = nueva_url
-                                    db.save_config(cfg)
-                                    st.session_state["auto_feedback_msg"] = "✅ URL base para etiquetas QR actualizada."
-                                    st.rerun()
-                            if u3.button("🗑️ Borrar", use_container_width=True, key="btn_clear_base_url", help="Borrar la URL guardada para escribir una nueva"):
-                                cfg["portal_base_url"] = ""
-                                db.save_config(cfg)
-                                st.session_state["qr_reset_base_url"] = True
-                                st.session_state["auto_feedback_msg"] = "🧹 URL base borrada. Escribe la nueva URL y pulsa Guardar."
-                                st.rerun()
-                            base_url_qr = (url_in or url_guardada or url_fallback).strip().rstrip("/")
+            # Requisición Automática de Compra (Excel + PDF)
+            if reps_bajos:
+                st.warning(f"⚠️ **{len(reps_bajos)} repuesto(s) en stock mínimo o agotados.** Genera la Requisición Automática de Compra en un clic:")
+                rq1, rq2 = st.columns(2)
+                rq1.download_button(
+                    f"📥 Descargar Requisición Excel ({len(reps_bajos)} ítems).xlsx",
+                    data=charts.build_excel_requisicion_repuestos(reps_bajos),
+                    file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    use_container_width=True,
+                    key="dl_req_xlsx"
+                )
+                rq2.download_button(
+                    f"📄 Descargar Requisición PDF ({len(reps_bajos)} ítems).pdf",
+                    data=charts.build_pdf_requisicion_compra(reps_bajos),
+                    file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key="dl_req_pdf"
+                )
+
+            # Alerta de Kits faltantes para PMs del mes actual
+            cur_y_rep = str(datetime.now().year)
+            cur_m_rep = logic.NOMBRES_MESES[datetime.now().month - 1]
+            kits_m = db.verificar_kits_pm_proximos(cur_y_rep, cur_m_rep)
+            if kits_m:
+                with st.expander(f"⚠️ Kits PM con Repuestos Faltantes para {cur_m_rep} {cur_y_rep} ({len(kits_m)})", expanded=True):
+                    df_km = pd.DataFrame(kits_m)[["fecha_programada", "equipo", "tipo_pm", "repuesto", "stock_actual", "stock_minimo", "estado"]]
+                    df_km.columns = ["Fecha PM", "Equipo", "Tipo PM", "Repuesto Asociado", "Actual", "Mínimo", "Estado"]
+                    _render_tabla_industrial(df_km, center_cols=["Fecha PM", "Tipo PM", "Actual", "Mínimo", "Estado"], max_height=220)
+
+            # Tabla de Inventario
+            if repuestos_all:
+                df_rep = pd.DataFrame([
+                    {
+                        "Código": r["codigo"], "Repuesto": r["nombre"], "Categoría": r["categoria"],
+                        "Stock": f"{r['stock_actual']:g} {r['unidad']}", "Mínimo": f"{r['stock_minimo']:g}",
+                        "Estado": r["estado_stock"], "Costo ($)": f"${r['costo_unitario']:,.2f}",
+                        "Ubicación": r["ubicacion"], "Equipos / Códigos": r["equipos_asociados"],
+                    }
+                    for r in repuestos_all
+                ])
+                _render_tabla_industrial(df_rep, center_cols=["Código", "Stock", "Mínimo", "Estado", "Costo ($)"], max_height=340)
+
+            # Movimientos rápidos (Ingreso / Consumo)
+            if can_close_tickets and repuestos_all:
+                with st.expander("🔄 Registrar Ingreso (Compra) o Consumo Rápido", expanded=False):
+                    map_r_mv = {f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})": r for r in repuestos_all}
+                    rm1, rm2, rm3, rm4 = st.columns([2.0, 0.9, 0.8, 1.3])
+                    r_mv_lbl = rm1.selectbox("Repuesto", list(map_r_mv.keys()), key="rep_mv_sel")
+                    r_mv_tipo = rm2.selectbox("Movimiento", ["Entrada (+)", "Consumo (-)"], key="rep_mv_tipo")
+                    r_mv_qty = rm3.number_input("Cantidad", min_value=0.5, value=1.0, step=1.0, key="rep_mv_qty")
+                    r_mv_nota = rm4.text_input("Nota / OT", placeholder="Ej. Compra OC-44 / TKT-012", key="rep_mv_nota")
+                    if st.button("✅ Aplicar Movimiento de Stock", type="primary", use_container_width=True, key="btn_apply_rep_mv"):
+                        r_sel_m = map_r_mv[r_mv_lbl]
+                        if r_mv_tipo.startswith("Entrada"):
+                            ok_rm, msg_rm = db.registrar_entrada_repuesto(r_sel_m["id"], float(r_mv_qty), user["name"], r_mv_nota or "Reposición")
                         else:
-                            base_url_qr = (url_guardada or url_fallback).strip().rstrip("/")
-                            st.markdown(
-                                '<span style="font-size:13px; font-weight:600; color:#334155;">'
-                                '🌐 URL Base del Portal (solo lectura — copiar enlace)</span>',
-                                unsafe_allow_html=True
-                            )
-                            st.code(base_url_qr, language=None)
-                            st.caption("🔒 Solo el Administrador Principal puede modificar o borrar esta URL.")
+                            ok_rm, msg_rm, _ = db.registrar_consumo_repuesto(r_sel_m["id"], float(r_mv_qty), r_mv_nota, "", user["name"], "Consumo directo")
+                        st.session_state["auto_feedback_msg" if ok_rm else "auto_error_msg"] = msg_rm
+                        st.rerun()
 
-                        # Selector de Área y Equipo (con soporte de precarga QR)
-                        hv_a_qr = st.session_state.pop("hv_area_qr", None)
-                        hv_e_qr = st.session_state.pop("hv_eq_qr", None)
-                        if hv_a_qr and hv_a_qr in base_areas:
-                            st.session_state["qr_sel_area"] = hv_a_qr
-                        if hv_e_qr:
-                            st.session_state["qr_sel_eq"] = hv_e_qr
+            # Alta de nuevo repuesto (Admin)
+            if is_admin:
+                with st.expander("➕ Agregar Nuevo Repuesto Crítico al Inventario", expanded=False):
+                    nr1, nr2, nr3, nr4 = st.columns([1.0, 1.8, 1.1, 0.7])
+                    n_cod = nr1.text_input("Código *", placeholder="Ej. REP-ROD-002", key="nr_cod")
+                    n_nom = nr2.text_input("Descripción *", placeholder="Ej. Rodamiento 6205-2RS", key="nr_nom")
+                    n_cat = nr3.text_input("Categoría", value="Mecánica", key="nr_cat")
+                    n_und = nr4.text_input("Unidad", value="Und", key="nr_und")
+                    nr5, nr6, nr7, nr8 = st.columns(4)
+                    n_stk = nr5.number_input("Stock Actual", min_value=0.0, value=4.0, step=1.0, key="nr_stk")
+                    n_min = nr6.number_input("Stock Mínimo", min_value=0.0, value=2.0, step=1.0, key="nr_min")
+                    n_cos = nr7.number_input("Costo Unit. ($)", min_value=0.0, value=25.0, step=1.0, key="nr_cos")
+                    n_ubi = nr8.text_input("Ubicación", value="Almacén Mant.", key="nr_ubi")
+                    nr9, nr10 = st.columns([2.0, 1.0])
+                    n_eqs = nr9.text_input("Códigos/Nombres de Equipos Asociados (separados por coma)", placeholder="Ej. BOM-01, CMP-01", key="nr_eqs")
+                    n_frq = nr10.text_input("Frecuencias PM", value="M,T,S,A", key="nr_frq")
+                    if st.button("💾 Guardar Repuesto", type="primary", use_container_width=True, key="btn_save_new_rep"):
+                        ok_nr, msg_nr = db.save_repuesto_inventario({
+                            "codigo": n_cod, "nombre": n_nom, "categoria": n_cat, "unidad": n_und,
+                            "stock_actual": n_stk, "stock_minimo": n_min, "costo_unitario": n_cos,
+                            "ubicacion": n_ubi, "equipos_asociados": n_eqs, "frecuencias_pm": n_frq
+                        })
+                        st.session_state["auto_feedback_msg" if ok_nr else "auto_error_msg"] = msg_nr
+                        st.rerun()
 
-                        q1, q2, q3 = st.columns([1.2, 1.5, 1.1])
-                        qr_area = q1.selectbox("Área", base_areas, key="qr_sel_area")
-                        eqs_qr_area = cfg["equiposPorArea"].get(qr_area, [])
-                        nombres_qr = [e["nombre"] for e in eqs_qr_area]
-                        if not nombres_qr:
-                            st.info(f"No hay equipos registrados en **{qr_area}**.")
-                        else:
-                            if st.session_state.get("qr_sel_eq") not in nombres_qr:
-                                st.session_state["qr_sel_eq"] = nombres_qr[0]
-                            qr_eq_nom = q2.selectbox("Equipo / Activo", nombres_qr, key="qr_sel_eq")
-                            qr_modo_imp = q3.selectbox(
-                                "Acción al escanear QR",
-                                ["ticket", "hoja_vida"],
-                                format_func=lambda m: "🚨 Abrir Ticket Rápido" if m == "ticket" else "📖 Abrir Hoja de Vida",
-                                key="qr_sel_modo"
-                            )
-                            eq_qr_obj = next((e for e in eqs_qr_area if e["nombre"] == qr_eq_nom), eqs_qr_area[0])
-                            eq_qr_cod = eq_qr_obj.get("codigo", "")
-                            eq_qr_sala = eq_qr_obj.get("sala", "")
-
-                            params_tkt = urllib.parse.urlencode({
-                                "qr_modo": "ticket", "area": qr_area, "sala": eq_qr_sala,
-                                "equipo": qr_eq_nom, "codigo": eq_qr_cod
-                            })
-                            params_hv = urllib.parse.urlencode({
-                                "qr_modo": "hoja_vida", "area": qr_area, "sala": eq_qr_sala,
-                                "equipo": qr_eq_nom, "codigo": eq_qr_cod
-                            })
-                            url_tkt = f"{base_url_qr.rstrip('/')}/?{params_tkt}"
-                            url_hv = f"{base_url_qr.rstrip('/')}/?{params_hv}"
-                            url_activo = url_tkt if qr_modo_imp == "ticket" else url_hv
-
-                            # Vista QR + Exportación Masiva PDF
-                            qv1, qv2 = st.columns([1.0, 2.0], vertical_alignment="center")
-                            with qv1:
-                                png_qr = charts.build_qr_png_bytes(url_activo, scale=6, border=3)
-                                st.image(png_qr, caption=f"{eq_qr_cod or qr_eq_nom} • {'Ticket Rápido' if qr_modo_imp == 'ticket' else 'Hoja de Vida'}", width=205)
-                                st.download_button(
-                                    "📥 Descargar QR (.png)",
-                                    data=png_qr,
-                                    file_name=f"QR_{eq_qr_cod or qr_eq_nom}_{qr_modo_imp}.png",
-                                    mime="image/png",
-                                    use_container_width=True,
-                                    key="dl_single_qr_png"
-                                )
-                            with qv2:
-                                st.markdown(f"#### 🏷️ {qr_eq_nom} `{eq_qr_cod or 'S/C'}`")
-                                st.caption(f"📍 **{qr_area}** • Sala: **{eq_qr_sala or 'General'}**")
-                                st.code(url_activo, language="text")
-
-                                # Imprimir hoja PDF de etiquetas QR (del área o de toda la planta)
-                                lista_area_pdf = [{"area": qr_area, **e} for e in eqs_qr_area]
-                                lista_planta_pdf = [
-                                    {"area": a_k, **e_o}
-                                    for a_k, e_l in cfg.get("equiposPorArea", {}).items()
-                                    for e_o in e_l
-                                ]
-                                qb1, qb2 = st.columns(2)
-                                if qb1.button(f"🖨️ Preparar PDF QR — {qr_area} ({len(lista_area_pdf)})", type="primary", use_container_width=True, key="btn_prep_qr_area"):
-                                    st.session_state["qr_pdf_ready"] = (
-                                        f"Etiquetas_QR_{qr_area}_{qr_modo_imp}.pdf",
-                                        charts.build_pdf_etiquetas_qr(lista_area_pdf, base_url_qr, modo=qr_modo_imp),
-                                    )
-                                if qb2.button(f"🖨️ Preparar PDF QR — Planta ({len(lista_planta_pdf)})", use_container_width=True, key="btn_prep_qr_planta"):
-                                    st.session_state["qr_pdf_ready"] = (
-                                        f"Etiquetas_QR_Planta_Completa_{qr_modo_imp}.pdf",
-                                        charts.build_pdf_etiquetas_qr(lista_planta_pdf, base_url_qr, modo=qr_modo_imp),
-                                    )
-                                if st.session_state.get("qr_pdf_ready"):
-                                    fname_qr, bytes_qr = st.session_state["qr_pdf_ready"]
-                                    st.download_button(
-                                        f"📥 Descargar {fname_qr}",
-                                        data=bytes_qr,
-                                        file_name=fname_qr,
-                                        mime="application/pdf",
-                                        use_container_width=True,
-                                        key="dl_pdf_qr_ready"
-                                    )
-
-                            st.divider()
-                            # HOJA DE VIDA DIGITAL COMPLETA DEL EQUIPO
-                            hv = db.get_hoja_vida_equipo(qr_area, qr_eq_nom, eq_qr_cod)
-                            hvh1, hvh2 = st.columns([2.3, 1.1], vertical_alignment="center")
-                            hvh1.markdown(f"### 📖 Hoja de Vida Digital — {qr_eq_nom}")
-                            hv_key_cur = f"{qr_area}|{qr_eq_nom}|{eq_qr_cod}"
-                            if hvh2.button("⚙️ Preparar Hoja de Vida (.pdf)", type="primary", use_container_width=True, key="btn_prep_hv_pdf"):
-                                st.session_state["hv_pdf_ready"] = (
-                                    hv_key_cur,
-                                    charts.build_pdf_hoja_vida_equipo(hv, qr_url_ticket=url_tkt),
-                                )
-                            hv_cached = st.session_state.get("hv_pdf_ready")
-                            if hv_cached and hv_cached[0] == hv_key_cur:
-                                st.download_button(
-                                    f"📥 Descargar Hoja de Vida — {qr_eq_nom}.pdf",
-                                    data=hv_cached[1],
-                                    file_name=f"Hoja_Vida_{eq_qr_cod or qr_eq_nom}.pdf",
-                                    mime="application/pdf",
-                                    use_container_width=True,
-                                    key="dl_pdf_hoja_vida"
-                                )
-
-                            hm1, hm2, hm3, hm4 = st.columns(4)
-                            hm1.metric("Averías Históricas", hv["total_averias"])
-                            hm2.metric("Horas de Parada", f"{hv['horas_parada']} h")
-                            hm3.metric("Checklists PM", len(hv["checklists"]))
-                            hm4.metric("Manuales / Planos", len(hv["documentos"]))
-
-                            hvt1, hvt2, hvt3, hvt4 = st.tabs([
-                                f"🚨 Fallas y Tickets ({len(hv['tickets'])})",
-                                f"🗓️ PMs y Checklists ({len(hv['plan_items']) + len(hv['checklists'])})",
-                                f"📦 Repuestos y RCA ({len(hv['repuestos']) + len(hv['rcas'])})",
-                                f"📎 Manuales y Planos ({len(hv['documentos'])})",
-                            ])
-                            with hvt1:
-                                if hv["tickets"]:
-                                    df_hv_t = pd.DataFrame([
-                                        {
-                                            "Código": t["codigo"], "Estado": t["estado"], "Fecha": t.get("fecha_visual") or f"{t['mes']} {t['anio']}",
-                                            "Tipo": t.get("tipo_tarea", ""), "Falla": t.get("tipo_falla", ""),
-                                            "Tiempo": t.get("tiempo_total", ""), "Técnico": t.get("tecnico", ""),
-                                            "Descripción": t.get("descripcion", "")[:65],
-                                        }
-                                        for t in hv["tickets"]
-                                    ])
-                                    _render_tabla_industrial(df_hv_t, center_cols=["Código", "Estado", "Fecha", "Tipo", "Tiempo"], max_height=260)
-                                else:
-                                    st.info("Este equipo no tiene tickets ni fallas registradas aún.")
-                            with hvt2:
-                                if hv["plan_items"]:
-                                    df_hv_p = pd.DataFrame([
-                                        {
-                                            "Periodo": f"{p['mes']} {p['anio']}",
-                                            "Fecha Agendada": db.formatear_fecha_corta_es(p.get("fecha_programada", "")) or "Sin fecha",
-                                            "Tipo PM": p.get("tipo_pm", ""),
-                                            "Técnico": p.get("tecnico_slot") or "-",
-                                            "Estado": p.get("estado", ""),
-                                            "Handover": p.get("estado_handover") or "Programado",
-                                        }
-                                        for p in hv["plan_items"]
-                                    ])
-                                    _render_tabla_industrial(df_hv_p, center_cols=["Periodo", "Fecha Agendada", "Tipo PM", "Estado"], max_height=220)
-                                if hv["checklists"]:
-                                    st.markdown("**Últimos Checklists Digitales Firmados:**")
-                                    for ch_it in hv["checklists"][:5]:
-                                        cc1, cc2 = st.columns([3.0, 1.0], vertical_alignment="center")
-                                        cc1.write(f"• **{ch_it['fecha_ejecucion']}** — {ch_it['titulo_checklist']} ({ch_it['resultado']}) • Técnico: `{ch_it['tecnico']}`")
-                                        cc2.download_button(
-                                            "📄 PDF",
-                                            data=charts.build_pdf_comprobante_checklist(ch_it),
-                                            file_name=f"Comprobante_PM_{ch_it['id']}.pdf",
-                                            mime="application/pdf",
-                                            use_container_width=True,
-                                            key=f"dl_hv_chk_{ch_it['id']}"
-                                        )
-                                if not hv["plan_items"] and not hv["checklists"]:
-                                    st.info("Sin mantenimientos preventivos registrados para este activo.")
-                            with hvt3:
-                                if hv["repuestos"]:
-                                    df_hv_r = pd.DataFrame([
-                                        {"Código": r["codigo"], "Repuesto": r["nombre"], "Stock": f"{r['stock_actual']:g} {r['unidad']}", "Mínimo": r["stock_minimo"], "Estado": r["estado_stock"]}
-                                        for r in hv["repuestos"]
-                                    ])
-                                    _render_tabla_industrial(df_hv_r, center_cols=["Código", "Stock", "Mínimo", "Estado"], max_height=200)
-                                else:
-                                    st.caption("Sin repuestos vinculados por código todavía (asocia el código en 📦 Repuestos Críticos).")
-                                if hv["rcas"]:
-                                    for rca_h in hv["rcas"]:
-                                        st.write(f"🧠 **{rca_h['fecha']}** — Causa Raíz: {rca_h['causa_raiz']} | Acción: {rca_h['accion_correctiva']}")
-                            with hvt4:
-                                if hv["documentos"]:
-                                    for d_eq in hv["documentos"]:
-                                        dc1, dc2 = st.columns([4.2, 0.7], vertical_alignment="center")
-                                        link_md = f" — [Abrir enlace]({d_eq['url_referencia']})" if d_eq.get("url_referencia") else ""
-                                        dc1.markdown(f"📎 **[{d_eq['tipo_doc']}] {d_eq['titulo']}**{link_md}  \n<span style='font-size:12px; color:#64748b;'>{d_eq.get('notas','')} ({d_eq['fecha_carga']})</span>", unsafe_allow_html=True)
-                                        if is_admin and dc2.button("🗑️", key=f"del_doc_{d_eq['id']}"):
-                                            db.delete_documento_equipo(d_eq["id"])
-                                            st.rerun()
-                                else:
-                                    st.caption("No hay manuales, planos o fichas técnicas adjuntas todavía.")
-                                if is_admin:
-                                    with st.expander("➕ Adjuntar Manual, Plano o Enlace Técnico", expanded=False):
-                                        dd1, dd2 = st.columns([1.8, 1.0])
-                                        doc_tit = dd1.text_input("Título del documento *", placeholder="Ej. Manual Eléctrico + Diagrama Unifilar", key="doc_hv_tit")
-                                        doc_tip = dd2.selectbox("Tipo", ["Manual", "Plano Eléctrico", "Plano Mecánico", "Ficha Técnica", "SOP / GMP"], key="doc_hv_tip")
-                                        doc_url = st.text_input("Enlace / Ruta (Google Drive, SharePoint, carpeta red)", placeholder="https://...", key="doc_hv_url")
-                                        doc_not = st.text_input("Notas / Ubicación física", placeholder="Ej. Carpeta técnica #3 / Estante Mantenimiento", key="doc_hv_not")
-                                        if st.button("💾 Adjuntar a Hoja de Vida", type="primary", use_container_width=True, key="btn_add_doc_hv"):
-                                            ok_d, msg_d = db.add_documento_equipo(qr_area, qr_eq_nom, eq_qr_cod, doc_tit, doc_tip, doc_url, doc_not)
-                                            if ok_d:
-                                                st.session_state["auto_feedback_msg"] = f"✅ {msg_d}"
-                                                st.rerun()
-                                            else:
-                                                st.error(msg_d)
-
-                    # ----------------------------------------------------------
-                    # SUB-TAB B: INVENTARIO DE REPUESTOS CRÍTICOS, KITS PM Y REQUISICIÓN
-                    # ----------------------------------------------------------
-                    elif tk == "rep":
-                        repuestos_all = db.get_repuestos_inventario()
-                        reps_bajos = [r for r in repuestos_all if r["stock_actual"] <= r["stock_minimo"]]
-                        val_inv = sum(r["stock_actual"] * r["costo_unitario"] for r in repuestos_all)
-
-                        rk1, rk2, rk3, rk4 = st.columns(4)
-                        rk1.metric("Total Repuestos", len(repuestos_all))
-                        rk2.metric("Stock Óptimo", len(repuestos_all) - len(reps_bajos))
-                        rk3.metric("Stock Bajo / Crítico", len(reps_bajos), "Requieren compra" if reps_bajos else "Al día", delta_color="inverse")
-                        rk4.metric("Valor Inventario Est.", f"${val_inv:,.2f}")
-
-                        # Requisición Automática de Compra (Excel + PDF)
-                        if reps_bajos:
-                            st.warning(f"⚠️ **{len(reps_bajos)} repuesto(s) en stock mínimo o agotados.** Genera la Requisición Automática de Compra en un clic:")
-                            rq1, rq2 = st.columns(2)
-                            rq1.download_button(
-                                f"📥 Descargar Requisición Excel ({len(reps_bajos)} ítems).xlsx",
-                                data=charts.build_excel_requisicion_repuestos(reps_bajos),
-                                file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                type="primary",
-                                use_container_width=True,
-                                key="dl_req_xlsx"
-                            )
-                            rq2.download_button(
-                                f"📄 Descargar Requisición PDF ({len(reps_bajos)} ítems).pdf",
-                                data=charts.build_pdf_requisicion_compra(reps_bajos),
-                                file_name=f"Requisicion_Repuestos_{datetime.now().strftime('%Y%m%d')}.pdf",
-                                mime="application/pdf",
-                                use_container_width=True,
-                                key="dl_req_pdf"
-                            )
-
-                        # Alerta de Kits faltantes para PMs del mes actual
-                        cur_y_rep = str(datetime.now().year)
-                        cur_m_rep = logic.NOMBRES_MESES[datetime.now().month - 1]
-                        kits_m = db.verificar_kits_pm_proximos(cur_y_rep, cur_m_rep)
-                        if kits_m:
-                            with st.expander(f"⚠️ Kits PM con Repuestos Faltantes para {cur_m_rep} {cur_y_rep} ({len(kits_m)})", expanded=True):
-                                df_km = pd.DataFrame(kits_m)[["fecha_programada", "equipo", "tipo_pm", "repuesto", "stock_actual", "stock_minimo", "estado"]]
-                                df_km.columns = ["Fecha PM", "Equipo", "Tipo PM", "Repuesto Asociado", "Actual", "Mínimo", "Estado"]
-                                _render_tabla_industrial(df_km, center_cols=["Fecha PM", "Tipo PM", "Actual", "Mínimo", "Estado"], max_height=220)
-
-                        # Tabla de Inventario
-                        if repuestos_all:
-                            df_rep = pd.DataFrame([
-                                {
-                                    "Código": r["codigo"], "Repuesto": r["nombre"], "Categoría": r["categoria"],
-                                    "Stock": f"{r['stock_actual']:g} {r['unidad']}", "Mínimo": f"{r['stock_minimo']:g}",
-                                    "Estado": r["estado_stock"], "Costo ($)": f"${r['costo_unitario']:,.2f}",
-                                    "Ubicación": r["ubicacion"], "Equipos / Códigos": r["equipos_asociados"],
-                                }
-                                for r in repuestos_all
-                            ])
-                            _render_tabla_industrial(df_rep, center_cols=["Código", "Stock", "Mínimo", "Estado", "Costo ($)"], max_height=310)
-
-                        # Movimientos rápidos (Ingreso / Consumo)
-                        if can_close_tickets and repuestos_all:
-                            with st.expander("🔄 Registrar Ingreso (Compra) o Consumo Rápido", expanded=False):
-                                map_r_mv = {f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})": r for r in repuestos_all}
-                                rm1, rm2, rm3, rm4 = st.columns([2.0, 0.9, 0.8, 1.3])
-                                r_mv_lbl = rm1.selectbox("Repuesto", list(map_r_mv.keys()), key="rep_mv_sel")
-                                r_mv_tipo = rm2.selectbox("Movimiento", ["Entrada (+)", "Consumo (-)"], key="rep_mv_tipo")
-                                r_mv_qty = rm3.number_input("Cantidad", min_value=0.5, value=1.0, step=1.0, key="rep_mv_qty")
-                                r_mv_nota = rm4.text_input("Nota / OT", placeholder="Ej. Compra OC-44 / TKT-012", key="rep_mv_nota")
-                                if st.button("✅ Aplicar Movimiento de Stock", type="primary", use_container_width=True, key="btn_apply_rep_mv"):
-                                    r_sel_m = map_r_mv[r_mv_lbl]
-                                    if r_mv_tipo.startswith("Entrada"):
-                                        ok_rm, msg_rm = db.registrar_entrada_repuesto(r_sel_m["id"], float(r_mv_qty), user["name"], r_mv_nota or "Reposición")
-                                    else:
-                                        ok_rm, msg_rm, _ = db.registrar_consumo_repuesto(r_sel_m["id"], float(r_mv_qty), r_mv_nota, "", user["name"], "Consumo directo")
-                                    st.session_state["auto_feedback_msg" if ok_rm else "auto_error_msg"] = msg_rm
-                                    st.rerun()
-
-                        # Alta de nuevo repuesto (Admin)
-                        if is_admin:
-                            with st.expander("➕ Agregar Nuevo Repuesto Crítico al Inventario", expanded=False):
-                                nr1, nr2, nr3, nr4 = st.columns([1.0, 1.8, 1.1, 0.7])
-                                n_cod = nr1.text_input("Código *", placeholder="Ej. REP-ROD-002", key="nr_cod")
-                                n_nom = nr2.text_input("Descripción *", placeholder="Ej. Rodamiento 6205-2RS", key="nr_nom")
-                                n_cat = nr3.text_input("Categoría", value="Mecánica", key="nr_cat")
-                                n_und = nr4.text_input("Unidad", value="Und", key="nr_und")
-                                nr5, nr6, nr7, nr8 = st.columns(4)
-                                n_stk = nr5.number_input("Stock Actual", min_value=0.0, value=4.0, step=1.0, key="nr_stk")
-                                n_min = nr6.number_input("Stock Mínimo", min_value=0.0, value=2.0, step=1.0, key="nr_min")
-                                n_cos = nr7.number_input("Costo Unit. ($)", min_value=0.0, value=25.0, step=1.0, key="nr_cos")
-                                n_ubi = nr8.text_input("Ubicación", value="Almacén Mant.", key="nr_ubi")
-                                nr9, nr10 = st.columns([2.0, 1.0])
-                                n_eqs = nr9.text_input("Códigos/Nombres de Equipos Asociados (separados por coma)", placeholder="Ej. BOM-01, CMP-01", key="nr_eqs")
-                                n_frq = nr10.text_input("Frecuencias PM", value="M,T,S,A", key="nr_frq")
-                                if st.button("💾 Guardar Repuesto", type="primary", use_container_width=True, key="btn_save_new_rep"):
-                                    ok_nr, msg_nr = db.save_repuesto_inventario({
-                                        "codigo": n_cod, "nombre": n_nom, "categoria": n_cat, "unidad": n_und,
-                                        "stock_actual": n_stk, "stock_minimo": n_min, "costo_unitario": n_cos,
-                                        "ubicacion": n_ubi, "equipos_asociados": n_eqs, "frecuencias_pm": n_frq
-                                    })
-                                    st.session_state["auto_feedback_msg" if ok_nr else "auto_error_msg"] = msg_nr
-                                    st.rerun()
-
-                        movs_r = db.get_repuestos_movimientos(limite=30)
-                        if movs_r:
-                            with st.expander(f"📜 Historial Reciente de Movimientos ({len(movs_r)})", expanded=False):
-                                df_mv = pd.DataFrame([
-                                    {"Fecha": m["fecha"], "Tipo": m["tipo"], "Código": m["codigo_repuesto"], "Repuesto": m["nombre_repuesto"],
-                                     "Cant.": m["cantidad"], "OT / Ref.": m["referencia_ot"], "Equipo": m["equipo"], "Usuario": m["usuario"]}
-                                    for m in movs_r
-                                ])
-                                _render_tabla_industrial(df_mv, center_cols=["Fecha", "Tipo", "Código", "Cant.", "OT / Ref."], max_height=240)
-
-                    # ----------------------------------------------------------
-                    # SUB-TAB C: ALERTAS, DESPACHO 48H, ESCALAMIENTO MTTR Y AUTO-OT IOT
-                    # ----------------------------------------------------------
-                    elif tk == "not":
-                        notif_cfg = cfg.get("notificaciones_cfg") or {}
-                        cur_y_n = str(datetime.now().year)
-                        cur_m_n = logic.NOMBRES_MESES[datetime.now().month - 1]
-
-                        st.markdown("#### 📨 Despacho Automático de Aviso a Producción (Próximas 48h / Semana)")
-                        dp1, dp2 = st.columns([2.2, 1.0], vertical_alignment="center")
-                        dp1.caption("Genera automáticamente la lista de equipos agendados próximos a mantenimiento para enviar a Producción por WhatsApp, Correo o Telegram.")
-                        dias_aviso = dp2.selectbox("Ventana de aviso", [2, 3, 7], format_func=lambda d: f"Próximas {d*24} horas ({d} días)", key="desp_dias_sel")
-
-                        res_48 = db.generar_resumen_despacho_48h(cur_y_n, cur_m_n, dias_adelante=int(dias_aviso))
-                        st.text_area("Mensaje listo para despachar a Producción", value=res_48["texto"], height=145, key="txt_despacho_48h")
-
-                        wa_url = f"https://wa.me/?text={urllib.parse.quote(res_48['texto'])}"
-                        db_c1, db_c2, db_c3 = st.columns(3)
-                        db_c1.link_button("💬 Abrir en WhatsApp", wa_url, use_container_width=True)
-                        if db_c2.button("📧 Enviar por Correo (SMTP)", use_container_width=True, key="btn_send_48_smtp"):
-                            ok_e, msg_e = db.enviar_correo_smtp(
-                                notif_cfg, notif_cfg.get("correo_produccion", ""),
-                                f"Aviso Preventivo Mantenimiento ({cur_m_n} {cur_y_n})", res_48["texto"]
-                            )
-                            st.session_state["auto_feedback_msg" if ok_e else "auto_error_msg"] = msg_e
-                            st.rerun()
-                        if db_c3.button("✈️ Enviar por Telegram", use_container_width=True, key="btn_send_48_tg"):
-                            ok_tg, msg_tg = db.enviar_mensaje_telegram(
-                                notif_cfg.get("telegram_token", ""), notif_cfg.get("telegram_chat_id", ""), res_48["texto"]
-                            )
-                            st.session_state["auto_feedback_msg" if ok_tg else "auto_error_msg"] = msg_tg
-                            st.rerun()
-
-                        st.divider()
-                        n_al_auto = db.get_conteo_alertas_activas_live()
-                        ac_l1, ac_l2 = st.columns([2.4, 1.2], vertical_alignment="center")
-                        if n_al_auto > 0:
-                            ac_l1.warning(f"🚨 Hay **{n_al_auto} alarma(s) activa(s)** pendientes de atención en el **Centro de Alarmas**.")
-                        else:
-                            ac_l1.info("🔔 Todas las alertas activas, historial y escalamientos MTTR se gestionan ahora desde la pestaña dedicada **🚨 Centro de Alarmas**.")
-                        if tabs_perm.get(SECCIONES_MENU[7], True):
-                            if ac_l2.button("🚨 Ir al Centro de Alarmas", type="primary", use_container_width=True, key="btn_jump_alarmas_from_auto"):
-                                st.session_state.seccion_activa = SECCIONES_MENU[7]
-                                st.rerun()
-
-                        if is_admin:
-                            st.divider()
-                            with st.expander("⚙️ Configuración de Canales (SMTP / Telegram) y Reglas Auto-OT IoT", expanded=False):
-                                nc1, nc2, nc3 = st.columns(3)
-                                auto_iot_al = nc1.checkbox("🤖 Auto-OT al entrar Baliza en ALARMA", value=bool(notif_cfg.get("auto_ot_iot_alarma", False)), key="cfg_auto_iot_al")
-                                auto_iot_pm = nc2.checkbox("⏱️ Auto-OT al superar % Horómetro PM", value=bool(notif_cfg.get("auto_ot_iot_horometro", False)), key="cfg_auto_iot_pm")
-                                auto_iot_pct = nc3.number_input("Umbral Horómetro (%)", min_value=50.0, max_value=100.0, value=float(notif_cfg.get("auto_ot_iot_horometro_pct", 90.0)), step=5.0, key="cfg_auto_iot_pct")
-
-                                st.markdown("**Correo Saliente (SMTP):**")
-                                sm1, sm2, sm3, sm4 = st.columns([1.4, 0.7, 1.3, 1.2])
-                                s_host = sm1.text_input("Servidor SMTP", value=notif_cfg.get("smtp_host", "smtp.gmail.com"), key="cfg_smtp_h")
-                                s_port = sm2.number_input("Puerto", min_value=25, max_value=65535, value=int(notif_cfg.get("smtp_port", 587)), key="cfg_smtp_p")
-                                s_user = sm3.text_input("Correo remitente", value=notif_cfg.get("smtp_user", ""), key="cfg_smtp_u")
-                                s_pass = sm4.text_input("Contraseña / App Password", value=notif_cfg.get("smtp_pass", ""), type="password", key="cfg_smtp_pw")
-                                sm5, sm6 = st.columns(2)
-                                s_prod = sm5.text_input("Correos Producción (separados por coma)", value=notif_cfg.get("correo_produccion", ""), key="cfg_c_prod")
-                                s_sup = sm6.text_input("Correos Supervisión / Escalamiento", value=notif_cfg.get("correo_supervision", ""), key="cfg_c_sup")
-
-                                st.markdown("**Telegram Bot (Opcional):**")
-                                tg1, tg2 = st.columns(2)
-                                t_tok = tg1.text_input("Bot Token", value=notif_cfg.get("telegram_token", ""), type="password", key="cfg_tg_tok")
-                                t_cid = tg2.text_input("Chat ID / Grupo", value=notif_cfg.get("telegram_chat_id", ""), key="cfg_tg_cid")
-
-                                if st.button("💾 Guardar Configuración de Notificaciones y Auto-OT", type="primary", use_container_width=True, key="btn_save_notif_cfg"):
-                                    cfg["notificaciones_cfg"] = {
-                                        "auto_ot_iot_alarma": bool(auto_iot_al),
-                                        "auto_ot_iot_horometro": bool(auto_iot_pm),
-                                        "auto_ot_iot_horometro_pct": float(auto_iot_pct),
-                                        "smtp_host": s_host.strip(),
-                                        "smtp_port": int(s_port),
-                                        "smtp_user": s_user.strip(),
-                                        "smtp_pass": s_pass.strip(),
-                                        "correo_produccion": s_prod.strip(),
-                                        "correo_supervision": s_sup.strip(),
-                                        "telegram_token": t_tok.strip(),
-                                        "telegram_chat_id": t_cid.strip(),
-                                    }
-                                    db.save_config(cfg)
-                                    st.session_state["auto_feedback_msg"] = "✅ Configuración de canales y reglas Auto-OT IoT guardada."
-                                    st.rerun()
-
-
-
-
+            movs_r = db.get_repuestos_movimientos(limite=30)
+            if movs_r:
+                with st.expander(f"📜 Historial Reciente de Movimientos ({len(movs_r)})", expanded=False):
+                    df_mv = pd.DataFrame([
+                        {"Fecha": m["fecha"], "Tipo": m["tipo"], "Código": m["codigo_repuesto"], "Repuesto": m["nombre_repuesto"],
+                         "Cant.": m["cantidad"], "OT / Ref.": m["referencia_ot"], "Equipo": m["equipo"], "Usuario": m["usuario"]}
+                        for m in movs_r
+                    ])
+                    _render_tabla_industrial(df_mv, center_cols=["Fecha", "Tipo", "Código", "Cant.", "OT / Ref."], max_height=240)
 
     # ==========================================================
     # PESTAÑA 10: KPIs ÓSMOSIS BWT (kWh/m³, WCF Y FOULING RATE)
@@ -10940,8 +10678,10 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[13]:
         modulo_control_maquinas.render_control_maquinas_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user,
+            db, logic, charts_module=charts, is_admin=is_admin, is_superadmin=is_superadmin,
+            can_edit=can_close_tickets, user=user,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            show_qr_hv=w_perm.get("auto_qr", True),
         )
 
     # ==========================================================
