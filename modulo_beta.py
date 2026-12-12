@@ -3465,9 +3465,9 @@ def _render_beta_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
                 mod_opts.insert(0, cur_mod)
             sel_mod = mc1.selectbox("🧠 Modelo Gemini Preferido", mod_opts, index=mod_opts.index(cur_mod), key="jcfg_mod")
             chk_saludo = mc2.checkbox(
-                "👋 Saludo interactivo y hablado de BETA al iniciar sesión",
+                "👋 Saludo hablado de BETA al iniciar sesión (solo voz, sin tarjeta)",
                 value=bool(jcfg.get("saludo_login_activo", True)),
-                help="Al entrar al portal, BETA saluda a la persona con su nombre completo, le comenta su disponibilidad y le da el pulso del turno.",
+                help="Al entrar al portal, BETA saluda por voz en segundo plano con el nombre completo y el pulso del turno, sin mostrar recuadros ni botones adicionales.",
                 key="jcfg_saludo_login",
             )
             chk_taller = st.checkbox(
@@ -4512,9 +4512,14 @@ def _render_saludo_login_beta(
     tab_beta_key: str,
     api_conectada: bool,
 ) -> None:
-    """Dispara y muestra la tarjeta interactiva de saludo de BETA al iniciar sesión."""
+    """
+    Dispara el saludo hablado de BETA al iniciar sesión en segundo plano (100% invisible):
+    no renderiza ninguna tarjeta, texto, input ni botones en pantalla para mantener el portal limpio.
+    """
+    st.session_state.pop("beta_login_greeting_card", None)
     if not bool(jcfg.get("saludo_login_activo", True)):
         st.session_state.pop("beta_login_greeting_pending", None)
+        st.session_state.pop("beta_login_speak_nonce", None)
         return
 
     u_sig = f"{(user or {}).get('username', '').strip().lower()}|{(user or {}).get('name', '').strip()}"
@@ -4527,92 +4532,14 @@ def _render_saludo_login_beta(
             db, logic, cfg, user, areas_filtro,
             sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
         )
-        st.session_state["beta_login_greeting_card"] = saludo
-        st.session_state["beta_login_speak_nonce"] = f"login_greet_{u_sig}_{datetime.now().strftime('%H%M%S%f')}"
-
-    # Hablar el saludo automáticamente (respeta chime, velocidad, tono y voz preferida)
-    card = st.session_state.get("beta_login_greeting_card")
-    if card and st.session_state.get("beta_login_speak_nonce"):
+        nonce_sal = f"login_greet_{u_sig}_{datetime.now().strftime('%H%M%S%f')}"
         reproducir_voz_beta_js(
-            card["texto_voz"],
-            st.session_state.pop("beta_login_speak_nonce"),
+            saludo["texto_voz"],
+            nonce_sal,
             con_chime=True,
             jcfg=jcfg,
             forzar_completo=True,
         )
-
-    if not card:
-        return
-
-    _inject_beta_css()
-    with st.container(border=True):
-        st.markdown(f"""
-        <div class="beta-hud" style="margin-bottom:10px; padding:14px 18px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
-                <div style="display:flex; align-items:center; gap:14px;">
-                    <div class="beta-orb-wrap mini" style="--j-accent:{card['color']}; --j-glow:{card['glow']};">
-                        <div class="beta-ring-outer"></div>
-                        <div class="beta-ring-mid"></div>
-                        <div class="beta-core"></div>
-                    </div>
-                    <div>
-                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                            <span style="font-size:1.18rem; font-weight:900; letter-spacing:1.4px; color:#ffffff;">BETA</span>
-                            <span class="beta-badge" style="background:rgba(15,23,42,0.6); border:1px solid {card['color']}; color:#f8fafc;">{card['tag']}</span>
-                            <span class="beta-badge" style="background:rgba(56,189,248,0.16); border:1px solid rgba(125,211,252,0.45); color:#bae6fd;">👋 BIENVENIDA • {card['hora']}</span>
-                            {"<span class='beta-badge' style='background:rgba(34,197,94,0.18); border:1px solid rgba(74,222,128,0.55); color:#bbf7d0;'>🎙️ VOZ SIEMPRE ACTIVA</span>" if bool(jcfg.get("siempre_activo_global", True)) else ""}
-                        </div>
-                        <div style="font-size:12.5px; color:#cbd5e1; margin-top:3px;">
-                            Saludo en vivo para <b>{html.escape(card['nombre_completo'])}</b>
-                        </div>
-                    </div>
-                </div>
-                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">🎫 {card['abiertos']} OTs</span>
-                    <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">👤 {card['mis_ots']} Mías</span>
-                    <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">🚨 {card['criticos']} Crít.</span>
-                </div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-        st.markdown(card["texto_md"])
-
-        # Respuesta rápida conversacional directa desde la tarjeta de saludo
-        rc_in, rc_go = st.columns([3.4, 1.0], vertical_alignment="bottom")
-        resp_rapida = rc_in.text_input(
-            "Respóndele a BETA aquí mismo",
-            placeholder=f"Ej. «Hola Beta, muéstrame mis tickets» o «¿Cómo está la Caldera 1?»...",
-            label_visibility="collapsed",
-            key="beta_login_quick_reply",
-        )
-        if rc_go.button("💬 Responder", type="primary", use_container_width=True, key="btn_beta_login_reply"):
-            if resp_rapida.strip():
-                st.session_state["beta_queued_prompt"] = resp_rapida.strip()
-                st.session_state.pop("beta_login_greeting_card", None)
-                st.session_state.seccion_activa = tab_beta_key
-                st.rerun()
-
-        gb1, gb2, gb3, gb4 = st.columns([1.0, 1.25, 1.1, 0.85])
-        if gb1.button("🔊 Escuchar", use_container_width=True, key="btn_login_greet_replay"):
-            st.session_state["beta_login_speak_nonce"] = f"login_rep_{datetime.now().strftime('%H%M%S%f')}"
-            st.rerun()
-        if gb2.button("⚡ Briefing Turno", use_container_width=True, key="btn_login_greet_brief"):
-            st.session_state["beta_queued_prompt"] = (
-                "Dame el briefing operativo completo de mi turno ahora mismo: estado de planta, "
-                "mis tickets y los más urgentes, alarmas IoT críticas e inspecciones de hoy."
-            )
-            st.session_state.pop("beta_login_greeting_card", None)
-            st.session_state.seccion_activa = tab_beta_key
-            st.rerun()
-        if gb3.button("💠 Ir a BETA", use_container_width=True, key="btn_login_greet_open"):
-            st.session_state.pop("beta_login_greeting_card", None)
-            st.session_state.seccion_activa = tab_beta_key
-            st.rerun()
-        if gb4.button("✖️ Cerrar", use_container_width=True, key="btn_login_greet_close"):
-            st.session_state.pop("beta_login_greeting_card", None)
-            st.session_state["beta_global_stop_nonce"] = f"lg_cl_{datetime.now().strftime('%H%M%S%f')}"
-            st.rerun()
 
 
 def render_beta_global_overlay(
@@ -4642,13 +4569,6 @@ def render_beta_global_overlay(
     puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
     puede_acciones = usuario_puede_acciones_beta(user, jcfg, is_admin=is_admin)
 
-    # Saludo interactivo y hablado al instante de iniciar sesión
-    _render_saludo_login_beta(
-        db=db, logic=logic, cfg=cfg, user=user, areas_filtro=areas_filtro,
-        sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
-        jcfg=jcfg, tab_beta_key=tab_beta_key, api_conectada=api_conectada,
-    )
-
     # Ocultar el input puente fuera de pantalla (0px)
     st.markdown("""
     <style>
@@ -4670,9 +4590,16 @@ def render_beta_global_overlay(
     else:
         raw_bridge = ""
 
-    # Inyectar (o detener) el motor de reconocimiento continuo
+    # Inyectar (o detener) el motor de reconocimiento continuo ANTES del saludo por voz
     st.session_state["beta_wake_word_lbl"] = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
     _inject_beta_wake_word_js(activo, jcfg=jcfg)
+
+    # Saludo hablado al iniciar sesión (solo audio, 100% invisible en pantalla)
+    _render_saludo_login_beta(
+        db=db, logic=logic, cfg=cfg, user=user, areas_filtro=areas_filtro,
+        sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
+        jcfg=jcfg, tab_beta_key=tab_beta_key, api_conectada=api_conectada,
+    )
 
     # Procesar nuevo comando recibido por voz ("TIMESTAMP||COMANDO")
     if activo and raw_bridge and "||" in raw_bridge:
