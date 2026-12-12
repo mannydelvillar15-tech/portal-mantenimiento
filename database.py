@@ -721,6 +721,24 @@ ESTADOS_HERRAMIENTA = [
     "Dañada / En reparación",
 ]
 
+ESTADOS_CAJA_HERRAMIENTA = [
+    "Conforme",
+    "Desgaste normal",
+    "Dañada",
+    "Extraviada",
+]
+
+_DEFAULT_KIT_BASICO_CAJA = [
+    ("Juego de Destornilladores Aislados 1000V (6 pzs)", "Eléctrica / Electrónica", "Klein / Stanley", 1.0, 32.0),
+    ("Pinza Universal / Alicate Aislado 8\"", "Eléctrica / Electrónica", "Knipex / Stanley", 1.0, 24.0),
+    ("Pinza de Corte Diagonal 7\"", "Eléctrica / Electrónica", "Knipex / Stanley", 1.0, 22.0),
+    ("Juego de Llaves Combinadas Métricas (8–19 mm)", "Mecánica / Ajuste", "Truper / Stanley", 1.0, 45.0),
+    ("Juego de Llaves Allen / Hexagonales (1.5–10 mm)", "Mecánica / Ajuste", "Bondhus / Stanley", 1.0, 18.0),
+    ("Llave Ajustable (Francesa) 10\"", "Mecánica / Ajuste", "Bahco / Stanley", 1.0, 26.0),
+    ("Flexómetro / Cinta Métrica Industrial 5 m", "General Taller", "Stanley PowerLock", 1.0, 12.0),
+    ("Linterna LED Recargable + Candado LOTO Personal", "Seguridad / Bloqueo LOTO", "Master Lock / Ledlenser", 1.0, 35.0),
+]
+
 UNIDADES_USO_MAQUINA = ["hrs", "km", "ciclos"]
 
 TIPOS_INSPECCION_CHECKLIST = [
@@ -2185,6 +2203,8 @@ def init_db():
         )
     """)
 
+    _ensure_cajas_herramientas_tables(c, db_type)
+
     # Sincronizar prev_programados y prev_realizados de cualquier año ya cargado en plan_mantenimiento_items
     c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
     anios_plan_exist = [r[0] for r in c.fetchall()]
@@ -2215,6 +2235,9 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_prod_bloq_anio_mes ON produccion_bloqueos (anio, mes, fecha)",
         "CREATE INDEX IF NOT EXISTS idx_chk_exec_plan_item ON checklist_ejecuciones (plan_item_id, id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_beta_hist_user ON beta_historial (username, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_caja_herr_tec ON herramientas_caja_tecnico (tecnico_id, activa)",
+        "CREATE INDEX IF NOT EXISTS idx_actas_caja_tec ON herramientas_actas_caja (tecnico_id, version_num DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_arqueos_caja_tec ON herramientas_arqueos_caja (tecnico_id, id DESC)",
     ]
     for idx_q in indices_sql:
         try:
@@ -12518,6 +12541,610 @@ def get_herramientas_movimientos(limite=80):
     conn.close()
     return rows
 
+# ==============================================================================
+# SUBMÓDULO DE CAJAS FIJAS POR TÉCNICO, ACTAS DE RESGUARDO Y ARQUEOS PERIÓDICOS
+# ==============================================================================
+
+def _ensure_cajas_herramientas_tables(c, db_type):
+    """Crea de forma segura e idempotente las tablas de Cajas Fijas, Actas y Arqueos."""
+    pk_auto = "SERIAL PRIMARY KEY" if db_type == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS herramientas_caja_tecnico (
+            id {pk_auto},
+            tecnico_id INTEGER NOT NULL,
+            tecnico_nombre TEXT DEFAULT '',
+            codigo TEXT DEFAULT '',
+            nombre TEXT NOT NULL,
+            categoria TEXT DEFAULT 'General Taller',
+            marca_modelo TEXT DEFAULT '',
+            num_serie TEXT DEFAULT '',
+            cantidad REAL DEFAULT 1.0,
+            estado TEXT DEFAULT 'Conforme',
+            valor_unitario REAL DEFAULT 0.0,
+            fecha_entrega TEXT DEFAULT '',
+            notas TEXT DEFAULT '',
+            activa INTEGER DEFAULT 1,
+            actualizado_en TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS herramientas_actas_caja (
+            id {pk_auto},
+            tecnico_id INTEGER NOT NULL,
+            tecnico_nombre TEXT DEFAULT '',
+            version_num INTEGER NOT NULL DEFAULT 1,
+            nombre_archivo TEXT NOT NULL,
+            mime_type TEXT DEFAULT 'application/pdf',
+            contenido_b64 TEXT NOT NULL,
+            fecha_subida TEXT NOT NULL,
+            subido_por TEXT DEFAULT '',
+            notas TEXT DEFAULT '',
+            total_items INTEGER DEFAULT 0,
+            valor_total REAL DEFAULT 0.0,
+            hash_caja TEXT DEFAULT ''
+        )
+    """)
+
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS herramientas_arqueos_caja (
+            id {pk_auto},
+            tecnico_id INTEGER NOT NULL,
+            tecnico_nombre TEXT DEFAULT '',
+            supervisor TEXT DEFAULT '',
+            fecha_arqueo TEXT NOT NULL,
+            total_revisadas INTEGER DEFAULT 0,
+            conformes INTEGER DEFAULT 0,
+            desgaste INTEGER DEFAULT 0,
+            danadas INTEGER DEFAULT 0,
+            extraviadas INTEGER DEFAULT 0,
+            cumplimiento_pct REAL DEFAULT 100.0,
+            valor_extraviado REAL DEFAULT 0.0,
+            observaciones TEXT DEFAULT '',
+            detalle_json TEXT DEFAULT '[]'
+        )
+    """)
+
+
+def _hash_items_caja(items_lista):
+    """Huella determinística de las herramientas activas de una caja para detectar cambios post-firma."""
+    import hashlib as _hl
+    firmas = []
+    for it in (items_lista or []):
+        firmas.append((
+            int(it.get("id") or 0),
+            str(it.get("codigo") or "").strip().upper(),
+            str(it.get("nombre") or "").strip().lower(),
+            str(it.get("categoria") or "").strip().lower(),
+            str(it.get("marca_modelo") or "").strip().lower(),
+            str(it.get("num_serie") or "").strip().lower(),
+            round(float(it.get("cantidad") or 1.0), 2),
+            round(float(it.get("valor_unitario") or 0.0), 2),
+        ))
+    firmas.sort()
+    raw = json.dumps(firmas, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return _hl.sha256(raw).hexdigest()[:24]
+
+
+def _hidratar_item_caja(row_dict):
+    cant = max(0.0, float(row_dict.get("cantidad") or 1.0))
+    val_u = max(0.0, float(row_dict.get("valor_unitario") or 0.0))
+    est = row_dict.get("estado") if row_dict.get("estado") in ESTADOS_CAJA_HERRAMIENTA else "Conforme"
+    row_dict["id"] = int(row_dict["id"])
+    row_dict["tecnico_id"] = int(row_dict.get("tecnico_id") or 0)
+    row_dict["tecnico_nombre"] = (row_dict.get("tecnico_nombre") or "").strip()
+    row_dict["codigo"] = (row_dict.get("codigo") or "").strip()
+    row_dict["nombre"] = (row_dict.get("nombre") or "").strip()
+    row_dict["categoria"] = (row_dict.get("categoria") or "General Taller").strip()
+    row_dict["marca_modelo"] = (row_dict.get("marca_modelo") or "").strip()
+    row_dict["num_serie"] = (row_dict.get("num_serie") or "").strip()
+    row_dict["cantidad"] = round(cant, 2)
+    row_dict["estado"] = est
+    row_dict["valor_unitario"] = round(val_u, 2)
+    row_dict["valor_subtotal"] = round(cant * val_u, 2)
+    row_dict["fecha_entrega"] = (row_dict.get("fecha_entrega") or "").strip()
+    row_dict["notas"] = (row_dict.get("notas") or "").strip()
+    row_dict["activa"] = int(row_dict.get("activa") if row_dict.get("activa") is not None else 1)
+    return row_dict
+
+
+def get_caja_herramientas_tecnico(tecnico_id=None, solo_activas=True):
+    """Retorna los ítems de herramienta asignados en caja fija a un técnico (o a todos si tecnico_id es None)."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    conds = []
+    params = []
+    if tecnico_id is not None:
+        conds.append(f"tecnico_id = {ph}")
+        params.append(int(tecnico_id))
+    if solo_activas:
+        conds.append("activa = 1")
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    sql = f"SELECT * FROM herramientas_caja_tecnico {where} ORDER BY codigo ASC, nombre ASC, id ASC"
+    try:
+        c.execute(sql, tuple(params))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        c.execute(sql, tuple(params))
+    cols = [desc[0] for desc in c.description]
+    rows = [_hidratar_item_caja(dict(zip(cols, r))) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def save_item_caja_herramienta(data, item_id=None):
+    """Inserta o actualiza una herramienta dentro de la caja fija de un técnico."""
+    nom = (data.get("nombre") or "").strip()
+    if not nom:
+        return False, "Ingresa el nombre o descripción de la herramienta."
+    try:
+        tid = int(data.get("tecnico_id"))
+    except Exception:
+        return False, "Técnico inválido."
+
+    cod = (data.get("codigo") or "").strip().upper()
+    cat = (data.get("categoria") or "General Taller").strip()
+    mm = (data.get("marca_modelo") or "").strip()
+    ser = (data.get("num_serie") or "").strip()
+    cant = max(0.5, float(data.get("cantidad") or 1.0))
+    est = data.get("estado") if data.get("estado") in ESTADOS_CAJA_HERRAMIENTA else "Conforme"
+    val_u = max(0.0, float(data.get("valor_unitario") or 0.0))
+    f_ent = (data.get("fecha_entrega") or date.today().strftime("%Y-%m-%d")).strip()[:10]
+    notas = (data.get("notas") or "").strip()
+    tnom = (data.get("tecnico_nombre") or "").strip()
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    def _exec():
+        if item_id is not None:
+            c.execute(f"""
+                UPDATE herramientas_caja_tecnico
+                SET tecnico_id={ph}, tecnico_nombre={ph}, codigo={ph}, nombre={ph}, categoria={ph},
+                    marca_modelo={ph}, num_serie={ph}, cantidad={ph}, estado={ph}, valor_unitario={ph},
+                    fecha_entrega={ph}, notas={ph}, activa=1, actualizado_en={ph}
+                WHERE id={ph}
+            """, (tid, tnom, cod, nom, cat, mm, ser, cant, est, val_u, f_ent, notas, now_s, int(item_id)))
+            return f"Herramienta '{nom}' actualizada en la caja fija de {tnom or f'Técnico #{tid}'}."
+        c.execute(f"""
+            INSERT INTO herramientas_caja_tecnico (
+                tecnico_id, tecnico_nombre, codigo, nombre, categoria, marca_modelo, num_serie,
+                cantidad, estado, valor_unitario, fecha_entrega, notas, activa, actualizado_en
+            ) VALUES ({', '.join([ph]*14)})
+        """, (tid, tnom, cod, nom, cat, mm, ser, cant, est, val_u, f_ent, notas, 1, now_s))
+        return f"Herramienta '{nom}' agregada a la caja fija de {tnom or f'Técnico #{tid}'}."
+
+    try:
+        msg = _exec()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        msg = _exec()
+
+    conn.commit()
+    conn.close()
+    return True, msg
+
+
+def delete_item_caja_herramienta(item_id):
+    """Elimina una herramienta de la caja fija de un técnico."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    try:
+        c.execute(f"DELETE FROM herramientas_caja_tecnico WHERE id = {ph}", (int(item_id),))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+    conn.commit()
+    conn.close()
+    return True
+
+
+def cargar_kit_basico_caja_tecnico(tecnico_id, tecnico_nombre=""):
+    """Carga el kit básico estándar de 8 herramientas en la caja fija de un técnico."""
+    tid = int(tecnico_id)
+    tnom = (tecnico_nombre or "").strip()
+    hoy_s = date.today().strftime("%Y-%m-%d")
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    def _exec():
+        for idx, (nom, cat, mm, cant, val_u) in enumerate(_DEFAULT_KIT_BASICO_CAJA, 1):
+            cod = f"T{tid:02d}-{idx:02d}"
+            c.execute(f"""
+                INSERT INTO herramientas_caja_tecnico (
+                    tecnico_id, tecnico_nombre, codigo, nombre, categoria, marca_modelo, num_serie,
+                    cantidad, estado, valor_unitario, fecha_entrega, notas, activa, actualizado_en
+                ) VALUES ({', '.join([ph]*14)})
+            """, (tid, tnom, cod, nom, cat, mm, "", float(cant), "Conforme", float(val_u), hoy_s, "Kit básico estándar", 1, now_s))
+
+    try:
+        _exec()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        _exec()
+
+    conn.commit()
+    conn.close()
+    return True, f"Kit básico de {len(_DEFAULT_KIT_BASICO_CAJA)} herramientas cargado en la caja de {tnom or f'Técnico #{tid}'}."
+
+
+def guardar_acta_firmada_caja(
+    tecnico_id,
+    tecnico_nombre,
+    nombre_archivo,
+    mime_type,
+    file_bytes,
+    subido_por="",
+    notas="",
+):
+    """Guarda en BD una nueva versión del Acta de Resguardo firmada (PDF o imagen en Base64)."""
+    import base64 as _b64
+
+    if not file_bytes:
+        return False, "El archivo adjunto está vacío."
+    if len(file_bytes) > 5 * 1024 * 1024:
+        return False, "El archivo excede el tamaño máximo permitido de 5 MB."
+
+    tid = int(tecnico_id)
+    tnom = (tecnico_nombre or "").strip()
+    items_act = get_caja_herramientas_tecnico(tecnico_id=tid, solo_activas=True)
+    tot_items = len(items_act)
+    val_tot = round(sum(float(i.get("valor_subtotal") or 0.0) for i in items_act), 2)
+    h_caja = _hash_items_caja(items_act)
+    b64_str = _b64.b64encode(file_bytes).decode("ascii")
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    def _exec():
+        c.execute(f"SELECT COALESCE(MAX(version_num), 0) FROM herramientas_actas_caja WHERE tecnico_id = {ph}", (tid,))
+        ver = int((c.fetchone() or [0])[0] or 0) + 1
+        c.execute(f"""
+            INSERT INTO herramientas_actas_caja (
+                tecnico_id, tecnico_nombre, version_num, nombre_archivo, mime_type,
+                contenido_b64, fecha_subida, subido_por, notas, total_items, valor_total, hash_caja
+            ) VALUES ({', '.join([ph]*12)})
+        """, (
+            tid, tnom, ver, (nombre_archivo or f"acta_v{ver}.pdf").strip(),
+            (mime_type or "application/pdf").strip(), b64_str, now_s,
+            (subido_por or "").strip(), (notas or "").strip(), tot_items, val_tot, h_caja
+        ))
+        return ver
+
+    try:
+        ver_num = _exec()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        ver_num = _exec()
+
+    conn.commit()
+    conn.close()
+    return True, f"Acta de Resguardo v{ver_num} guardada correctamente para {tnom}."
+
+
+def get_actas_caja_tecnico(tecnico_id, incluir_contenido=False):
+    """Lista todas las versiones del Acta de Resguardo firmadas para un técnico (la más reciente primero)."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    cols_sel = (
+        "id, tecnico_id, tecnico_nombre, version_num, nombre_archivo, mime_type, "
+        "fecha_subida, subido_por, notas, total_items, valor_total, hash_caja"
+        + (", contenido_b64" if incluir_contenido else "")
+    )
+    sql = f"SELECT {cols_sel} FROM herramientas_actas_caja WHERE tecnico_id = {ph} ORDER BY version_num DESC, id DESC"
+    try:
+        c.execute(sql, (int(tecnico_id),))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        c.execute(sql, (int(tecnico_id),))
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        d["id"] = int(d["id"])
+        d["tecnico_id"] = int(d["tecnico_id"])
+        d["version_num"] = int(d.get("version_num") or 1)
+        d["total_items"] = int(d.get("total_items") or 0)
+        d["valor_total"] = round(float(d.get("valor_total") or 0.0), 2)
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def get_acta_caja_por_id(acta_id):
+    """Retorna el registro completo (incluyendo contenido_b64) de un Acta firmada específica."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    sql = f"SELECT * FROM herramientas_actas_caja WHERE id = {ph}"
+    try:
+        c.execute(sql, (int(acta_id),))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        c.execute(sql, (int(acta_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return None
+    cols = [desc[0] for desc in c.description]
+    d = dict(zip(cols, row))
+    d["id"] = int(d["id"])
+    d["tecnico_id"] = int(d["tecnico_id"])
+    d["version_num"] = int(d.get("version_num") or 1)
+    d["total_items"] = int(d.get("total_items") or 0)
+    d["valor_total"] = round(float(d.get("valor_total") or 0.0), 2)
+    conn.close()
+    return d
+
+
+def delete_acta_caja(acta_id):
+    """Elimina una versión histórica de Acta de Resguardo."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    try:
+        c.execute(f"DELETE FROM herramientas_actas_caja WHERE id = {ph}", (int(acta_id),))
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+    conn.commit()
+    conn.close()
+    return True
+
+
+def registrar_arqueo_caja(
+    tecnico_id,
+    tecnico_nombre,
+    supervisor,
+    detalle_lista,
+    observaciones="",
+    actualizar_estados_caja=True,
+):
+    """Registra una auditoría/arqueo periódico de la caja fija de un técnico y actualiza estados si aplica."""
+    det = list(detalle_lista or [])
+    if not det:
+        return False, "No hay herramientas para registrar en el arqueo.", None
+
+    tid = int(tecnico_id)
+    tnom = (tecnico_nombre or "").strip()
+    sup = (supervisor or "Supervisor").strip()
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    tot = len(det)
+    n_conf = sum(1 for d in det if d.get("estado_hallado") == "Conforme")
+    n_desg = sum(1 for d in det if d.get("estado_hallado") == "Desgaste normal")
+    n_dan = sum(1 for d in det if d.get("estado_hallado") == "Dañada")
+    n_ext = sum(1 for d in det if d.get("estado_hallado") == "Extraviada")
+    cump = round(((n_conf + n_desg) / tot) * 100.0, 1) if tot > 0 else 100.0
+    val_ext = round(
+        sum(
+            float(d.get("cantidad") or 1.0) * float(d.get("valor_unitario") or 0.0)
+            for d in det
+            if d.get("estado_hallado") == "Extraviada"
+        ),
+        2,
+    )
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+
+    vals = (
+        tid, tnom, sup, now_s, tot, n_conf, n_desg, n_dan, n_ext,
+        cump, val_ext, (observaciones or "").strip(), json.dumps(det, ensure_ascii=False)
+    )
+
+    def _exec():
+        if db_type == "postgres":
+            c.execute(f"""
+                INSERT INTO herramientas_arqueos_caja (
+                    tecnico_id, tecnico_nombre, supervisor, fecha_arqueo,
+                    total_revisadas, conformes, desgaste, danadas, extraviadas,
+                    cumplimiento_pct, valor_extraviado, observaciones, detalle_json
+                ) VALUES ({', '.join([ph]*13)}) RETURNING id
+            """, vals)
+            new_id = int(c.fetchone()[0])
+        else:
+            c.execute(f"""
+                INSERT INTO herramientas_arqueos_caja (
+                    tecnico_id, tecnico_nombre, supervisor, fecha_arqueo,
+                    total_revisadas, conformes, desgaste, danadas, extraviadas,
+                    cumplimiento_pct, valor_extraviado, observaciones, detalle_json
+                ) VALUES ({', '.join([ph]*13)})
+            """, vals)
+            new_id = int(c.lastrowid)
+
+        if actualizar_estados_caja:
+            for d in det:
+                iid = d.get("item_id")
+                est_h = d.get("estado_hallado")
+                if iid is not None and est_h in ESTADOS_CAJA_HERRAMIENTA:
+                    c.execute(
+                        f"UPDATE herramientas_caja_tecnico SET estado = {ph}, actualizado_en = {ph} WHERE id = {ph}",
+                        (est_h, now_s, int(iid)),
+                    )
+        return new_id
+
+    try:
+        arq_id = _exec()
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        arq_id = _exec()
+
+    conn.commit()
+    conn.close()
+    return True, f"Arqueo ARQ-{arq_id} guardado para {tnom} (Cumplimiento: {cump:.1f}%).", arq_id
+
+
+def get_arqueos_caja(tecnico_id=None, limite=100):
+    """Retorna el historial de arqueos periódicos de cajas de herramientas."""
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    if tecnico_id is not None:
+        sql = f"SELECT * FROM herramientas_arqueos_caja WHERE tecnico_id = {ph} ORDER BY id DESC LIMIT {ph}"
+        params = (int(tecnico_id), int(limite))
+    else:
+        sql = f"SELECT * FROM herramientas_arqueos_caja ORDER BY id DESC LIMIT {ph}"
+        params = (int(limite),)
+    try:
+        c.execute(sql, params)
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        c.execute(sql, params)
+    cols = [desc[0] for desc in c.description]
+    rows = []
+    for r in c.fetchall():
+        d = dict(zip(cols, r))
+        d["id"] = int(d["id"])
+        d["tecnico_id"] = int(d.get("tecnico_id") or 0)
+        d["total_revisadas"] = int(d.get("total_revisadas") or 0)
+        d["conformes"] = int(d.get("conformes") or 0)
+        d["desgaste"] = int(d.get("desgaste") or 0)
+        d["danadas"] = int(d.get("danadas") or 0)
+        d["extraviadas"] = int(d.get("extraviadas") or 0)
+        d["cumplimiento_pct"] = round(float(d.get("cumplimiento_pct") or 0.0), 1)
+        d["valor_extraviado"] = round(float(d.get("valor_extraviado") or 0.0), 2)
+        try:
+            d["detalle"] = json.loads(d.get("detalle_json") or "[]")
+        except Exception:
+            d["detalle"] = []
+        rows.append(d)
+    conn.close()
+    return rows
+
+
+def get_resumen_cajas_tecnicos():
+    """Consolida por técnico su caja fija, valor bajo custodia, vigencia de Acta firmada y último arqueo."""
+    tecs = get_tecnicos_planta(solo_activos=False)
+    items_all = get_caja_herramientas_tecnico(tecnico_id=None, solo_activas=True)
+    arqueos_all = get_arqueos_caja(limite=500)
+
+    items_by_tid = {}
+    for it in items_all:
+        items_by_tid.setdefault(int(it["tecnico_id"]), []).append(it)
+
+    ult_arq_by_tid = {}
+    for aq in arqueos_all:
+        tid_a = int(aq["tecnico_id"])
+        if tid_a not in ult_arq_by_tid:
+            ult_arq_by_tid[tid_a] = aq
+
+    # Cargar última acta por técnico en una sola consulta sin contenido Base64
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    sql_actas = """
+        SELECT id, tecnico_id, tecnico_nombre, version_num, nombre_archivo, mime_type,
+               fecha_subida, subido_por, notas, total_items, valor_total, hash_caja
+        FROM herramientas_actas_caja
+        ORDER BY version_num DESC, id DESC
+    """
+    try:
+        c.execute(sql_actas)
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _ensure_cajas_herramientas_tables(c, db_type)
+        conn.commit()
+        c.execute(sql_actas)
+    cols_a = [desc[0] for desc in c.description]
+    ult_acta_by_tid = {}
+    for r in c.fetchall():
+        d = dict(zip(cols_a, r))
+        tid_ac = int(d["tecnico_id"])
+        if tid_ac not in ult_acta_by_tid:
+            d["id"] = int(d["id"])
+            d["version_num"] = int(d.get("version_num") or 1)
+            d["total_items"] = int(d.get("total_items") or 0)
+            d["valor_total"] = round(float(d.get("valor_total") or 0.0), 2)
+            ult_acta_by_tid[tid_ac] = d
+    conn.close()
+
+    resumen = []
+    for t in tecs:
+        tid = int(t["id"])
+        its = items_by_tid.get(tid, [])
+        n_herr = len(its)
+        val_cust = round(sum(float(i.get("valor_subtotal") or 0.0) for i in its), 2)
+        n_ext = sum(1 for i in its if i.get("estado") == "Extraviada")
+        n_dan = sum(1 for i in its if i.get("estado") == "Dañada")
+        acta_v = ult_acta_by_tid.get(tid)
+
+        if n_herr == 0:
+            cod_f = "sin_caja"
+            est_f = "⚪ Sin caja asignada"
+        elif not acta_v:
+            cod_f = "pendiente"
+            est_f = "🔴 Pendiente de firma"
+        else:
+            cur_hash = _hash_items_caja(its)
+            if (acta_v.get("hash_caja") or "") == cur_hash:
+                cod_f = "vigente"
+                est_f = f"🟢 Vigente (v{acta_v['version_num']})"
+            else:
+                cod_f = "desactualizada"
+                est_f = f"🟡 Re-firmar (v{acta_v['version_num']} → v{acta_v['version_num'] + 1})"
+
+        ult_aq = ult_arq_by_tid.get(tid)
+        if ult_aq:
+            ult_aq_lbl = f"{str(ult_aq['fecha_arqueo'])[:10]} ({ult_aq['cumplimiento_pct']:.0f}%)"
+        else:
+            ult_aq_lbl = "Sin arqueo"
+
+        resumen.append({
+            "tecnico_id": tid,
+            "tecnico": t["nombre"],
+            "especialidad": t.get("especialidad") or "Multidisciplinario",
+            "total_herramientas": n_herr,
+            "valor_custodia": val_cust,
+            "codigo_firma": cod_f,
+            "estado_firma": est_f,
+            "acta_vigente": acta_v,
+            "ultimo_arqueo_lbl": ult_aq_lbl,
+            "n_extraviadas": n_ext,
+            "n_danadas": n_dan,
+        })
+    return resumen
+
 
 # ==============================================================================
 # CONFIGURACIÓN DE BETA E HISTORIAL PERSISTENTE CON AUTO-PURGA ESTRICTA
@@ -13472,6 +14099,10 @@ _READ_CACHE_TTL = {
     "get_lecturas_uso_maquina": 20,
     "get_herramientas_inventario": 20,
     "get_herramientas_movimientos": 20,
+    "get_caja_herramientas_tecnico": 20,
+    "get_actas_caja_tecnico": 20,
+    "get_arqueos_caja": 20,
+    "get_resumen_cajas_tecnicos": 20,
 }
 
 _WRITE_FUNCS_INVALIDATE = (
@@ -13497,6 +14128,8 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_sede_maestra", "delete_sede_maestra", "asignar_sede_a_area",
     "add_subcomponente_maquina", "delete_subcomponente_maquina", "registrar_lectura_uso_maquina",
     "save_herramienta", "delete_herramienta", "asignar_devolver_herramienta",
+    "save_item_caja_herramienta", "delete_item_caja_herramienta", "cargar_kit_basico_caja_tecnico",
+    "guardar_acta_firmada_caja", "delete_acta_caja", "registrar_arqueo_caja",
     "delete_checklist_plantilla", "registrar_inspeccion_digital", "update_credenciales_firma_tecnico",
     "habilitar_edicion_inspeccion", "actualizar_inspeccion_corregida",
     "save_inspeccion_hibrida_config", "sellar_ronda_autonoma_equipo", "generar_rondas_diarias_autonomas_lote",

@@ -65,7 +65,7 @@ def _get_gemini_api_key() -> str:
 
 
 def _get_gemini_model_chain(jcfg: dict | None = None) -> list[str]:
-    """Retorna la cadena de modelos Gemini ordenada (caché rápido > config Admin > st.secrets > respaldos)."""
+    """Retorna la cadena de modelos Gemini ordenada (caché activo > config Admin > descubiertos > respaldos), saltando modelos 404."""
     pref = str((jcfg or {}).get("modelo_preferido") or "").strip()
     if pref in LEGACY_INVALID_MODELS:
         pref = ""
@@ -80,24 +80,26 @@ def _get_gemini_model_chain(jcfg: dict | None = None) -> list[str]:
         pref = ""
 
     cached = ""
+    failed_404: set[str] = set()
+    disc: list[str] = []
     try:
         cached = str(st.session_state.get("beta_cached_working_model") or "").strip()
+        failed_404 = set(st.session_state.get("beta_failed_404_models") or [])
+        disc = list(st.session_state.get("beta_discovered_models") or [])
     except Exception:
-        cached = ""
+        pass
 
     chain = []
-    # Si el usuario eligió un modelo específico distinto de auto, respetarlo primero; si es auto, priorizar caché
-    if pref and pref != "auto":
-        chain.append(pref)
-    if cached and cached not in LEGACY_INVALID_MODELS and cached not in chain:
+    # Priorizar el modelo que ya respondió con éxito en esta sesión para respuesta instantánea
+    if cached and cached not in LEGACY_INVALID_MODELS and cached not in failed_404:
         chain.append(cached)
-    try:
-        disc = st.session_state.get("beta_discovered_models") or []
-    except Exception:
-        disc = []
-    for m in list(disc) + list(DEFAULT_GEMINI_MODELS):
-        if m and m not in LEGACY_INVALID_MODELS and m not in chain:
+    if pref and pref != "auto" and pref not in failed_404 and pref not in chain:
+        chain.append(pref)
+    for m in disc + list(DEFAULT_GEMINI_MODELS):
+        if m and m not in LEGACY_INVALID_MODELS and m not in failed_404 and m not in chain:
             chain.append(m)
+    if not chain:
+        chain = list(DEFAULT_GEMINI_MODELS)
     return chain
 
 
@@ -2923,7 +2925,12 @@ def ejecutar_turno_beta(
                     break
                 err_s = f"[{m_cand}] {data_c}"
                 last_err = err_s
-                if "HTTP 404" not in str(data_c) and not first_non_404_err:
+                if "HTTP 404" in str(data_c):
+                    try:
+                        st.session_state.setdefault("beta_failed_404_models", set()).add(m_cand)
+                    except Exception:
+                        pass
+                elif not first_non_404_err:
                     first_non_404_err = err_s
                 # Si es error de autenticación/clave inválida, no reintentar otros modelos
                 if "HTTP 400" in str(data_c) and "API_KEY_INVALID" in str(data_c).upper():
