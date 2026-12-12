@@ -2277,8 +2277,31 @@ def build_pdf_acta_resguardo_herramientas(
     pdf.text(432, y + 14, f"TOTAL: {moneda_sim}{valor_total:,.2f}", size=9.0, bold=True, color="#0f294a")
     y += 32
 
-    # Cláusula de responsabilidad y firmas (saltar página si no hay espacio suficiente)
-    if y > 615:
+    clausula = (
+        f"Yo, {tec_nom}, declaro recibir de conformidad y en buen estado de funcionamiento todas las "
+        "herramientas e instrumentos detallados en la presente acta, asignados de forma fija a mi caja de "
+        "trabajo mientras preste servicios en la empresa. Me comprometo a utilizarlas exclusivamente para "
+        "labores autorizadas, velar por su resguardo, notificar de inmediato cualquier daño por desgaste "
+        "o extravío, someter esta dotación a los arqueos periódicos que realice la Supervisión de "
+        "Mantenimiento y devolverlas íntegramente al momento de cambio de puesto o desvinculación laboral."
+    )
+    # Calcular altura dinámica exacta del recuadro según las líneas reales del texto
+    _cl_words = clausula.split()
+    _cl_lines, _cl_cur = [], ""
+    for _w in _cl_words:
+        if len(_cl_cur) + len(_w) + (1 if _cl_cur else 0) <= 96:
+            _cl_cur = (_cl_cur + " " + _w).strip()
+        else:
+            if _cl_cur:
+                _cl_lines.append(_cl_cur)
+            _cl_cur = _w
+    if _cl_cur:
+        _cl_lines.append(_cl_cur)
+    _cl_line_h = 11.5
+    _cl_box_h = max(76.0, 24.0 + max(0, len(_cl_lines) - 1) * _cl_line_h)
+
+    # Cláusula de responsabilidad y firmas (saltar página si no cabe completa antes del pie)
+    if y + 13 + _cl_box_h + 16 + 76 > 790:
         pdf.new_page()
         pdf.draw_header(
             "ACTA DE RESGUARDO DE HERRAMIENTAS (FIRMAS)",
@@ -2289,17 +2312,10 @@ def build_pdf_acta_resguardo_herramientas(
 
     pdf.text(36, y, "2. COMPROMISO DE CUSTODIA, USO Y DEVOLUCIÓN", size=10.0, bold=True, color="#0f294a")
     y += 13
-    clausula = (
-        f"Yo, {tec_nom}, declaro recibir de conformidad y en buen estado de funcionamiento todas las "
-        "herramientas e instrumentos detallados en la presente acta, asignados de forma fija a mi caja de "
-        "trabajo mientras preste servicios en la empresa. Me comprometo a utilizarlas exclusivamente para "
-        "labores autorizadas, velar por su resguardo, notificar de inmediato cualquier daño por desgaste "
-        "o extravío, someter esta dotación a los arqueos periódicos que realice la Supervisión de "
-        "Mantenimiento y devolverlas íntegramente al momento de cambio de puesto o desvinculación laboral."
-    )
-    pdf.rect(36, y - 4, 523, 76, fill="#f8fafc", stroke="#cbd5e1", lw=0.6)
-    y = pdf.text_wrapped(44, y + 8, clausula, max_chars=96, size=8.3, line_h=11.5, color="#334155")
-    y = max(y + 18, y + 12)
+    _cl_box_top = y - 4
+    pdf.rect(36, _cl_box_top, 523, _cl_box_h, fill="#f8fafc", stroke="#cbd5e1", lw=0.6)
+    pdf.text_wrapped(44, _cl_box_top + 12, clausula, max_chars=96, size=8.3, line_h=_cl_line_h, color="#334155")
+    y = _cl_box_top + _cl_box_h + 16
 
     # Bloques de firma
     if y > 710:
