@@ -7777,27 +7777,29 @@ def render_dashboard():
         elif ver_vs_ga:
             _render_graf_area_vs()
 
-        # Bloques 1 y 2: Solicitudes Más Urgentes + Gráfico de OTs sin cerrar por técnico
-        u_col1, u_col2 = st.columns([1.25, 1.0])
-        with u_col1:
-            _render_bloque_solicitudes_urgentes(
-                anio=anio_visor, mes=mes_visor, can_reassign=False, key_prefix="vs_urg"
-            )
-        with u_col2:
-            with st.container(border=True):
-                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                ots_vs_data = db.get_ots_abiertas_por_tecnico(anio=anio_visor, mes=mes_visor)
-                df_ots_vs = pd.DataFrame(ots_vs_data) if ots_vs_data else pd.DataFrame()
-                if not df_ots_vs.empty and df_ots_vs["Total Sin Cerrar"].sum() > 0:
-                    fig_ots_vs = charts.plot_ots_abiertas_por_tecnico(
-                        df_ots_vs,
-                        titulo=f"📌 OTs sin Cerrar por Técnico ({mes_visor} {anio_visor})"
+        # Bloques 1 y 2 (ancho completo, uno debajo del otro): Solicitudes Más Urgentes + OTs sin cerrar por técnico
+        _render_bloque_solicitudes_urgentes(
+            anio=anio_visor, mes=mes_visor, can_reassign=False, key_prefix="vs_urg"
+        )
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            ots_vs_data = db.get_ots_abiertas_por_tecnico(anio=anio_visor, mes=mes_visor)
+            df_ots_vs = pd.DataFrame(ots_vs_data) if ots_vs_data else pd.DataFrame()
+            if not df_ots_vs.empty and df_ots_vs["Total Sin Cerrar"].sum() > 0:
+                fig_ots_vs = charts.plot_ots_abiertas_por_tecnico(
+                    df_ots_vs,
+                    titulo=f"📌 OTs sin Cerrar por Técnico ({mes_visor} {anio_visor})"
+                )
+                if fig_ots_vs is not None:
+                    fig_ots_vs.update_layout(
+                        title=dict(y=0.96, yanchor="top"),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                        margin=dict(t=64, b=36, l=20, r=95),
                     )
-                    if fig_ots_vs is not None:
-                        st.plotly_chart(fig_ots_vs, use_container_width=True)
-                else:
-                    st.markdown("**📌 OTs sin Cerrar por Técnico**")
-                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes para **{mes_visor} {anio_visor}**.")
+                    st.plotly_chart(fig_ots_vs, use_container_width=True)
+            else:
+                st.markdown("**📌 OTs sin Cerrar por Técnico**")
+                st.success(f"🎉 Sin OTs abiertas ni PMs pendientes para **{mes_visor} {anio_visor}**.")
 
         if ver_vs_hist:
             st.subheader("🟢 Historial de Solicitudes Resueltas (Últimos Cierres)")
@@ -11036,32 +11038,29 @@ def render_dashboard():
         pk3.metric("Correctivos Realizados", tot_cr_h, f"{mes_corto_h} {anio_home}")
         pk4.metric("Cumplimiento del Mes", f"{pct_mes_h}%", "PMP Mensual")
 
-        # --- FILA 2: SOLICITUDES MÁS URGENTES + OTs SIN CERRAR POR TÉCNICO ---
-        hu_col1, hu_col2 = st.columns([1.15, 1.15])
-        with hu_col1:
-            _render_bloque_solicitudes_urgentes(
-                anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
-            )
-        with hu_col2:
-            with st.container(border=True):
-                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
-                df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
-                if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
-                    fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
-                        df_ots_home,
-                        titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
+        # --- FILA 2: SOLICITUDES MÁS URGENTES + OTs SIN CERRAR POR TÉCNICO (ANCHO COMPLETO, UNO DEBAJO DEL OTRO) ---
+        _render_bloque_solicitudes_urgentes(
+            anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
+        )
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
+            df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
+            if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
+                fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
+                    df_ots_home,
+                    titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
+                )
+                if fig_ots_home is not None:
+                    fig_ots_home.update_layout(
+                        title=dict(y=0.96, yanchor="top"),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                        margin=dict(t=64, b=36, l=20, r=95),
                     )
-                    if fig_ots_home is not None:
-                        fig_ots_home.update_layout(
-                            title=dict(y=0.96, yanchor="top"),
-                            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0),
-                            margin=dict(t=68, b=36, l=10, r=25),
-                        )
-                        st.plotly_chart(fig_ots_home, use_container_width=True)
-                else:
-                    st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
-                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
+                    st.plotly_chart(fig_ots_home, use_container_width=True)
+            else:
+                st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
+                st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
 
         # --- FILA 3: ESCALAMIENTO AUTOMÁTICO MTTR ---
         meta_g_home = db.get_meta_mttr("GLOBAL")
