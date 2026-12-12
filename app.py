@@ -7781,7 +7781,7 @@ def render_dashboard():
         u_col1, u_col2 = st.columns([1.25, 1.0])
         with u_col1:
             _render_bloque_solicitudes_urgentes(
-                anio=anio_visor, mes=mes_visor, can_reassign=is_admin, key_prefix="vs_urg"
+                anio=anio_visor, mes=mes_visor, can_reassign=False, key_prefix="vs_urg"
             )
         with u_col2:
             with st.container(border=True):
@@ -9604,7 +9604,7 @@ def render_dashboard():
         res_b1, res_b2 = st.columns([1.05, 1.15])
         with res_b1:
             _render_bloque_solicitudes_urgentes(
-                anio=anio_res, mes=mes_res, can_reassign=is_admin, key_prefix="res_urg"
+                anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
             )
         with res_b2:
             _render_bloque_proximos_7_dias()
@@ -11040,7 +11040,7 @@ def render_dashboard():
         hu_col1, hu_col2 = st.columns([1.15, 1.15])
         with hu_col1:
             _render_bloque_solicitudes_urgentes(
-                anio=anio_home, mes="Todos", can_reassign=is_admin, key_prefix="home_urg"
+                anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
             )
         with hu_col2:
             with st.container(border=True):
