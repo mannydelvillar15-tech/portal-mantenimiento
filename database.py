@@ -12524,7 +12524,7 @@ def get_herramientas_movimientos(limite=80):
 # ==============================================================================
 
 DEFAULT_BETA_CONFIG = {
-    "modelo_preferido": "gemini-2.5-flash",
+    "modelo_preferido": "auto",
     "voz_velocidad": 1.02,
     "voz_tono": 0.98,
     "voz_chime": True,
@@ -12556,9 +12556,9 @@ def get_beta_config(cfg=None):
     for k, v_def in DEFAULT_BETA_CONFIG.items():
         if k in raw and raw[k] is not None:
             out[k] = raw[k]
-    # Migrar automáticamente modelos obsoletos o inexistentes en REST a gemini-2.5-flash
-    if str(out.get("modelo_preferido") or "").strip() in ("gemini-3.8-flash", "gemini-3.5-flash-lite", ""):
-        out["modelo_preferido"] = "gemini-2.5-flash"
+    # Migrar automáticamente modelos retirados/obsoletos de Gemini a selección automática ("auto")
+    if str(out.get("modelo_preferido") or "").strip() in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro", ""):
+        out["modelo_preferido"] = "auto"
     out["voz_velocidad"] = max(0.75, min(1.35, float(out.get("voz_velocidad", 1.02))))
     out["voz_tono"] = max(0.75, min(1.25, float(out.get("voz_tono", 0.98))))
     out["voz_chime"] = bool(out.get("voz_chime", True))

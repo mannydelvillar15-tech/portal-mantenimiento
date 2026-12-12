@@ -27,12 +27,13 @@ import streamlit.components.v1 as components
 
 
 DEFAULT_GEMINI_MODELS = [
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-flash-latest",
 ]
 
-LEGACY_INVALID_MODELS = {"gemini-3.8-flash", "gemini-3.5-flash-lite"}
+LEGACY_INVALID_MODELS = {"gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"}
 
 VOCES_ES_OPCIONES = [
     "auto",
@@ -90,10 +91,63 @@ def _get_gemini_model_chain(jcfg: dict | None = None) -> list[str]:
         chain.append(pref)
     if cached and cached not in LEGACY_INVALID_MODELS and cached not in chain:
         chain.append(cached)
-    for m in DEFAULT_GEMINI_MODELS:
-        if m not in chain:
+    try:
+        disc = st.session_state.get("beta_discovered_models") or []
+    except Exception:
+        disc = []
+    for m in list(disc) + list(DEFAULT_GEMINI_MODELS):
+        if m and m not in LEGACY_INVALID_MODELS and m not in chain:
             chain.append(m)
     return chain
+
+
+def _descubrir_modelos_gemini(api_key: str, timeout: int = 12) -> list[str]:
+    """
+    Consulta GET /v1beta/models para descubrir automáticamente los modelos Gemini activos
+    compatibles con generateContent (priorizando las versiones Flash más recientes).
+    """
+    if not api_key:
+        return []
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return []
+
+    excluir = ("embedding", "aqa", "imagen", "veo", "tts", "audio", "robotics", "computer-use", "image")
+    cands = []
+    for m in (data.get("models") or []):
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        raw_name = str(m.get("name") or "").strip()
+        if not raw_name.startswith("models/"):
+            continue
+        mid = raw_name.split("/", 1)[1].strip()
+        low = mid.lower()
+        if not low.startswith("gemini"):
+            continue
+        if mid in LEGACY_INVALID_MODELS or any(bad in low for bad in excluir):
+            continue
+        # Puntuación: preferir flash > pro, versión numérica mayor, sin '-exp'
+        m_ver = re.search(r"gemini-(\d+)(?:\.(\d+))?", low)
+        maj = int(m_ver.group(1)) if m_ver else 0
+        mnr = int(m_ver.group(2) or 0) if m_ver else 0
+        es_flash = 1 if "flash" in low else 0
+        no_lite = 0 if "lite" in low else 1
+        no_exp = 0 if ("exp" in low or "preview" in low) else 1
+        cands.append(((es_flash, maj, mnr, no_exp, no_lite), mid))
+
+    cands.sort(key=lambda x: x[0], reverse=True)
+    out = [mid for _, mid in cands[:8]]
+    try:
+        if out:
+            st.session_state["beta_discovered_models"] = out
+    except Exception:
+        pass
+    return out
 
 
 def _limpiar_texto_para_voz(texto: str, max_chars: int = 560, solo_titular: bool = False) -> str:
@@ -113,6 +167,14 @@ def _limpiar_texto_para_voz(texto: str, max_chars: int = 560, solo_titular: bool
             tiene_tabla = True
             continue
         if re.match(r"^[-:| ]+$", st_ln):
+            continue
+        # Nunca leer en voz alta mensajes técnicos de error de API, HTTP o enlaces
+        low_ln = st_ln.lower()
+        if any(tok in low_ln for tok in (
+            "no pude conectar con gemini", "no pude conectar con la api",
+            "http 400", "http 401", "http 403", "http 404", "http 429", "http 500", "http 503",
+            "models/gemini", "interactions api", "gemini_api_key", "st.secrets", "aistudio.google.com",
+        )):
             continue
         lineas_ok.append(st_ln)
     s = ". ".join(lineas_ok)
@@ -2868,6 +2930,29 @@ def ejecutar_turno_beta(
                     break
                 if "HTTP 401" in str(data_c) or "HTTP 403" in str(data_c):
                     break
+            # Si los modelos estáticos devolvieron 404, descubrir modelos activos de esta API Key y reintentar
+            if not resp_ok and not first_non_404_err:
+                discovered = _descubrir_modelos_gemini(api_key)
+                for m_disc in discovered:
+                    if m_disc in models_chain:
+                        continue
+                    ok_d, data_d = _llamar_gemini_rest(api_key, m_disc, payload)
+                    if ok_d:
+                        active_model = m_disc
+                        modelo_usado = m_disc
+                        try:
+                            st.session_state["beta_cached_working_model"] = m_disc
+                        except Exception:
+                            pass
+                        resp_ok = True
+                        resp_data = data_d
+                        break
+                    err_s = f"[{m_disc}] {data_d}"
+                    last_err = err_s
+                    if "HTTP 404" not in str(data_d) and not first_non_404_err:
+                        first_non_404_err = err_s
+                    if "HTTP 401" in str(data_d) or "HTTP 403" in str(data_d):
+                        break
             if not resp_ok:
                 final_err = first_non_404_err or last_err
                 return {"ok": False, "texto": "", "modelo": modelo_usado, "tools_usadas": tools_usadas, "error": final_err}
@@ -2969,6 +3054,214 @@ def generar_briefing_local_sin_api(db, logic, cfg: dict, user: dict, areas_filtr
         for c in crit[:4]:
             lineas.append(f"* 🔴 **{c['equipo']}** ({c['area']}) — {c['nivel']}: {c['motivo']}")
     return "\n".join(lineas)
+
+
+def responder_consulta_local_sin_api(
+    pregunta: str | None,
+    db,
+    logic,
+    cfg: dict,
+    user: dict,
+    areas_filtro: set[str] | None,
+    puede_ver_costos: bool = False,
+) -> tuple[str, list[str]]:
+    """
+    Responde directamente a las consultas operativas más frecuentes usando la base de datos en vivo
+    cuando el motor IA en la nube no está disponible temporalmente.
+    Nunca incluye errores técnicos ni texto en inglés; responde de forma natural y directa.
+    """
+    import unicodedata as _ud_loc
+
+    q_raw = str(pregunta or "").strip()
+    q = "".join(c for c in _ud_loc.normalize("NFD", q_raw.lower()) if _ud_loc.category(c) != "Mn")
+    now = datetime.now()
+    anio_act = str(now.year)
+    mes_act = logic.NOMBRES_MESES[now.month - 1]
+    nombre_u = ((user or {}).get("name") or "").split(" ")[0] or "compañero"
+
+    def _ok_a(a_v: str) -> bool:
+        return True if areas_filtro is None else (a_v or "") in areas_filtro
+
+    try:
+        # 1. Técnico con más / menos tickets u órdenes abiertas o carga de personal
+        if any(w in q for w in ("tecnic", "personal", "carga", "asignad", "disponib", "quien tiene")) and any(
+            w in q for w in ("orden", "ticket", "ot", "abiert", "pendient", "carga", "mas", "menos", "trabajo", "disponib")
+        ):
+            abiertos = [t for t in db.get_tickets("Abierto") if _ok_a(t.get("area", ""))]
+            if not abiertos:
+                return (
+                    f"Ahora mismo no hay órdenes de trabajo abiertas en planta, {nombre_u}. Todos los técnicos están al día.",
+                    ["consultar_tickets (local)"],
+                )
+
+            conteo_asig: dict[str, list[dict]] = {}
+            sin_asignar: list[dict] = []
+            for t in abiertos:
+                tec = str(t.get("tecnico_asignado") or "").strip()
+                if not tec or tec.lower() in ("sin asignar", "none", "auto"):
+                    sin_asignar.append(t)
+                else:
+                    conteo_asig.setdefault(tec, []).append(t)
+
+            quiere_menos = any(w in q for w in ("menos", "libre", "disponib", "menor"))
+            if not conteo_asig:
+                cods = ", ".join(f"`{t.get('codigo', '')}` ({t.get('equipo', '')})" for t in sin_asignar[:5])
+                return (
+                    f"Ahora mismo hay **{len(abiertos)} orden(es) de trabajo abierta(s)** en planta, pero ninguna tiene técnico asignado todavía.\n\n"
+                    f"* **Pendientes sin asignar ({len(sin_asignar)}):** {cods}.",
+                    ["consultar_tickets (local)", "consultar_personal_y_carga (local)"],
+                )
+
+            if quiere_menos:
+                carga_all = db.get_ots_abiertas_por_tecnico(anio=anio_act, mes="Todos")
+                if carga_all:
+                    orden_c = sorted(carga_all, key=lambda x: (int(x.get("Tickets Abiertos", 0)), int(x.get("Total Sin Cerrar", 0))))
+                    top = orden_c[0]
+                    lineas = [
+                        f"El técnico con menor carga actual es **{top['Técnico']}**, con **{int(top.get('Tickets Abiertos', 0))} ticket(s) abierto(s)** y **{int(top.get('PMs Pendientes', 0))} PM(s) pendiente(s)**.",
+                        "",
+                    ]
+                    for c in orden_c[:6]:
+                        lineas.append(f"* 👷 **{c['Técnico']}:** `{int(c.get('Tickets Abiertos', 0))}` OT(s) abierta(s) • `{int(c.get('PMs Pendientes', 0))}` PM(s) pendiente(s).")
+                    return "\n".join(lineas), ["consultar_personal_y_carga (local)"]
+
+            ranking = sorted(conteo_asig.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))
+            max_n = len(ranking[0][1])
+            lideres = [nom for nom, lst in ranking if len(lst) == max_n]
+            if len(lideres) == 1:
+                cab = (
+                    f"El técnico con más órdenes abiertas en este momento es **{lideres[0]}**, "
+                    f"con **{max_n} {'orden abierta' if max_n == 1 else 'órdenes abiertas'}** (de {len(abiertos)} en total)."
+                )
+            else:
+                cab = (
+                    f"Hay un empate en la mayor carga de órdenes abiertas entre **{', '.join(lideres)}**, "
+                    f"con **{max_n} {'orden abierta' if max_n == 1 else 'órdenes abiertas'}** cada uno (de {len(abiertos)} en total)."
+                )
+            lineas = [cab, ""]
+            for nom, lst in ranking[:6]:
+                cods = ", ".join(f"`{t.get('codigo', '')}` ({t.get('equipo', '')})" for t in lst[:4])
+                lineas.append(f"* 👷 **{nom}:** `{len(lst)}` abierta(s) — {cods}")
+            if sin_asignar:
+                lineas.append(f"* ⚪ **Sin técnico asignado:** `{len(sin_asignar)}` orden(es).")
+            return "\n".join(lineas), ["consultar_tickets (local)", "consultar_personal_y_carga (local)"]
+
+        # 2. Tickets / órdenes abiertas o urgentes
+        if any(w in q for w in ("ticket", "orden", "ot ", "ots", "solicitud", "urgente")):
+            urg = [u for u in db.get_solicitudes_urgentes(limite=10) if _ok_a(u.get("area", ""))]
+            if not urg:
+                return f"No hay tickets ni órdenes de trabajo abiertas en este momento, {nombre_u}.", ["consultar_tickets (local)"]
+            lineas = [f"Actualmente hay **{len(urg)} orden(es) de trabajo abierta(s)** en planta:", ""]
+            for u in urg[:6]:
+                lineas.append(
+                    f"* 🎫 **`{u['codigo']}`** [{u['prioridad']}] — **{u['activo']}** ({u['area']}) • Técnico: **{u['tecnico']}** ({u['horas_abierto']:.1f} h abierta)."
+                )
+            return "\n".join(lineas), ["consultar_tickets (local)"]
+
+        # 3. Alarmas / equipos críticos / MTTR vencido
+        if any(w in q for w in ("alarma", "alerta", "critic", "mttr", "escalamiento", "detenid")):
+            meta_m = db.get_meta_mttr("GLOBAL")
+            esc = [e for e in db.detectar_escalamientos_mttr(horas_limite=meta_m) if _ok_a(e.get("area", ""))]
+            al_act = db.get_alertas_automaticas_live(solo_activas=True, limite=20)
+            crits = db.escanear_equipos_criticos_en_alerta(
+                cfg=cfg, areas_filtro=list(areas_filtro) if areas_filtro is not None else None, umbral_offline_seg=90
+            )
+            lineas = [
+                f"En vigilancia ahora mismo tenemos **{len(al_act)} alerta(s) activa(s)** en Centro de Alarmas, "
+                f"**{len(crits)} equipo(s) crítico(s) en alerta** y **{len(esc)} ticket(s) que superan la meta MTTR** ({meta_m} h).",
+                "",
+            ]
+            for c in crits[:5]:
+                lineas.append(f"* 🔴 **{c['equipo']}** ({c['area']}) — {c['motivo_principal']}")
+            for e in esc[:5]:
+                lineas.append(f"* ⏱️ **`{e['codigo']}`** ({e['equipo']}) — {e['horas_abierto']:.1f} h abierta.")
+            return "\n".join(lineas), ["consultar_alarmas_y_mttr (local)"]
+
+        # 4. Repuestos / stock bajo / almacén
+        if any(w in q for w in ("repuesto", "stock", "almacen", "inventario", "faltan", "reponer", "minimo")):
+            reps = db.get_repuestos_inventario()
+            bajos = [r for r in reps if r["stock_actual"] <= r["stock_minimo"]]
+            if not bajos:
+                return f"El inventario de repuestos está completo, {nombre_u}: ninguno está por debajo del stock mínimo ({len(reps)} artículos activos).", ["consultar_repuestos_inventario (local)"]
+            lineas = [f"Hay **{len(bajos)} repuesto(s) en stock bajo o mínimo** que requieren reposición:", ""]
+            for r in bajos[:8]:
+                lineas.append(f"* 📦 **`{r['codigo']}` {r['nombre']}:** actual `{r['stock_actual']:g}` / mínimo `{r['stock_minimo']:g}` {r['unidad']} ({r['ubicacion']}).")
+            return "\n".join(lineas), ["consultar_repuestos_inventario (local)"]
+
+        # 5. Plan preventivo / próximos mantenimientos / PMP
+        if any(w in q for w in ("preventivo", "plan", "pmp", "proximo", "semana", "vencid", "mantenimiento")):
+            items_m = [it for it in db.get_plan_items(anio_act, mes=mes_act) if _ok_a(it.get("area", ""))]
+            sal = db.calcular_salud_plan_vencimiento(items_m)
+            prox = [p for p in db.get_proximos_mantenimientos_semana(dias=7) if _ok_a(p.get("Área", ""))]
+            lineas = [
+                f"En el plan preventivo de **{mes_act} {anio_act}** hay **{sal['total']} tarea(s)** (`{sal['ejecutados']}` ejecutadas, `{sal['sin_vencer']}` pendientes a tiempo y `{sal['vencidos']}` vencidas), con **{len(prox)} mantenimiento(s) agendado(s)** en los próximos 7 días.",
+                "",
+            ]
+            for p in prox[:6]:
+                lineas.append(f"* 🗓️ **{p.get('Fecha', '')} {p.get('Horario', '')}** — {p.get('Equipo', '')} ({p.get('Actividad', '')}) • Técnico: {p.get('Técnico', 'Sin asignar')}.")
+            return "\n".join(lineas), ["consultar_plan_preventivo (local)"]
+
+        # 6. Herramientas / pañol / calibración
+        if any(w in q for w in ("herramienta", "panol", "calibrac", "prestam")):
+            herrs = db.get_herramientas_inventario()
+            en_uso = [h for h in herrs if h.get("estado") == "En uso"]
+            lineas = [f"En el pañol hay **{len(herrs)} herramienta(s) registrada(s)** y **{len(en_uso)} actualmente en uso**:", ""]
+            for h in en_uso[:6]:
+                lineas.append(f"* 🧰 **`{h.get('codigo', '')}` {h.get('nombre', '')}** → {h.get('tecnico_asignado') or 'Asignada'}.")
+            return "\n".join(lineas), ["consultar_herramientas (local)"]
+
+        # 7. Inspecciones diarias / rondas de hoy
+        if any(w in q for w in ("inspeccion", "ronda", "checklist")):
+            hoy_iso = date.today().strftime("%Y-%m-%d")
+            insp = db.get_inspecciones_diarias_por_fecha(hoy_iso)
+            tot = done = 0
+            pend_noms = []
+            for a_k, eqs_l in (cfg.get("equiposPorArea") or {}).items():
+                if not _ok_a(a_k):
+                    continue
+                for e_o in eqs_l:
+                    tot += 1
+                    cl = (e_o.get("codigo") or "").strip().lower()
+                    nl = (e_o.get("nombre") or "").strip().lower()
+                    if (cl and cl in insp["by_cod"]) or ((a_k.lower(), nl) in insp["by_area_eq"]):
+                        done += 1
+                    else:
+                        pend_noms.append(f"{e_o.get('nombre', '')} ({a_k})")
+            pct = round((done / max(1, tot)) * 100.0, 1)
+            lineas = [f"Hoy se han completado **{done} de {tot} inspecciones diarias** (`{pct}%`), quedando **{max(0, tot - done)} pendiente(s)**."]
+            if pend_noms:
+                lineas.append("")
+                lineas.append("* **Pendientes hoy (muestra):** " + ", ".join(pend_noms[:6]) + ".")
+            return "\n".join(lineas), ["consultar_inspecciones_diarias (local)"]
+
+        # 8. KPIs / confiabilidad / disponibilidad
+        if any(w in q for w in ("kpi", "disponibilidad", "mtbf", "mttf", "desempeno", "indicador")):
+            matriz = db.get_matriz_solicitudes()
+            all_f = db.get_historial_fallas()
+            meta_g = db.get_meta_mttr("GLOBAL")
+            kp = logic.calcular_kpis_visor(matriz, all_f, anio_act, mes_act, meta_g)
+            return (
+                f"KPIs oficiales de **{mes_act} {anio_act}**: Disponibilidad **{kp.get('disponibilidad', 100)}%**, "
+                f"MTTR **{kp.get('mttr', 0)} h** (meta {meta_g} h), cumplimiento preventivo PMP **{kp.get('pmp', 0)}%** "
+                f"y desempeño general **{kp.get('desempeno_general', 0)}%**.",
+                ["consultar_kpis_confiabilidad (local)"],
+            )
+
+        # 9. Costos / presupuesto
+        if any(w in q for w in ("costo", "presupuesto", "gasto", "dinero")):
+            if not puede_ver_costos:
+                return "La información de costos y presupuesto está restringida a Mantenimiento y Administración.", ["permisos_costos"]
+            rc = db.calcular_resumen_costos(anio_act, mes="Todos", area="Todas")
+            simb = (rc.get("presupuesto") or {}).get("simbolo", "$")
+            return (
+                f"En **{anio_act}** llevamos ejecutado **{simb}{float(rc.get('gasto_anual') or 0):,.2f}** de un presupuesto de "
+                f"**{simb}{float(rc.get('pres_anual') or 0):,.2f}** ({float(rc.get('pct_ej_anual') or 0):.1f}% de ejecución).",
+                ["consultar_costos_y_presupuesto (local)"],
+            )
+    except Exception:
+        pass
+
+    return generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro), ["obtener_resumen_planta (local)"]
 
 
 # ==============================================================================
@@ -3457,10 +3750,14 @@ def _render_beta_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
 
         with t_cfg:
             mc1, mc2 = st.columns([1.4, 1.4])
-            mod_opts = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "auto"]
-            cur_mod = str(jcfg.get("modelo_preferido") or "gemini-2.5-flash").strip()
-            if cur_mod in LEGACY_INVALID_MODELS:
-                cur_mod = "gemini-2.5-flash"
+            disc_opts = list(st.session_state.get("beta_discovered_models") or [])
+            mod_opts = ["auto"]
+            for m_o in disc_opts + list(DEFAULT_GEMINI_MODELS):
+                if m_o not in mod_opts and m_o not in LEGACY_INVALID_MODELS:
+                    mod_opts.append(m_o)
+            cur_mod = str(jcfg.get("modelo_preferido") or "auto").strip()
+            if cur_mod in LEGACY_INVALID_MODELS or not cur_mod:
+                cur_mod = "auto"
             if cur_mod not in mod_opts:
                 mod_opts.insert(0, cur_mod)
             sel_mod = mc1.selectbox("🧠 Modelo Gemini Preferido", mod_opts, index=mod_opts.index(cur_mod), key="jcfg_mod")
@@ -3978,6 +4275,9 @@ def render_beta_tab(
                         f_col1.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(unicos_t)}` • Motor: `{mod_m}`")
                     elif mod_m:
                         f_col1.caption(f"⚡ Motor: `{mod_m}`")
+                    if is_admin and m.get("error_tecnico"):
+                        with st.expander("🔧 Diagnóstico técnico de conexión IA (solo Admin)", expanded=False):
+                            st.code(str(m["error_tecnico"]), language="text")
                     if f_col2.button("🔊 Escuchar", key=f"j_replay_{idx_m}", use_container_width=True):
                         st.session_state["beta_speak_pending"] = {
                             "texto": m.get("content", ""),
@@ -4207,17 +4507,22 @@ def render_beta_tab(
                     "nonce": f"jmsg_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}",
                 }
         else:
+            loc_ans, loc_tools = responder_consulta_local_sin_api(
+                prompt_final, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
+            )
+            st.session_state["beta_last_api_error"] = str(res_j.get("error") or "")
             st.session_state["beta_messages"].append({
                 "role": "assistant",
-                "content": (
-                    f"⚠️ **No pude conectar con la API de Gemini:** `{res_j['error']}`\n\n"
-                    "Verifica tu `GEMINI_API_KEY` en `st.secrets` o tu cuota activa en Google AI Studio. "
-                    "Mientras tanto, aquí tienes el briefing directo desde la base de datos:\n\n"
-                    + generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
-                ),
-                "tools": ["respaldo_local_bd"],
-                "modelo": "Respaldo Local",
+                "content": loc_ans,
+                "tools": loc_tools,
+                "modelo": "Motor Local BD",
+                "error_tecnico": str(res_j.get("error") or ""),
             })
+            if voz_activa:
+                st.session_state["beta_speak_pending"] = {
+                    "texto": loc_ans,
+                    "nonce": f"jmsg_loc_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}",
+                }
         st.rerun()
 
     # Pie informativo de alcance Fase 4 y seguridad
@@ -4656,21 +4961,34 @@ def render_beta_global_overlay(
                     if nav_trig:
                         st.rerun()
                 else:
-                    err_txt = f"⚠️ No pude conectar con Gemini (`{res_w['error']}`).\n\n" + generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
+                    loc_ans, loc_tools = responder_consulta_local_sin_api(
+                        cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
+                    )
+                    st.session_state["beta_last_api_error"] = str(res_w.get("error") or "")
+                    st.session_state["beta_messages"].append({
+                        "role": "assistant",
+                        "content": loc_ans,
+                        "tools": loc_tools,
+                        "modelo": "Motor Local BD",
+                        "error_tecnico": str(res_w.get("error") or ""),
+                    })
                     st.session_state["beta_global_response"] = {
                         "pregunta": cmd_txt,
-                        "respuesta": err_txt,
-                        "tools": ["respaldo_local"],
-                        "modelo": "Respaldo Local",
-                        "nonce": f"gw_err_{sig_w}",
+                        "respuesta": loc_ans,
+                        "tools": loc_tools,
+                        "modelo": "Motor Local BD",
+                        "error_tecnico": str(res_w.get("error") or ""),
+                        "nonce": f"gw_loc_{sig_w}",
                     }
-                    st.session_state["beta_global_speak_nonce"] = f"gw_err_{sig_w}"
+                    st.session_state["beta_global_speak_nonce"] = f"gw_loc_{sig_w}"
             else:
-                loc_txt = generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
+                loc_ans, loc_tools = responder_consulta_local_sin_api(
+                    cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
+                )
                 st.session_state["beta_global_response"] = {
                     "pregunta": cmd_txt,
-                    "respuesta": loc_txt,
-                    "tools": ["obtener_resumen_planta (local)"],
+                    "respuesta": loc_ans,
+                    "tools": loc_tools,
                     "modelo": "Motor Local BD",
                     "nonce": f"gw_loc_{sig_w}",
                 }
@@ -4708,6 +5026,9 @@ def render_beta_global_overlay(
                 _render_tarjeta_relevo_turno(g_resp["relevo"], key_prefix="beta_gw_rel")
             if g_resp.get("tools"):
                 st.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(dict.fromkeys(g_resp['tools']))}` • Motor: `{g_resp.get('modelo', '')}`")
+            if is_admin and g_resp.get("error_tecnico"):
+                with st.expander("🔧 Diagnóstico técnico de conexión IA (solo Admin)", expanded=False):
+                    st.code(str(g_resp["error_tecnico"]), language="text")
 
             # Si el comando de voz preparó un borrador de Ticket, permitir confirmar en 1 clic desde aquí mismo
             p_tkt_g = st.session_state.get("beta_pending_ticket")
