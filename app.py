@@ -99,6 +99,61 @@ st.markdown("""
         border-color: #7dd3fc !important;
         color: #0369a1 !important;
     }
+    /* Botón Cerrar Sesión en barra lateral */
+    section[data-testid="stSidebar"] .st-key-btn_sb_salir button {
+        border-color: #fecaca !important;
+        color: #b91c1c !important;
+        background-color: #fff5f5 !important;
+    }
+    section[data-testid="stSidebar"] .st-key-btn_sb_salir button:hover {
+        background-color: #fee2e2 !important;
+        border-color: #ef4444 !important;
+        color: #991b1b !important;
+    }
+    /* Cabecera superior compacta fija en todas las ventanas */
+    .ec-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-top: 3px solid #0284c7;
+        border-radius: 14px;
+        padding: 10px 18px;
+        margin-bottom: 12px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+    .ec-topbar-brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-shrink: 0;
+    }
+    .ec-topbar-meta {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        justify-content: center;
+        gap: 5px;
+        flex: 1 1 360px;
+    }
+    .ec-topbar-row {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 6px 9px;
+        font-size: 0.88rem;
+        color: #0f294a;
+        font-weight: 600;
+    }
+    @media (max-width: 820px) {
+        .ec-topbar { justify-content: center; }
+        .ec-topbar-meta { align-items: center; }
+        .ec-topbar-row { justify-content: center; }
+    }
     /* Botones primarios globales (Azul Marino / Cian Energy & Control en lugar de rojo) */
     button[kind="primary"],
     button[data-testid="stBaseButton-primary"] {
@@ -2514,9 +2569,9 @@ def modal_gestion_activos():
             type=["png", "jpg", "jpeg", "webp"]
         )
         tamano_logo = st.slider(
-            "Altura del logo (px)",
-            min_value=40, max_value=280,
-            value=cfg.get("logo_height", 140)
+            "Altura del logo en cabecera compacta (px)",
+            min_value=40, max_value=120,
+            value=min(120, max(40, int(cfg.get("logo_height", 74))))
         )
         margen_izq = st.slider(
             "Desplazamiento a la derecha (px)",
@@ -6601,77 +6656,49 @@ def render_dashboard():
             SECCIONES_MENU[0],
         )
 
-    # --- HEADER PRINCIPAL (TARJETA BLANCA UNIFICADA) ---
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        h_left, h_right = st.columns([2, 2.2], vertical_alignment="center")
-        with h_left:
-            logo_data = cfg.get("logo_data")
-            if logo_data:
-                logo_h = cfg.get("logo_height", 140)
-                logo_ml = cfg.get("logo_margin_left", 0)
-                st.markdown(
-                    f'<img src="{logo_data}" style="max-height:{logo_h}px; max-width:100%; object-fit:contain; margin-left:{logo_ml}px; margin-bottom:2px; mix-blend-mode:multiply;">',
-                    unsafe_allow_html=True
-                )
-            else:
-                st.title("🔧 Dashboard de Mantenimiento")
+    # --- CABECERA SUPERIOR COMPACTA (LOGO + FRANJA DE ESTADO SIEMPRE VISIBLE EN TODAS LAS VENTANAS) ---
+    logo_data = cfg.get("logo_data")
+    logo_h_eff = min(92, max(44, int(cfg.get("logo_height", 74) or 74)))
+    logo_ml_eff = min(80, max(0, int(cfg.get("logo_margin_left", 0) or 0)))
+    if logo_data:
+        brand_html = f'<img src="{logo_data}" style="max-height:{logo_h_eff}px; max-width:210px; object-fit:contain; margin-left:{logo_ml_eff}px; mix-blend-mode:multiply; display:block;">'
+    else:
+        brand_html = '<span style="font-size:1.18rem; font-weight:900; color:#0f294a; letter-spacing:-0.2px;">🔧 Dashboard de Mantenimiento</span>'
 
-        with h_right:
-            b1, b2, b3, b4 = st.columns(4)
-            if b1.button("➕ Activo/Área", disabled=not is_admin, use_container_width=True, help="Solo administradores"):
-                st.session_state["modal_activos_abierto"] = True
+    u_name_esc = html.escape(str(user.get("name", "")))
+    u_user_esc = html.escape(str(user.get("username", "")))
+    u_depto_esc = html.escape("Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", "")))
+    rol_pill_html = (
+        '<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:800;">👑 Admin Principal</span>'
+        if is_superadmin else (
+            '<span style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:800;">👔 Admin Interno</span>'
+            if is_admin_interno else ''
+        )
+    )
+    rev_pill_html = (
+        '<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:800;">Rev. 2.1</span>'
+        if iot_visible else ''
+    )
+    resumen_lbl = "📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"
 
-            if st.session_state.get("modal_activos_abierto", False):
-                modal_gestion_activos()
-            lbl_btn_admin = "🛡️ Admin" if is_superadmin else "📜 Accesos"
-            hlp_btn_admin = (
-                "Administrador Principal: módulos/gráficos por depto., admins internos, limpieza, usuarios y auditoría"
-                if is_superadmin else
-                "Administrador Interno: código de invitación, usuarios estándar e historial de accesos"
-            )
-            if b2.button(lbl_btn_admin, disabled=not is_admin, use_container_width=True, help=hlp_btn_admin):
-                st.session_state["modal_accesos_abierto"] = True
-
-            if st.session_state.get("modal_accesos_abierto", False):
-                modal_historial_accesos()
-            if b3.button("📊 Excel", disabled=not is_admin, use_container_width=True, help="Solo administradores") or (is_admin and st.session_state.pop("beta_open_excel_req", False)):
-                modal_exportar_excel()
-            if b4.button("🚪 Salir", use_container_width=True):
-                st.session_state.authenticated = False
-                st.session_state.current_user = None
-                st.session_state["modo_pantalla_taller"] = False
-                st.session_state.seccion_activa = "🧭 Empieza aquí"
-                for _bk in (
-                    "beta_login_greeting_pending", "beta_login_greeting_done_sig",
-                    "beta_login_greeting_card", "beta_login_speak_nonce",
-                    "beta_global_response", "beta_messages", "beta_hist_loaded_user",
-                ):
-                    st.session_state.pop(_bk, None)
-                try:
-                    if "kiosk" in st.query_params:
-                        del st.query_params["kiosk"]
-                except Exception:
-                    pass
-                st.rerun()
-
-        u_name_esc = html.escape(str(user.get("name", "")))
-        u_user_esc = html.escape(str(user.get("username", "")))
-        u_depto_esc = html.escape("Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", "")))
-        st.markdown(_html_compact(f"""
-        <div style="display:flex; align-items:center; justify-content:center; flex-wrap:wrap; row-gap:6px; column-gap:10px;
-                    border-top:1px solid #e2e8f0; margin-top:-8px; margin-bottom:6px; padding:14px 12px 10px 12px;
-                    font-size:0.92rem; color:#0f294a; font-weight:600; text-align:center;">
-            <span style="color:#0f294a; font-weight:700;">{"📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"}</span>
-            {('<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.78rem; font-weight:800;">Rev. 2.1</span>') if iot_visible else ''}
-            <span style="color:#94a3b8; font-weight:400;">|</span>
-            <span style="color:#0f172a; font-weight:800;">👤 {u_name_esc}</span>
-            <span style="background:#f1f5f9; color:#0f294a; border:1px solid #cbd5e1; padding:2px 9px; border-radius:7px; font-size:0.82rem; font-weight:700; font-family:'JetBrains Mono','Consolas',monospace;">@{u_user_esc}</span>
-            <span style="color:#0284c7; font-weight:800;">•</span>
-            <span style="color:#1e293b; font-weight:700;">{u_depto_esc}</span>
-            {('<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:800;">👑 Admin Principal</span>') if is_superadmin else (('<span style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:800;">👔 Admin Interno</span>') if is_admin_interno else '')}
+    st.markdown(_html_compact(f"""
+    <div class="ec-topbar">
+        <div class="ec-topbar-brand">{brand_html}</div>
+        <div class="ec-topbar-meta">
+            <div class="ec-topbar-row">
+                <span style="color:#0f294a; font-weight:700;">{resumen_lbl}</span>
+                {rev_pill_html}
+            </div>
+            <div class="ec-topbar-row">
+                <span style="color:#0f172a; font-weight:800;">👤 {u_name_esc}</span>
+                <span style="background:#f1f5f9; color:#0f294a; border:1px solid #cbd5e1; padding:2px 8px; border-radius:7px; font-size:0.80rem; font-weight:700; font-family:'JetBrains Mono','Consolas',monospace;">@{u_user_esc}</span>
+                <span style="color:#0284c7; font-weight:800;">•</span>
+                <span style="color:#1e293b; font-weight:700;">{u_depto_esc}</span>
+                {rol_pill_html}
+            </div>
         </div>
-        """), unsafe_allow_html=True)
+    </div>
+    """), unsafe_allow_html=True)
 
     # --- MENÚ LATERAL IZQUIERDO EN 4 BLOQUES LÓGICOS ---
     sede_activa_sb = "Todas las Sedes"
@@ -6812,13 +6839,63 @@ def render_dashboard():
                     if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
                         st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
 
-        if is_superadmin:
-            n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
-            n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
-            if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
-                st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}** *(🛡️ Admin)*")
+        # Bloque desplegable 🛠️ Administración (botones reubicados del encabezado superior)
+        if is_admin:
+            with st.expander("🛠️ Administración", expanded=False):
+                if st.button("➕ Activo / Área", key="btn_sb_activos", use_container_width=True, help="Gestionar equipos, técnicos, balizas, perfiles, salas, áreas y logo"):
+                    st.session_state["modal_accesos_abierto"] = False
+                    st.session_state["modal_activos_abierto"] = True
+                lbl_btn_admin = "🛡️ Panel Admin" if is_superadmin else "📜 Accesos y Usuarios"
+                hlp_btn_admin = (
+                    "Administrador Principal: módulos/gráficos por depto., admins internos, limpieza, usuarios y auditoría"
+                    if is_superadmin else
+                    "Administrador Interno: código de invitación, usuarios estándar e historial de accesos"
+                )
+                if st.button(lbl_btn_admin, key="btn_sb_admin", use_container_width=True, help=hlp_btn_admin):
+                    st.session_state["modal_activos_abierto"] = False
+                    st.session_state["modal_accesos_abierto"] = True
+                if st.button("📊 Exportar Excel", key="btn_sb_excel", use_container_width=True, help="Centro de exportación integral (.xlsx + gráficos)"):
+                    st.session_state["modal_activos_abierto"] = False
+                    st.session_state["modal_accesos_abierto"] = False
+                    st.session_state["modal_excel_abierto"] = True
+
+                if is_superadmin:
+                    n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
+                    n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
+                    if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
+                        st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}**")
+
         st.divider()
-        st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
+        depto_sb_txt = "Acceso Global" if is_superadmin else str(user.get("departamento", ""))
+        st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {depto_sb_txt}")
+        if st.button("🚪 Cerrar Sesión", key="btn_sb_salir", use_container_width=True):
+            st.session_state.authenticated = False
+            st.session_state.current_user = None
+            st.session_state["modo_pantalla_taller"] = False
+            st.session_state.seccion_activa = "🧭 Empieza aquí"
+            for _bk in (
+                "beta_login_greeting_pending", "beta_login_greeting_done_sig",
+                "beta_login_greeting_card", "beta_login_speak_nonce",
+                "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+            ):
+                st.session_state.pop(_bk, None)
+            try:
+                if "kiosk" in st.query_params:
+                    del st.query_params["kiosk"]
+            except Exception:
+                pass
+            st.rerun()
+        # Espaciador inferior para que el botón flotante Beta Atento no tape Cerrar Sesión
+        st.markdown('<div style="height:56px;"></div>', unsafe_allow_html=True)
+
+    # Apertura de modales administrativos fuera del contexto sidebar (estabilidad @st.dialog)
+    if is_admin:
+        if st.session_state.get("modal_activos_abierto", False):
+            modal_gestion_activos()
+        elif st.session_state.get("modal_accesos_abierto", False):
+            modal_historial_accesos()
+        elif st.session_state.pop("modal_excel_abierto", False) or st.session_state.pop("beta_open_excel_req", False):
+            modal_exportar_excel()
 
     # --- MONITOR GLOBAL EN SEGUNDO PLANO: AUTO-OT IOT + ALERTAS POR VOZ (TICKETS Y EQUIPOS CRÍTICOS) ---
     areas_sede_monitor = db.get_areas_de_sede(sede_activa_sb, cfg) if multi_sede_activo else None
