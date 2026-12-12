@@ -491,11 +491,10 @@ ETIQUETAS_MENU = {
     "🤖 Centro de Autonomía": "📦 Repuestos y QR",
 }
 
-# Organización del menú lateral en 4 bloques lógicos por flujo de trabajo
+# Organización del menú lateral en 4 bloques lógicos (+ bloque desplegable ⚙️ Configuración para BETA y Alertas por Voz)
 GRUPOS_MENU_SIDEBAR = [
     ("🧭 Inicio y Operación", [
         "🧭 Empieza aquí",
-        "💠 BETA",
         "📝 Registro de Solicitudes",
         "📋 Visor de Solicitudes",
         "🚨 Centro de Alarmas",
@@ -519,9 +518,6 @@ GRUPOS_MENU_SIDEBAR = [
         "📡 Monitorización en Vivo",
         "💧 KPIs Ósmosis BWT",
         "🧪 Control Químico (Hydro + Dose)",
-    ]),
-    ("🔊 Alertas por Voz", [
-        "🔊 Alertas por Voz",
     ]),
 ]
 
@@ -6710,37 +6706,100 @@ def render_dashboard():
                     ):
                         st.session_state.seccion_activa = sec
                         st.rerun()
+        # Bloque desplegable ⚙️ Configuración (debajo de Telemetría IoT y Agua): reúne BETA y Alertas por Voz
+        sec_beta_sb = "💠 BETA"
+        sec_voz_sb = "🔊 Alertas por Voz"
+        beta_hab_sb = tabs_perm.get(sec_beta_sb, True)
+        voz_hab_sb = tabs_perm.get(sec_voz_sb, True)
+        mostrar_beta_sb = beta_hab_sb or (modo_bloq == "bloquear")
+        mostrar_voz_tab_sb = voz_hab_sb or (modo_bloq == "bloquear")
+
+        voz_cfg_sb = db.get_alertas_voz_config(cfg)
+        puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
+        puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
+        puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
+        mostrar_bloque_voz_sb = mostrar_voz_tab_sb or puede_escuchar_voz
+
+        if mostrar_beta_sb or mostrar_bloque_voz_sb:
+            exp_cfg_sb = st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb)
+            with st.expander("⚙️ Configuración", expanded=exp_cfg_sb):
+                # 1. Todo lo relacionado a BETA (botón de acceso + escucha continua)
+                if mostrar_beta_sb:
+                    disp_beta = ETIQUETAS_MENU.get(sec_beta_sb, sec_beta_sb)
+                    if not beta_hab_sb:
+                        lbl_bloq_b = f"🔒 {disp_beta.split(' ', 1)[1] if ' ' in disp_beta else disp_beta}"
+                        st.button(
+                            lbl_bloq_b,
+                            key=f"nav_{sec_beta_sb}",
+                            type="secondary",
+                            disabled=True,
+                            help="Módulo deshabilitado por el Administrador",
+                            use_container_width=True
+                        )
+                    else:
+                        es_act_b = (st.session_state.seccion_activa == sec_beta_sb)
+                        if st.button(
+                            disp_beta,
+                            key=f"nav_{sec_beta_sb}",
+                            type="primary" if es_act_b else "secondary",
+                            use_container_width=True
+                        ):
+                            st.session_state.seccion_activa = sec_beta_sb
+                            st.rerun()
+                        modulo_beta.render_beta_sidebar_control(mostrar_divider=False)
+
+                if mostrar_beta_sb and mostrar_bloque_voz_sb:
+                    st.divider()
+
+                # 2. Todo lo relacionado a Alertas por Voz (botón + controles de audio y ntfy)
+                if mostrar_voz_tab_sb:
+                    disp_voz = ETIQUETAS_MENU.get(sec_voz_sb, sec_voz_sb)
+                    if not voz_hab_sb:
+                        lbl_bloq_v = f"🔒 {disp_voz.split(' ', 1)[1] if ' ' in disp_voz else disp_voz}"
+                        st.button(
+                            lbl_bloq_v,
+                            key=f"nav_{sec_voz_sb}",
+                            type="secondary",
+                            disabled=True,
+                            help="Módulo deshabilitado por el Administrador",
+                            use_container_width=True
+                        )
+                    else:
+                        es_act_v = (st.session_state.seccion_activa == sec_voz_sb)
+                        if st.button(
+                            disp_voz,
+                            key=f"nav_{sec_voz_sb}",
+                            type="primary" if es_act_v else "secondary",
+                            use_container_width=True
+                        ):
+                            st.session_state.seccion_activa = sec_voz_sb
+                            st.rerun()
+
+                if puede_escuchar_voz:
+                    st.session_state.setdefault("mant_voz_activa", True)
+                    st.checkbox(
+                        "🔊 Alerta por voz activa",
+                        key="mant_voz_activa",
+                        help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
+                    )
+                    alcance_v = []
+                    if puede_voz_tkts:
+                        alcance_v.append("Tickets")
+                    if puede_voz_crit:
+                        alcance_v.append("Equipos Críticos")
+                    st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
+                    if voz_cfg_sb.get("ntfy_habilitado", False):
+                        _tema_sb = db.resolver_tema_ntfy_departamento(user.get("departamento", ""), voz_cfg=voz_cfg_sb)
+                        if _tema_sb:
+                            st.caption(f"📲 Push ntfy: `{_tema_sb}`")
+                    if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
+                        st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
+
         if is_superadmin:
             n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
             n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
             if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
                 st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}** *(🛡️ Admin)*")
-        voz_cfg_sb = db.get_alertas_voz_config(cfg)
-        puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
-        puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
-        puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
-        if puede_escuchar_voz:
-            st.divider()
-            st.session_state.setdefault("mant_voz_activa", True)
-            st.checkbox(
-                "🔊 Alerta por voz activa",
-                key="mant_voz_activa",
-                help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
-            )
-            alcance_v = []
-            if puede_voz_tkts:
-                alcance_v.append("Tickets")
-            if puede_voz_crit:
-                alcance_v.append("Equipos Críticos")
-            st.caption(f"🎧 Escuchando: **{' + '.join(alcance_v)}**")
-            if voz_cfg_sb.get("ntfy_habilitado", False):
-                _tema_sb = db.resolver_tema_ntfy_departamento(user.get("departamento", ""), voz_cfg=voz_cfg_sb)
-                if _tema_sb:
-                    st.caption(f"📲 Push ntfy: `{_tema_sb}`")
-            if st.button("🔈 Probar / Activar Voz", use_container_width=True, key="btn_test_voz_mant", help="Pulsa una vez para desbloquear el audio en Chrome/Edge y comprobar la voz"):
-                st.session_state["mant_test_voz_nonce"] = f"test_{datetime.now().strftime('%H%M%S%f')}"
-        if tabs_perm.get(SECCIONES_MENU[19], True):
-            modulo_beta.render_beta_sidebar_control()
         st.divider()
         st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {user['departamento']}")
 

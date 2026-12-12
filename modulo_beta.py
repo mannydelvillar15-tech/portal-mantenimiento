@@ -4682,11 +4682,12 @@ def _inject_beta_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
     """, height=0, width=0)
 
 
-def render_beta_sidebar_control() -> None:
+def render_beta_sidebar_control(mostrar_divider: bool = True) -> None:
     """Renderiza el interruptor 'BETA Siempre Activo' en la barra lateral."""
     st.session_state.setdefault("beta_always_listening", False)
     w_lbl = str(st.session_state.get("beta_wake_word_lbl") or "Beta").strip() or "Beta"
-    st.divider()
+    if mostrar_divider:
+        st.divider()
     activo = st.toggle(
         "🎙️ BETA Siempre Activo",
         key="beta_always_listening",
