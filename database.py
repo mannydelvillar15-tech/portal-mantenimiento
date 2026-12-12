@@ -12532,6 +12532,7 @@ DEFAULT_BETA_CONFIG = {
     "voz_preferida": "auto",
     "voz_modo": "resumen",
     "saludo_login_activo": True,
+    "siempre_activo_global": True,
     "memoria_planta": "",
     "modo_taller_siempre_activo": False,
     "deptos_habilitados": ["TODOS"],
@@ -12567,6 +12568,7 @@ def get_beta_config(cfg=None):
     if out["voz_modo"] not in ("resumen", "titular"):
         out["voz_modo"] = "resumen"
     out["saludo_login_activo"] = bool(out.get("saludo_login_activo", True))
+    out["siempre_activo_global"] = bool(out.get("siempre_activo_global", True))
     out["memoria_planta"] = str(out.get("memoria_planta") or "").strip()[:2500]
     out["modo_taller_siempre_activo"] = bool(out.get("modo_taller_siempre_activo", False))
     out["historial_activo"] = bool(out.get("historial_activo", True))

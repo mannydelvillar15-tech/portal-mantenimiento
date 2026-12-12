@@ -6746,7 +6746,7 @@ def render_dashboard():
                         ):
                             st.session_state.seccion_activa = sec_beta_sb
                             st.rerun()
-                        modulo_beta.render_beta_sidebar_control(mostrar_divider=False)
+                        modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=is_admin, mostrar_divider=False)
 
                 if mostrar_beta_sb and mostrar_bloque_voz_sb:
                     st.divider()
@@ -7137,6 +7137,8 @@ def render_dashboard():
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
             tab_beta_key=SECCIONES_MENU[19],
         )
+    else:
+        modulo_beta._inject_beta_wake_word_js(False)
 
     seccion_activa = st.session_state.seccion_activa
 

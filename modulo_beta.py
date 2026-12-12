@@ -3687,6 +3687,7 @@ def _render_beta_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
                     "voz_preferida": sel_vpref,
                     "voz_modo": sel_vmodo,
                     "saludo_login_activo": bool(chk_saludo),
+                    "siempre_activo_global": bool(jcfg.get("siempre_activo_global", True)),
                     "memoria_planta": (mem_planta or "").strip(),
                     "modo_taller_siempre_activo": bool(chk_taller),
                     "deptos_habilitados": d_hab or ["TODOS"],
@@ -3833,6 +3834,25 @@ def render_beta_tab(
     """, unsafe_allow_html=True)
 
     if is_admin:
+        _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
+        _w_lbl_tab = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
+        st.session_state.setdefault("beta_global_toggle_tab", _cur_glb_tab)
+        with st.container(border=True):
+            at1, at2 = st.columns([2.4, 1.2], vertical_alignment="center")
+            at1.markdown(
+                f"**🎙️ BETA Siempre Activo (Global — Solo Administrador)**  \n"
+                f"<span style='font-size:12px; color:#475569;'>"
+                f"{'🟢 Encendido para todos los departamentos autorizados (di «' + html.escape(_w_lbl_tab) + ', ...» en cualquier pestaña).' if _cur_glb_tab else '🔇 Apagado globalmente. Enciéndelo para que todos los usuarios autorizados puedan hablar con BETA sin tocar nada.'}"
+                f"</span>",
+                unsafe_allow_html=True,
+            )
+            at2.toggle(
+                "BETA Siempre Activo",
+                key="beta_global_toggle_tab",
+                on_change=_on_toggle_beta_siempre_activo,
+                args=(db, "beta_global_toggle_tab"),
+                help="Encendido por defecto para todos los usuarios autorizados. Solo el Administrador puede apagarlo o encenderlo.",
+            )
         _render_beta_admin_config_panel(db, cfg, jcfg)
 
     # Controles superiores de voz y sesión de chat
@@ -4408,6 +4428,9 @@ def _inject_beta_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
                     ].join(";");
                     pill.onclick = function() {{
                         if (W.__ecBetaWake && W.__ecBetaWake.enabled) {{
+                            if (W.__ecBetaWake.rec && !W.__ecBetaWake.running && !W.__ecBetaWake.speaking) {{
+                                try {{ W.__ecBetaWake.rec.start(); }} catch (eClk) {{}}
+                            }}
                             W.__ecBetaWake.armedUntil = Date.now() + 11000;
                             playWakeChime();
                             setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
@@ -4682,19 +4705,72 @@ def _inject_beta_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
     """, height=0, width=0)
 
 
-def render_beta_sidebar_control(mostrar_divider: bool = True) -> None:
-    """Renderiza el interruptor 'BETA Siempre Activo' en la barra lateral."""
-    st.session_state.setdefault("beta_always_listening", False)
-    w_lbl = str(st.session_state.get("beta_wake_word_lbl") or "Beta").strip() or "Beta"
+def _on_toggle_beta_siempre_activo(db_ref, source_key: str) -> None:
+    """Callback seguro (pre-instanciación) para activar o apagar BETA Siempre Activo a nivel global."""
+    nuevo = bool(st.session_state.get(source_key, True))
+    try:
+        j_cur = db_ref.get_beta_config()
+        j_cur["siempre_activo_global"] = nuevo
+        db_ref.save_beta_config(j_cur)
+    except Exception:
+        pass
+    st.session_state["_beta_siempre_db_sync"] = nuevo
+    for k_sync in ("beta_global_toggle_sb", "beta_global_toggle_tab"):
+        st.session_state[k_sync] = nuevo
+
+
+def render_beta_sidebar_control(
+    db=None,
+    cfg: dict | None = None,
+    user: dict | None = None,
+    is_admin: bool = False,
+    mostrar_divider: bool = True,
+) -> None:
+    """
+    Muestra el estado global de 'BETA Siempre Activo' bajo ⚙️ Configuración -> BETA.
+    - Siempre encendido por defecto para todo departamento autorizado.
+    - Solo el Administrador puede apagarlo o volverlo a encender (persistido en BD).
+    """
+    jcfg = db.get_beta_config(cfg) if db is not None else {}
+    if user is not None and not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin):
+        return
+
+    cur_global = bool(jcfg.get("siempre_activo_global", True))
+    w_lbl = str(jcfg.get("wake_word") or st.session_state.get("beta_wake_word_lbl") or "Beta").strip() or "Beta"
+    st.session_state["beta_wake_word_lbl"] = w_lbl
+
+    # Sincronizar claves de widgets antes de instanciarlos si el valor en BD cambió
+    if st.session_state.get("_beta_siempre_db_sync") != cur_global:
+        st.session_state["_beta_siempre_db_sync"] = cur_global
+        st.session_state["beta_global_toggle_sb"] = cur_global
+        st.session_state["beta_global_toggle_tab"] = cur_global
+    else:
+        st.session_state.setdefault("beta_global_toggle_sb", cur_global)
+        st.session_state.setdefault("beta_global_toggle_tab", cur_global)
+
     if mostrar_divider:
         st.divider()
-    activo = st.toggle(
-        "🎙️ BETA Siempre Activo",
-        key="beta_always_listening",
-        help=f"Mantiene el micrófono escuchando en cualquier pestaña. Di '{w_lbl}' seguido de tu consulta o comando (recomendado en Chrome/Edge).",
-    )
-    if activo:
-        st.caption(f'💠 Di **"{w_lbl}, ..."** en cualquier pestaña.')
+
+    if is_admin and db is not None:
+        activo_sb = st.toggle(
+            "🎙️ BETA Siempre Activo",
+            key="beta_global_toggle_sb",
+            on_change=_on_toggle_beta_siempre_activo,
+            args=(db, "beta_global_toggle_sb"),
+            help=(
+                f"Encendido por defecto para todos los usuarios autorizados. Solo el Administrador puede apagarlo. "
+                f"Di '{w_lbl}' seguido de tu consulta o comando en cualquier pestaña."
+            ),
+        )
+        if activo_sb:
+            st.caption(f'💠 Activo global • Di **"{w_lbl}, ..."**')
+        else:
+            st.caption("🔇 Apagado globalmente por Admin.")
+    else:
+        if cur_global:
+            st.caption(f'🎙️ **BETA Siempre Activo:** Encendido  \n💠 Di **"{w_lbl}, ..."** en cualquier pestaña.')
+        else:
+            st.caption("🔇 **BETA Siempre Activo:** Apagado por el Administrador.")
 
 
 
@@ -4899,6 +4975,7 @@ def _render_saludo_login_beta(
                             <span style="font-size:1.18rem; font-weight:900; letter-spacing:1.4px; color:#ffffff;">BETA</span>
                             <span class="beta-badge" style="background:rgba(15,23,42,0.6); border:1px solid {card['color']}; color:#f8fafc;">{card['tag']}</span>
                             <span class="beta-badge" style="background:rgba(56,189,248,0.16); border:1px solid rgba(125,211,252,0.45); color:#bae6fd;">👋 BIENVENIDA • {card['hora']}</span>
+                            {"<span class='beta-badge' style='background:rgba(34,197,94,0.18); border:1px solid rgba(74,222,128,0.55); color:#bbf7d0;'>🎙️ VOZ SIEMPRE ACTIVA</span>" if bool(jcfg.get("siempre_activo_global", True)) else ""}
                         </div>
                         <div style="font-size:12.5px; color:#cbd5e1; margin-top:3px;">
                             Saludo en vivo para <b>{html.escape(card['nombre_completo'])}</b>
@@ -4931,7 +5008,7 @@ def _render_saludo_login_beta(
                 st.session_state.seccion_activa = tab_beta_key
                 st.rerun()
 
-        gb1, gb2, gb3, gb4, gb5 = st.columns([1.0, 1.15, 1.1, 1.05, 0.8])
+        gb1, gb2, gb3, gb4 = st.columns([1.0, 1.25, 1.1, 0.85])
         if gb1.button("🔊 Escuchar", use_container_width=True, key="btn_login_greet_replay"):
             st.session_state["beta_login_speak_nonce"] = f"login_rep_{datetime.now().strftime('%H%M%S%f')}"
             st.rerun()
@@ -4943,15 +5020,11 @@ def _render_saludo_login_beta(
             st.session_state.pop("beta_login_greeting_card", None)
             st.session_state.seccion_activa = tab_beta_key
             st.rerun()
-        if gb3.button("🎙️ Voz Continua", use_container_width=True, key="btn_login_greet_wake"):
-            st.session_state["beta_always_listening"] = True
-            st.session_state.pop("beta_login_greeting_card", None)
-            st.rerun()
-        if gb4.button("💠 Ir a BETA", use_container_width=True, key="btn_login_greet_open"):
+        if gb3.button("💠 Ir a BETA", use_container_width=True, key="btn_login_greet_open"):
             st.session_state.pop("beta_login_greeting_card", None)
             st.session_state.seccion_activa = tab_beta_key
             st.rerun()
-        if gb5.button("✖️ Cerrar", use_container_width=True, key="btn_login_greet_close"):
+        if gb4.button("✖️ Cerrar", use_container_width=True, key="btn_login_greet_close"):
             st.session_state.pop("beta_login_greeting_card", None)
             st.session_state["beta_global_stop_nonce"] = f"lg_cl_{datetime.now().strftime('%H%M%S%f')}"
             st.rerun()
@@ -4976,12 +5049,9 @@ def render_beta_global_overlay(
     user = user or {}
     jcfg = db.get_beta_config(cfg)
     if not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin):
+        _inject_beta_wake_word_js(False, jcfg=jcfg)
         return
-    if jcfg.get("modo_taller_siempre_activo", False) and st.session_state.get("modo_pantalla_taller", False):
-        if "beta_always_listening_auto_applied" not in st.session_state:
-            st.session_state["beta_always_listening"] = True
-            st.session_state["beta_always_listening_auto_applied"] = True
-    activo = bool(st.session_state.get("beta_always_listening", False))
+    activo = bool(jcfg.get("siempre_activo_global", True))
     api_conectada = bool(_get_gemini_api_key())
     areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
     puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
