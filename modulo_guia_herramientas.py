@@ -63,136 +63,113 @@ def render_empieza_aqui_tab(
     tabs_perm = tabs_perm or {}
     hoy = date.today()
     cur_y = str(hoy.year)
-    cur_m = logic_module.NOMBRES_MESES[hoy.month - 1]
 
     cfg = db_module.get_config()
-    areas_scope = db_module.get_areas_de_sede(sede_activa, cfg) if multi_sede_activo else list((cfg.get("equiposPorArea") or {}).keys())
-    areas_set = set(areas_scope)
-
     dept_raw = (user.get("departamento") or "").strip()
     es_mant = dept_raw.lower() == "mantenimiento"
-    u_nombre = html.escape(str(user.get("name") or "Usuario"))
 
-    if is_admin:
-        rol_titulo = "Jefatura / Administración de Mantenimiento"
-        rol_desc = "Tienes visión completa de la operación, planificación, costos, máquinas, personal y configuración."
-        rol_badge = "👑 Administrador" if is_superadmin else "👔 Admin Interno"
-    elif es_mant:
-        rol_titulo = "Equipo Técnico de Mantenimiento"
-        rol_desc = "Atiende tus órdenes de trabajo asignadas, ejecuta checklists preventivos y controla repuestos y herramientas."
-        rol_badge = "🔧 Técnico de Mantenimiento"
-    else:
-        rol_titulo = f"Operación / {html.escape(dept_raw or 'Planta')}"
-        rol_desc = "Reporta incidencias de equipos, consulta el avance de tus solicitudes y coordina ventanas de mantenimiento."
-        rol_badge = f"🏢 {html.escape(dept_raw or 'Producción')}"
-
-    sede_pill = (
-        f'<span style="background:rgba(56,189,248,0.22); border:1px solid rgba(125,211,252,0.5); color:#e0f2fe; '
-        f'padding:3px 10px; border-radius:999px; font-size:11.5px; font-weight:700;">🏢 {html.escape(sede_activa)}</span>'
-        if multi_sede_activo else ""
-    )
-
-    st.markdown(
-        f'<div style="background:linear-gradient(135deg, #0f294a 0%, #0369a1 100%); border-radius:16px; '
-        f'padding:22px 26px; color:#ffffff; margin-bottom:14px; box-shadow:0 4px 16px rgba(15,41,74,0.14);">'
-        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">'
-        f'<div>'
-        f'<div style="font-size:1.45rem; font-weight:900; letter-spacing:-0.3px;">🧭 Bienvenido, {u_nombre}</div>'
-        f'<div style="font-size:0.95rem; color:#e0f2fe; margin-top:4px; font-weight:500;">{rol_desc}</div>'
-        f'</div>'
-        f'<div style="display:flex; gap:8px; flex-wrap:wrap;">'
-        f'<span style="background:rgba(255,255,255,0.16); border:1px solid rgba(255,255,255,0.3); padding:4px 12px; '
-        f'border-radius:999px; font-size:12px; font-weight:700;">{rol_badge}</span>'
-        f'{sede_pill}'
-        f'</div>'
-        f'</div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-
-    # --- RESUMEN OPERATIVO EN VIVO (HOY) ---
-    tkts_ab = [t for t in db_module.get_tickets("Abierto") if (not multi_sede_activo or t.get("area") in areas_set)]
-    alertas_act = db_module.get_conteo_alertas_activas_live()
-    prox_7 = [p for p in db_module.get_proximos_mantenimientos_semana(dias=7) if (not multi_sede_activo or p.get("Área") in areas_set)]
-    herr_all = db_module.get_herramientas_inventario()
-    herr_uso = sum(1 for h in herr_all if h.get("estado") == "En uso")
-    reps_all = db_module.get_repuestos_inventario()
-    reps_bajos = sum(1 for r in reps_all if r["stock_actual"] <= r["stock_minimo"])
-
-    k_cards = [
-        ("🎫 OTs Abiertas", f"{len(tkts_ab)}", "Pendientes de cierre", "#dc2626" if len(tkts_ab) > 5 else "#0284c7"),
-        ("🚨 Alarmas Activas", f"{alertas_act}", "En Centro de Alarmas", "#dc2626" if alertas_act > 0 else "#059669"),
-        ("📆 PMs Próx. 7 Días", f"{len(prox_7)}", f"Agenda {cur_m} {cur_y}", "#0f294a"),
-        ("📦 Stock Bajo / Taller", f"{reps_bajos} rep.", f"{herr_uso} herramienta(s) en uso", "#d97706" if reps_bajos > 0 else "#059669"),
-    ]
-    k_html = "".join(
-        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
-        f'border-radius:12px; padding:13px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
-        f'<div style="color:#475569; font-size:0.78rem; font-weight:700;">{lbl}</div>'
-        f'<div style="color:#0f172a; font-size:1.4rem; font-weight:800; margin:4px 0;">{val}</div>'
-        f'<div style="color:{col}; font-size:0.76rem; font-weight:600;">{sub}</div>'
-        f'</div>'
-        for lbl, val, sub, col in k_cards
-    )
-    st.markdown(
-        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px; margin-bottom:14px;">{k_html}</div>',
-        unsafe_allow_html=True,
-    )
-
-    # --- GUÍA RÁPIDA DE 3 PASOS SEGÚN TU ROL ---
+    # --- 1. MAPA ACTUALIZADO DE ORGANIZACIÓN DEL PORTAL (PRIMERO) ---
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown(f"**⚡ ¿Qué deseas hacer ahora? — Accesos Rápidos ({rol_titulo})**")
+        n_bloques_txt = "6 Bloques" if is_admin else "5 Bloques + Sesión"
+        st.markdown(f"**🗺️ Mapa de Organización del Portal (Menú Lateral en {n_bloques_txt})**")
 
+        sede_txt = " • Control por Sede" if multi_sede_activo else ""
         if is_admin:
-            acciones = [
-                ("1️⃣ Operación Diaria", "Registra o cierra OTs, reasigna técnicos y atiende alarmas activas.", "📝 Registro de Solicitudes", "Ir a Solicitudes"),
-                ("2️⃣ Planificación & Taller", "Organiza el Plan Anual con Producción, gestiona repuestos y controla herramientas.", "🗓️ Plan de Mantenimiento", "Ir al Plan PM"),
-                ("3️⃣ Control Gerencial", "Supervisa estado de máquinas, personal, presupuesto y KPIs ejecutivos.", "🏭 Control de Máquinas", "Ir a Máquinas"),
-            ]
-        elif es_mant:
-            acciones = [
-                ("1️⃣ Atender y Cerrar OTs", "Busca tus tickets abiertos, registra horas reales y descuenta los repuestos usados.", "📝 Registro de Solicitudes", "Ir a Tickets"),
-                ("2️⃣ Ejecutar Preventivos", "Revisa tu agenda de la semana y firma los checklists digitales PM.", "🗓️ Plan de Mantenimiento", "Ver Agenda PM"),
-                ("3️⃣ Taller y Máquinas", "Retira/devuelve herramientas calibradas y registra horómetros manuales.", "🧰 Control de Herramientas", "Ir a Herramientas"),
-            ]
+            admin_lbl = "Panel Admin (Módulos por depto., Admins Internos, Sesiones/Taller, Usuarios y Limpieza)" if is_superadmin else "Accesos y Usuarios (Código de invitación, Usuarios estándar e Historial)"
+            bloque_6_html = (
+                '<div style="background:#f8fafc; border-left:4px solid #d97706; border-radius:8px; padding:11px 14px;">'
+                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">6. 🛠️ Administración y Sesión</div>'
+                f'<div style="font-size:12.5px; color:#475569;">Activo / Área (Equipos, Técnicos, Balizas, Perfiles, Salas, Áreas y Logo) • {admin_lbl} • Exportar Excel (32 pestañas) • Cerrar Sesión.</div>'
+                '</div>'
+            )
         else:
-            acciones = [
-                ("1️⃣ Reportar una Falla", "Crea un ticket seleccionando Área, Sala y Equipo; el sistema asigna técnico automáticamente.", "📝 Registro de Solicitudes", "Crear Solicitud"),
-                ("2️⃣ Seguir tus Solicitudes", "Consulta qué solicitudes están en curso, su prioridad y el historial resuelto.", "📋 Visor de Solicitudes", "Ver Seguimiento"),
-                ("3️⃣ Coordinar Preventivos", "Revisa la agenda del mes y solicita cambios si Producción requiere un equipo urgente.", "🗓️ Plan de Mantenimiento", "Ver Plan PM"),
-            ]
+            bloque_6_html = (
+                '<div style="background:#f8fafc; border-left:4px solid #64748b; border-radius:8px; padding:11px 14px;">'
+                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">6. 👤 Tu Cuenta y Sesión</div>'
+                '<div style="font-size:12.5px; color:#475569;">Consulta tu usuario y departamento en la cabecera superior o al pie del menú lateral, y utiliza Cerrar Sesión al finalizar tu turno.</div>'
+                '</div>'
+            )
 
-        ac_cols = st.columns(3)
-        for idx_a, (tit, desc, target_sec, btn_lbl) in enumerate(acciones):
-            with ac_cols[idx_a]:
-                st.markdown(
-                    f'<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; min-height:96px; margin-bottom:8px;">'
-                    f'<div style="font-weight:800; color:#0f294a; font-size:0.95rem; margin-bottom:4px;">{tit}</div>'
-                    f'<div style="font-size:0.83rem; color:#475569; line-height:1.45;">{desc}</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-                hab_t = tabs_perm.get(target_sec, True)
-                if st.button(f"➡️ {btn_lbl}", disabled=not hab_t, use_container_width=True, type="primary" if idx_a == 0 else "secondary", key=f"guide_go_{idx_a}"):
-                    st.session_state.seccion_activa = target_sec
-                    st.rerun()
+        b1, b2 = st.columns(2)
+        with b1:
+            st.markdown(
+                '<div style="background:#f8fafc; border-left:4px solid #0284c7; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
+                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">1. 🧭 Inicio y Operación</div>'
+                '<div style="font-size:12.5px; color:#475569;">Pantalla de Inicio (Tablero del taller + Modo Taller) • Registro de Solicitudes (Crear/Cerrar OTs) • Visor de Solicitudes • Centro de Alarmas.</div>'
+                '</div>'
+                '<div style="background:#f8fafc; border-left:4px solid #10b981; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
+                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">2. 🗓️ Planificación y Ejecución</div>'
+                '<div style="font-size:12.5px; color:#475569;">Inspección de Equipos (Checklists digitales, fotos y firma) • Plan de Mantenimiento (FOR-MAN-102 + Autoprogramador con Producción) • Visor Cumplimiento Prev. • Repuestos y QR • Control de Herramientas (Almacén, Cajas Fijas, Actas y Arqueos).</div>'
+                '</div>'
+                '<div style="background:#f8fafc; border-left:4px solid #0ea5e9; border-radius:8px; padding:11px 14px;">'
+                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">5. ⚙️ Configuración</div>'
+                '<div style="font-size:12.5px; color:#475569;">BETA (Asistente inteligente por texto y voz con escucha continua) • Alertas por Voz (Avisos hablados por departamento y notificaciones Push ntfy).</div>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+        with b2:
+            st.markdown(
+                f'<div style="background:#f8fafc; border-left:4px solid #0f294a; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
+                f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">3. 📊 Control Gerencial</div>'
+                f'<div style="font-size:12.5px; color:#475569;">Control de Máquinas (Árbol + Fichas + Horómetros) • Control de Personal • Control de Costos • Análisis de Fallas (Malos Actores + 5 Porqués) • Visor de Resultados{sede_txt}.</div>'
+                f'</div>'
+                f'<div style="background:#f8fafc; border-left:4px solid #6366f1; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
+                f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">4. 📡 Telemetría IoT y Agua</div>'
+                f'<div style="font-size:12.5px; color:#475569;">Monitorización en Vivo (Balizas 3Φ, EC-Air, EC-Hydro, EC-Dose y EC-Diff) • KPIs Ósmosis BWT • Control Químico (Hydro + Dose).</div>'
+                f'</div>'
+                f'{bloque_6_html}',
+                unsafe_allow_html=True,
+            )
 
-    # --- SEMÁFORO DE PUESTA EN MARCHA (ESPECIALMENTE ÚTIL PARA ADMIN / IMPLEMENTACIÓN) ---
+    # --- 2. SEMÁFORO DE PUESTA EN MARCHA ACTUALIZADO (SEGUNDO — ADMIN / MANTENIMIENTO) ---
     if is_admin or es_mant:
         total_eqs = sum(len(v) for v in (cfg.get("equiposPorArea") or {}).values())
         tecs_act = db_module.get_tecnicos_planta(solo_activos=True)
+        tecs_con_firma = sum(
+            1 for t in tecs_act
+            if (t.get("codigo_empleado") or "").strip() and ((t.get("usuario_vinculado") or "").strip() or (t.get("pin_firma") or "").strip())
+        )
         plan_items_y = db_module.get_plan_items(cur_y)
         pres_y = db_module.get_presupuesto_anio(cur_y)
         fichas_m = db_module.get_all_equipos_fichas()
+        reps_all = db_module.get_repuestos_inventario()
+        herr_all = db_module.get_herramientas_inventario()
+
+        try:
+            plantillas_chk = db_module.get_checklist_plantillas()
+        except Exception:
+            plantillas_chk = []
+        n_diarias = sum(1 for p in plantillas_chk if (p.get("tipo_inspeccion") or "") == "Inspección Diaria")
+        n_pm_chk = sum(1 for p in plantillas_chk if (p.get("tipo_inspeccion") or "Preventivo") == "Preventivo")
+
+        try:
+            res_cajas = db_module.get_resumen_cajas_tecnicos()
+            n_cajas_asig = sum(1 for r in res_cajas if r.get("total_herramientas", 0) > 0)
+            n_actas_ok = sum(1 for r in res_cajas if r.get("codigo_firma") == "vigente")
+        except Exception:
+            n_cajas_asig, n_actas_ok = 0, 0
+
+        try:
+            voz_cfg = db_module.get_alertas_voz_config(cfg)
+            voz_activa = bool(voz_cfg.get("habilitada_tickets") or voz_cfg.get("habilitada_criticos"))
+            ntfy_on = bool(voz_cfg.get("ntfy_habilitado"))
+        except Exception:
+            voz_activa, ntfy_on = False, False
+
+        det_tecs = f"{len(tecs_act)} técnico(s) activos" + (f" • {tecs_con_firma} con firma digital" if tecs_act else "")
+        det_herr = f"{len(reps_all)} rep. • {len(herr_all)} almacén • {n_cajas_asig} caja(s) ({n_actas_ok} acta(s) OK)"
+        det_voz = ("Voz activa" if voz_activa else "Voz desactivada") + (" • Push ntfy activo" if ntfy_on else " • Push ntfy opcional")
 
         pasos_setup = [
             ("Catálogo Maestro de Equipos y Áreas", total_eqs > 0, f"{total_eqs} equipo(s) en {len(cfg.get('equiposPorArea') or {})} área(s)", None),
-            ("Equipo Técnico y Especialidades", len(tecs_act) > 0, f"{len(tecs_act)} técnico(s) activos", "👷 Control de Personal"),
+            ("Equipo Técnico, Especialidades y Firma Digital", len(tecs_act) > 0, det_tecs, "👷 Control de Personal"),
             (f"Plan Anual de Mantenimiento ({cur_y})", len(plan_items_y) > 0, f"{len(plan_items_y)} tarea(s) programadas", "🗓️ Plan de Mantenimiento"),
+            ("Plantillas de Inspección y Checklists Digitales", len(plantillas_chk) > 0, f"{len(plantillas_chk)} plantilla(s) ({n_diarias} diarias • {n_pm_chk} PM)", "📋 Inspección de Equipos"),
             (f"Presupuesto Anual y Moneda ({cur_y})", float(pres_y.get("monto_anual") or 0.0) > 0, f"{pres_y['simbolo']}{float(pres_y.get('monto_anual') or 0.0):,.0f} ({pres_y['moneda']})", "💰 Control de Costos"),
             ("Fichas Técnicas / Criticidad ABC de Máquinas", len(fichas_m) > 0, f"{len(fichas_m)} de {total_eqs} máquinas con ficha", "🏭 Control de Máquinas"),
-            ("Inventario de Repuestos y Almacén de Herramientas", len(reps_all) > 0 and len(herr_all) > 0, f"{len(reps_all)} repuestos • {len(herr_all)} herramientas", "🧰 Control de Herramientas"),
+            ("Repuestos, Herramientas y Cajas Fijas / Actas", len(reps_all) > 0 and len(herr_all) > 0, det_herr, "🧰 Control de Herramientas"),
+            ("Alertas por Voz y Notificaciones Push (ntfy)", voz_activa, det_voz, "🔊 Alertas por Voz"),
         ]
         completados = sum(1 for _, ok, _, _ in pasos_setup if ok)
         pct_setup = int(round((completados / len(pasos_setup)) * 100))
@@ -202,7 +179,7 @@ def render_empieza_aqui_tab(
             st.markdown(f"**🚀 Semáforo de Puesta en Marcha del Portal — {completados}/{len(pasos_setup)} listos ({pct_setup}%)**")
             st.progress(pct_setup / 100.0)
             for idx_p, (nom_p, ok_p, det_p, dest_sec) in enumerate(pasos_setup):
-                pc1, pc2, pc3 = st.columns([2.4, 1.5, 0.9], vertical_alignment="center")
+                pc1, pc2, pc3 = st.columns([2.3, 1.7, 0.85], vertical_alignment="center")
                 ico_p = "✅" if ok_p else "⚠️"
                 pc1.markdown(f"{ico_p} **{nom_p}**")
                 pc2.caption(det_p)
@@ -214,37 +191,6 @@ def render_empieza_aqui_tab(
                     if pc3.button("➕ Activo", key=f"setup_go_{idx_p}", use_container_width=True):
                         st.session_state["modal_activos_abierto"] = True
                         st.rerun()
-
-    # --- MAPA VISUAL DE LOS 4 BLOQUES DEL PORTAL ---
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown("**🗺️ Mapa de Organización del Portal (Menú Lateral en 4 Bloques)**")
-        b1, b2 = st.columns(2)
-        with b1:
-            st.markdown(
-                '<div style="background:#f8fafc; border-left:4px solid #0284c7; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
-                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">1. 🧭 Inicio y Operación Diaria</div>'
-                '<div style="font-size:12.5px; color:#475569;">Empieza aquí • Registro de Solicitudes (Crear/Cerrar OTs) • Visor de Solicitudes • Centro de Alarmas.</div>'
-                '</div>'
-                '<div style="background:#f8fafc; border-left:4px solid #10b981; border-radius:8px; padding:11px 14px;">'
-                '<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">2. 🗓️ Planificación y Ejecución</div>'
-                '<div style="font-size:12.5px; color:#475569;">Plan de Mantenimiento (Autoprogramador) • Visor Cumplimiento Prev. • Repuestos, Checklists y QR • Control de Herramientas.</div>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-        with b2:
-            sede_txt = " • Control por Sede" if multi_sede_activo else ""
-            st.markdown(
-                f'<div style="background:#f8fafc; border-left:4px solid #0f294a; border-radius:8px; padding:11px 14px; margin-bottom:10px;">'
-                f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">3. 📊 Control Gerencial</div>'
-                f'<div style="font-size:12.5px; color:#475569;">Control de Máquinas (Árbol + Horómetros) • Control de Personal • Control de Costos • Análisis de Fallas • Visor de Resultados{sede_txt}.</div>'
-                f'</div>'
-                f'<div style="background:#f8fafc; border-left:4px solid #6366f1; border-radius:8px; padding:11px 14px;">'
-                f'<div style="font-weight:800; color:#0f294a; margin-bottom:4px;">4. 📡 Telemetría IoT y Procesos de Agua</div>'
-                f'<div style="font-size:12.5px; color:#475569;">Monitorización en Vivo (Balizas, EC-Air, EC-Hydro) • KPIs Ósmosis BWT • Control Químico (Hydro + Dose).</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
 
 
 # ==============================================================================
