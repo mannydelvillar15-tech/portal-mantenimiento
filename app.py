@@ -154,6 +154,9 @@ st.markdown("""
         .ec-topbar-meta { align-items: center; }
         .ec-topbar-row { justify-content: center; }
     }
+    @media (max-width: 640px) {
+        .ec-home-title { white-space: normal !important; }
+    }
     /* Botones primarios globales (Azul Marino / Cian Energy & Control en lugar de rojo) */
     button[kind="primary"],
     button[data-testid="stBaseButton-primary"] {
@@ -10949,10 +10952,15 @@ def render_dashboard():
         mes_cur_home = logic.NOMBRES_MESES[now_home.month - 1]
         modo_taller_on = bool(st.session_state.get("modo_pantalla_taller", False))
 
-        # Barra superior de Pantalla de Inicio + Modo Pantalla Taller + Filtros rápidos
-        h_top1, h_top2, h_top3, h_top4 = st.columns([2.1, 0.85, 1.0, 1.15], vertical_alignment="bottom")
+        # Barra superior de Pantalla de Inicio (título en una sola línea + barra de filtros y Modo Taller)
+        st.markdown(
+            '<h2 class="ec-home-title" style="margin:2px 0 4px 0; font-size:clamp(1.22rem, 1.9vw, 1.62rem); '
+            'font-weight:800; color:#0f172a; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">'
+            '🏠 Pantalla de Inicio — Panel Operativo del Taller</h2>',
+            unsafe_allow_html=True,
+        )
+        h_top1, h_top2, h_top3, h_top4 = st.columns([2.35, 0.75, 0.9, 1.1], vertical_alignment="bottom")
         with h_top1:
-            st.subheader("🏠 Pantalla de Inicio — Panel Operativo del Taller")
             st.caption(
                 f"Estado en tiempo real de planta • Actualizado: **{now_home.strftime('%d/%m/%Y %I:%M %p')}** "
                 + ("• 📺 **Modo Pantalla Taller activo**" if modo_taller_on else "")
