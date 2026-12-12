@@ -190,6 +190,40 @@ def _dividir_texto_en_frases_voz(texto_limpio: str, max_chunk: int = 165) -> lis
     return chunks or [texto_limpio]
 
 
+_BETA_ENGINE_V2_JS = '(function() {\n    var W = window;\n    var D = W.document;\n    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.0") return;\n\n    // Limpiar cualquier instancia previa (v1) de __ecBetaWake para evitar conflictos de micrófono\n    if (W.__ecBetaWake && W.__ecBetaWake.version !== "2.0") {\n        try {\n            W.__ecBetaWake.enabled = false;\n            if (W.__ecBetaWake.watchdog) W.clearInterval(W.__ecBetaWake.watchdog);\n            if (W.__ecBetaWake.rec) {\n                W.__ecBetaWake.rec.onstart = null;\n                W.__ecBetaWake.rec.onresult = null;\n                W.__ecBetaWake.rec.onerror = null;\n                W.__ecBetaWake.rec.onend = null;\n                W.__ecBetaWake.rec.stop();\n            }\n        } catch (eOld) {}\n    }\n\n    var E = {\n        version: "2.0",\n        enabled: false,\n        wakeLabel: "Beta",\n        strongRe: /\\b(beta|veta)\\b[,.:;!?\\s-]*(.*)/i,\n        fuzzyRe: null,\n        rec: null,\n        running: false,\n        starting: false,\n        speaking: false,\n        speakingStartedAt: 0,\n        speakingMaxUntil: 0,\n        speechRunId: "",\n        speechKeepAlive: null,\n        currentUtt: null,\n        armedUntil: 0,\n        pendingArmedInterim: "",\n        lastSentAt: 0,\n        lastSentText: "",\n        lastChimeAt: 0,\n        lastResultAt: 0,\n        sessionStartedAt: 0,\n        consecutiveErrors: 0,\n        permissionBlocked: false,\n        ignoreNextOnEnd: false,\n        restartTimer: null,\n        watchdog: null,\n        audioCtx: null,\n        listenersAttached: false\n    };\n\n    function normText(t) {\n        return (t || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").trim();\n    }\n\n    E.unlockAudio = function() {\n        try {\n            var AudioCtx = W.AudioContext || W.webkitAudioContext;\n            if (!AudioCtx) return null;\n            if (!E.audioCtx) E.audioCtx = new AudioCtx();\n            if (E.audioCtx.state === "suspended") {\n                E.audioCtx.resume().catch(function() {});\n            }\n            return E.audioCtx;\n        } catch (eA) {\n            return null;\n        }\n    };\n\n    E.playChime = function(kind) {\n        try {\n            var ctx = E.unlockAudio();\n            if (!ctx) return;\n            var now = ctx.currentTime;\n            var notes;\n            if (kind === "wake") {\n                notes = [\n                    { d: 0.00, f: 659.25, dur: 0.11, g: 0.18 },\n                    { d: 0.10, f: 987.77, dur: 0.16, g: 0.20 }\n                ];\n            } else if (kind === "send") {\n                notes = [\n                    { d: 0.00, f: 880.00, dur: 0.09, g: 0.13 }\n                ];\n            } else {\n                notes = [\n                    { d: 0.00, f: 523.25, dur: 0.11, g: 0.10 },\n                    { d: 0.09, f: 783.99, dur: 0.14, g: 0.12 }\n                ];\n            }\n            for (var i = 0; i < notes.length; i++) {\n                var n = notes[i];\n                var osc = ctx.createOscillator();\n                var gain = ctx.createGain();\n                osc.type = "sine";\n                osc.frequency.setValueAtTime(n.f, now + n.d);\n                gain.gain.setValueAtTime(n.g, now + n.d);\n                gain.gain.exponentialRampToValueAtTime(0.001, now + n.d + n.dur);\n                osc.connect(gain);\n                gain.connect(ctx.destination);\n                osc.start(now + n.d);\n                osc.stop(now + n.d + n.dur + 0.02);\n            }\n        } catch (eC) {}\n    };\n\n    E.setPill = function(state, text) {\n        try {\n            var pill = D.getElementById("ec-beta-wake-pill");\n            if (!E.enabled) {\n                if (pill) pill.remove();\n                return;\n            }\n            if (!pill) {\n                pill = D.createElement("div");\n                pill.id = "ec-beta-wake-pill";\n                pill.title = "Haz clic para hablar con BETA al instante (o interrumpirlo si está hablando)";\n                pill.style.cssText = [\n                    "position:fixed", "bottom:16px", "left:16px", "z-index:999999",\n                    "display:flex", "align-items:center", "gap:8px",\n                    "padding:8px 15px", "border-radius:999px",\n                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",\n                    "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",\n                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",\n                    "backdrop-filter:blur(6px)", "transition:all 0.2s ease",\n                    "pointer-events:auto", "cursor:pointer", "user-select:none",\n                    "max-width:340px", "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"\n                ].join(";");\n                pill.onclick = function() {\n                    if (!E.enabled) return;\n                    E.unlockAudio();\n                    E.permissionBlocked = false;\n                    // Si BETA está hablando, interrumpirlo de inmediato (barge-in)\n                    if (E.speaking) {\n                        E.stopSpeech(false);\n                    }\n                    E.armedUntil = Date.now() + 14000;\n                    E.pendingArmedInterim = "";\n                    E.playChime("wake");\n                    E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                    if (!E.running) {\n                        E.startRec(true);\n                    }\n                };\n                if (D.body) D.body.appendChild(pill);\n            }\n            var dotCol = "#38bdf8";\n            var borderCol = "#38bdf8";\n            if (state === "armed") { dotCol = "#22c55e"; borderCol = "#22c55e"; }\n            else if (state === "sending") { dotCol = "#f59e0b"; borderCol = "#f59e0b"; }\n            else if (state === "error") { dotCol = "#ef4444"; borderCol = "#ef4444"; }\n            pill.style.borderColor = borderCol;\n            pill.innerHTML = \'<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:\' + dotCol + \';box-shadow:0 0 8px \' + dotCol + \';display:inline-block;"></span><span>\' + text + \'</span>\';\n        } catch (eP) {}\n    };\n\n    E.clearRestartTimer = function() {\n        if (E.restartTimer) {\n            W.clearTimeout(E.restartTimer);\n            E.restartTimer = null;\n        }\n    };\n\n    E.scheduleRestart = function(delayMs) {\n        E.clearRestartTimer();\n        if (!E.enabled || E.speaking || E.permissionBlocked) return;\n        E.restartTimer = W.setTimeout(function() {\n            E.restartTimer = null;\n            if (E.enabled && !E.speaking && !E.running && !E.permissionBlocked) {\n                E.startRec(true);\n            }\n        }, delayMs);\n    };\n\n    E.stopRecOnly = function(ignoreEnd) {\n        E.clearRestartTimer();\n        E.running = false;\n        E.starting = false;\n        if (E.rec) {\n            var old = E.rec;\n            E.rec = null;\n            if (ignoreEnd) {\n                old.onstart = null;\n                old.onresult = null;\n                old.onerror = null;\n                old.onend = null;\n            }\n            try { old.stop(); } catch (eS1) {\n                try { old.abort(); } catch (eS2) {}\n            }\n        }\n    };\n\n    E.pauseForSpeech = function(maxMs) {\n        E.speaking = true;\n        E.speakingStartedAt = Date.now();\n        E.speakingMaxUntil = Date.now() + (maxMs || 25000);\n        E.armedUntil = 0;\n        E.pendingArmedInterim = "";\n        E.stopRecOnly(true);\n        if (E.enabled) {\n            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (clic para hablar)");\n        }\n    };\n\n    E.resumeAfterSpeech = function() {\n        E.speaking = false;\n        E.speakingStartedAt = 0;\n        E.speakingMaxUntil = 0;\n        if (!E.enabled) return;\n        E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n        E.scheduleRestart(350);\n    };\n\n    E.stopSpeech = function(resumeMic) {\n        try {\n            E.speechRunId = "stopped_" + String(Date.now());\n            if (E.speechKeepAlive) {\n                W.clearInterval(E.speechKeepAlive);\n                E.speechKeepAlive = null;\n            }\n            E.currentUtt = null;\n            if (W.speechSynthesis) W.speechSynthesis.cancel();\n        } catch (eSt) {}\n        E.speaking = false;\n        E.speakingStartedAt = 0;\n        E.speakingMaxUntil = 0;\n        if (resumeMic !== false && E.enabled) {\n            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            E.scheduleRestart(250);\n        }\n    };\n\n    E.speak = function(opts) {\n        try {\n            if (!opts || !opts.chunks || !opts.chunks.length) return;\n            var nonce = String(opts.nonce || "");\n            if (nonce && W.sessionStorage) {\n                if (W.sessionStorage.getItem("ec_beta_last_spoken") === nonce) return;\n                W.sessionStorage.setItem("ec_beta_last_spoken", nonce);\n            }\n            var synth = W.speechSynthesis;\n            if (!synth) return;\n\n            var delayMs = 60;\n            if (opts.chime) {\n                delayMs = 250;\n                E.playChime("reply");\n            }\n\n            var chunks = opts.chunks;\n            var voicePref = String(opts.voicePref || "auto").toLowerCase();\n            var rate = Number(opts.rate || 1.02);\n            var pitch = Number(opts.pitch || 0.98);\n\n            function pickVoice() {\n                var voices = synth.getVoices() || [];\n                var esVoices = voices.filter(function(v) {\n                    return v.lang && v.lang.toLowerCase().indexOf("es") === 0;\n                });\n                if (voicePref && voicePref !== "auto") {\n                    var exact = esVoices.find(function(v) {\n                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;\n                    }) || voices.find(function(v) {\n                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;\n                    });\n                    if (exact) return exact;\n                }\n                return esVoices.find(function(v) {\n                    return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge|paulina|monica/i.test(v.name || "");\n                }) || esVoices[0] || null;\n            }\n\n            function startQueue() {\n                try {\n                    if (E.speechKeepAlive) {\n                        W.clearInterval(E.speechKeepAlive);\n                        E.speechKeepAlive = null;\n                    }\n                    var totalChars = chunks.join(" ").length;\n                    var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));\n                    E.pauseForSpeech(maxMs);\n\n                    synth.cancel();\n                    var runId = String(Date.now()) + "_" + String(Math.random());\n                    E.speechRunId = runId;\n                    var selVoice = pickVoice();\n                    var idx = 0;\n                    var finished = false;\n                    var startedAny = false;\n\n                    function finishAll() {\n                        if (finished) return;\n                        finished = true;\n                        E.currentUtt = null;\n                        if (E.speechKeepAlive) {\n                            W.clearInterval(E.speechKeepAlive);\n                            E.speechKeepAlive = null;\n                        }\n                        if (E.speechRunId === runId) {\n                            E.resumeAfterSpeech();\n                        }\n                    }\n\n                    E.speechKeepAlive = W.setInterval(function() {\n                        try {\n                            if (E.speechRunId !== runId || finished) {\n                                W.clearInterval(E.speechKeepAlive);\n                                E.speechKeepAlive = null;\n                                return;\n                            }\n                            if (synth.speaking && !synth.paused) {\n                                synth.pause();\n                                synth.resume();\n                            }\n                        } catch (eK) {}\n                    }, 9000);\n\n                    function speakNext() {\n                        if (E.speechRunId !== runId || finished) return;\n                        if (idx >= chunks.length) {\n                            finishAll();\n                            return;\n                        }\n                        var UttCtor = W.SpeechSynthesisUtterance;\n                        if (!UttCtor) { finishAll(); return; }\n                        var u = new UttCtor(chunks[idx]);\n                        E.currentUtt = u;\n                        u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";\n                        u.rate = rate;\n                        u.pitch = pitch;\n                        u.volume = 1.0;\n                        if (selVoice) u.voice = selVoice;\n                        u.onstart = function() { startedAny = true; };\n                        u.onend = function() {\n                            if (E.speechRunId !== runId) return;\n                            idx += 1;\n                            speakNext();\n                        };\n                        u.onerror = function() {\n                            if (E.speechRunId !== runId) return;\n                            idx += 1;\n                            speakNext();\n                        };\n                        synth.speak(u);\n                    }\n\n                    speakNext();\n\n                    // Detector anti-bloqueo autoplay: si Chrome bloqueó el TTS inicial, liberar micrófono en 1.2s\n                    W.setTimeout(function() {\n                        if (E.speechRunId === runId && !finished && !startedAny && !synth.speaking && !synth.pending) {\n                            finishAll();\n                        }\n                    }, 1200);\n\n                    // Techo de seguridad absoluto para evitar quedar atrapado en "hablando..."\n                    W.setTimeout(function() {\n                        if (E.speechRunId === runId && !finished) {\n                            try { synth.cancel(); } catch (eC2) {}\n                            finishAll();\n                        }\n                    }, maxMs);\n                } catch (eQ) {\n                    E.resumeAfterSpeech();\n                }\n            }\n\n            W.setTimeout(function() {\n                var vNow = synth.getVoices() || [];\n                if (vNow.length > 0) {\n                    startQueue();\n                } else {\n                    var started = false;\n                    var onceStart = function() {\n                        if (started) return;\n                        started = true;\n                        startQueue();\n                    };\n                    try { synth.onvoiceschanged = onceStart; } catch (eV) {}\n                    W.setTimeout(onceStart, 350);\n                }\n            }, delayMs);\n        } catch (eSp) {}\n    };\n\n    E.findWakeMatch = function(resItem) {\n        for (var a = 0; a < resItem.length; a++) {\n            var raw = (resItem[a].transcript || "").trim();\n            if (!raw) continue;\n            var norm = normText(raw);\n            var m = norm.match(E.strongRe);\n            if (!m && E.fuzzyRe) {\n                m = norm.match(E.fuzzyRe);\n            }\n            if (m) {\n                var after = (m[2] || "").replace(/^[,.:;!?\\s-]+/, "").trim();\n                return { raw: raw, after: after };\n            }\n        }\n        return null;\n    };\n\n    E.dispatchToStreamlit = function(cmdText) {\n        var clean = (cmdText || "").replace(/^[,.:;!?\\s-]+/, "").trim();\n        if (clean.length < 2) return;\n        var now = Date.now();\n        if (clean.toLowerCase() === E.lastSentText && (now - E.lastSentAt) < 3500) return;\n\n        E.armedUntil = 0;\n        E.pendingArmedInterim = "";\n        E.lastSentAt = now;\n        E.lastSentText = clean.toLowerCase();\n        E.playChime("send");\n        E.setPill("sending", "⏳ " + E.wakeLabel + ": Procesando...");\n\n        var payload = String(now) + "||" + clean;\n\n        function trySend(attempt) {\n            var inp = D.querySelector(\'.st-key-beta_global_wake_bridge input\');\n            if (!inp) {\n                if (attempt < 4) {\n                    W.setTimeout(function() { trySend(attempt + 1); }, 350);\n                } else if (E.enabled && !E.speaking) {\n                    E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                }\n                return;\n            }\n            try {\n                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;\n                if (inp._valueTracker) {\n                    inp._valueTracker.setValue("__beta_prev_" + String(now) + "_" + String(attempt));\n                }\n                nativeSetter.call(inp, payload);\n                inp.dispatchEvent(new W.Event("input", { bubbles: true }));\n                W.setTimeout(function() {\n                    try {\n                        inp.dispatchEvent(new W.KeyboardEvent("keydown", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.KeyboardEvent("keypress", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.KeyboardEvent("keyup", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.Event("change", { bubbles: true }));\n                        inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));\n                    } catch (eKey) {}\n                }, 75);\n            } catch (eDisp) {}\n        }\n\n        trySend(0);\n\n        W.setTimeout(function() {\n            if (E.enabled && !E.speaking && Date.now() >= E.armedUntil) {\n                E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            }\n        }, 4500);\n    };\n\n    E.startRec = function(forceRecreate) {\n        if (!E.enabled || E.speaking || E.permissionBlocked) return;\n        var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;\n        if (!SpeechRec) {\n            E.setPill("error", "⚠️ Voz continua requiere Chrome o Edge");\n            return;\n        }\n        if ((E.running || E.starting) && E.rec && !forceRecreate) return;\n\n        E.stopRecOnly(true);\n        E.starting = true;\n\n        var rec = new SpeechRec();\n        var navLang = (W.navigator && W.navigator.language && W.navigator.language.toLowerCase().indexOf("es") === 0)\n            ? W.navigator.language\n            : "es-ES";\n        rec.lang = navLang;\n        rec.continuous = true;\n        rec.interimResults = true;\n        rec.maxAlternatives = 5;\n        E.rec = rec;\n\n        rec.onstart = function() {\n            if (E.rec !== rec) return;\n            E.starting = false;\n            E.running = true;\n            E.consecutiveErrors = 0;\n            E.sessionStartedAt = Date.now();\n            E.lastResultAt = Date.now();\n            if (!E.speaking) {\n                var isArm = Date.now() < E.armedUntil;\n                E.setPill(isArm ? "armed" : "listening",\n                    isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));\n            }\n        };\n\n        rec.onresult = function(event) {\n            if (E.rec !== rec || !E.enabled) return;\n            if (E.speaking) return;\n            try {\n                if (W.speechSynthesis && W.speechSynthesis.speaking) return;\n            } catch (eSp) {}\n\n            var now = Date.now();\n            E.lastResultAt = now;\n            if (now - E.lastSentAt < 1000) return;\n\n            for (var i = event.resultIndex; i < event.results.length; i++) {\n                var resItem = event.results[i];\n                var isFinal = resItem.isFinal;\n                var wakeHit = E.findWakeMatch(resItem);\n                var bestTranscript = (resItem[0] && resItem[0].transcript ? resItem[0].transcript : "").trim();\n\n                // 1. Resultados parciales (interim): armado instantáneo + ventana deslizante + vista en vivo\n                if (!isFinal) {\n                    if (wakeHit) {\n                        var wasArmed = (now < E.armedUntil);\n                        E.armedUntil = now + 14000;\n                        if (!wasArmed && (now - E.lastChimeAt > 1600)) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        if (wakeHit.after.length >= 2) {\n                            E.pendingArmedInterim = wakeHit.after;\n                            var pvA = wakeHit.after.length > 26 ? wakeHit.after.slice(0, 26) + "…" : wakeHit.after;\n                            E.setPill("armed", \'💠 Oyendo: "\' + pvA + \'"\');\n                        } else {\n                            E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                        }\n                    } else if (now < E.armedUntil && bestTranscript.length >= 2) {\n                        E.armedUntil = Math.max(E.armedUntil, now + 9000);\n                        E.pendingArmedInterim = bestTranscript;\n                        var pvB = bestTranscript.length > 26 ? bestTranscript.slice(0, 26) + "…" : bestTranscript;\n                        E.setPill("armed", \'💠 Oyendo: "\' + pvB + \'"\');\n                    }\n                    continue;\n                }\n\n                // 2. Resultado final confirmado\n                if (!bestTranscript) continue;\n\n                if (wakeHit) {\n                    if (wakeHit.after.length >= 3) {\n                        if (now - E.lastChimeAt > 1600) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        E.dispatchToStreamlit(wakeHit.after);\n                    } else {\n                        E.armedUntil = now + 14000;\n                        E.pendingArmedInterim = "";\n                        if (now - E.lastChimeAt > 1600) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                    }\n                } else if (now < E.armedUntil) {\n                    E.dispatchToStreamlit(bestTranscript);\n                } else {\n                    var prevTxt = bestTranscript.length > 22 ? bestTranscript.slice(0, 22) + "…" : bestTranscript;\n                    E.setPill("listening", \'🎙️ Oí: "\' + prevTxt + \'"\');\n                    W.setTimeout(function() {\n                        if (E.enabled && !E.speaking && Date.now() >= E.armedUntil && (Date.now() - E.lastSentAt > 2000)) {\n                            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                        }\n                    }, 2200);\n                }\n            }\n        };\n\n        rec.onerror = function(ev) {\n            if (E.rec !== rec) return;\n            E.starting = false;\n            var errCode = ev && ev.error ? ev.error : "";\n            if (errCode === "not-allowed" || errCode === "service-not-allowed") {\n                E.permissionBlocked = true;\n                E.running = false;\n                E.setPill("error", "⚠️ Clic para permitir micrófono a " + E.wakeLabel);\n                return;\n            }\n            if (errCode === "audio-capture") {\n                E.running = false;\n                E.consecutiveErrors += 1;\n                E.setPill("error", "⚠️ Sin micrófono (clic para reintentar)");\n                return;\n            }\n            if (errCode !== "no-speech") {\n                E.consecutiveErrors += 1;\n            }\n        };\n\n        rec.onend = function() {\n            if (E.rec !== rec) return;\n            E.running = false;\n            E.starting = false;\n\n            // Rescate anti-pérdida: si Chrome cerró el stream justo mientras el usuario dictaba armado\n            if (E.enabled && !E.speaking && E.armedUntil > Date.now() && E.pendingArmedInterim && E.pendingArmedInterim.length >= 4 && (Date.now() - E.lastSentAt > 2000)) {\n                var rescued = E.pendingArmedInterim;\n                E.pendingArmedInterim = "";\n                E.dispatchToStreamlit(rescued);\n            }\n\n            if (E.enabled && !E.speaking && !E.permissionBlocked) {\n                var backoff = E.consecutiveErrors > 2 ? 1500 : (E.consecutiveErrors > 0 ? 750 : 320);\n                E.scheduleRestart(backoff);\n            }\n        };\n\n        try {\n            rec.start();\n            // Si onstart no disparó en 1.8s, liberar flag starting para que watchdog o clic puedan reintentar\n            W.setTimeout(function() {\n                if (E.rec === rec && E.starting && !E.running) {\n                    E.starting = false;\n                    if (E.enabled && !E.speaking && !E.permissionBlocked) {\n                        E.setPill("listening", "🎙️ Clic para activar a " + E.wakeLabel);\n                    }\n                }\n            }, 1800);\n        } catch (eStart) {\n            E.starting = false;\n            E.running = false;\n            if (E.enabled && !E.speaking) {\n                E.setPill("listening", "🎙️ Clic para activar a " + E.wakeLabel);\n            }\n        }\n    };\n\n    E.attachGlobalListeners = function() {\n        if (E.listenersAttached) return;\n        E.listenersAttached = true;\n\n        var wakeOnGesture = function() {\n            if (!E.enabled) return;\n            E.unlockAudio();\n            if (!E.running && !E.starting && !E.speaking && !E.permissionBlocked) {\n                E.startRec(true);\n            }\n        };\n        D.addEventListener("pointerdown", wakeOnGesture, { passive: true });\n        D.addEventListener("keydown", wakeOnGesture, { passive: true });\n\n        D.addEventListener("visibilitychange", function() {\n            if (!D.hidden && E.enabled && !E.speaking && !E.permissionBlocked) {\n                if (!E.running && !E.starting) {\n                    E.scheduleRestart(300);\n                }\n            }\n        });\n\n        E.watchdog = W.setInterval(function() {\n            if (!E.enabled) return;\n            var now = Date.now();\n\n            // 1. Verificar desbloqueo seguro de TTS (si terminó o superó el techo máximo)\n            if (E.speaking) {\n                var isSynthBusy = false;\n                try { isSynthBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eS) {}\n                if ((!isSynthBusy && (now - E.speakingStartedAt > 1400)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {\n                    try { if (W.speechSynthesis) W.speechSynthesis.cancel(); } catch (eC) {}\n                    E.resumeAfterSpeech();\n                }\n                return;\n            }\n\n            if (E.permissionBlocked) return;\n\n            // 2. Reactivar si se detuvo\n            if (!E.running && !E.starting && !E.restartTimer && !D.hidden) {\n                E.startRec(true);\n                return;\n            }\n\n            // 3. Si expiró la ventana de armado sin más voz, rescatar texto parcial o volver a Atento\n            if (E.armedUntil > 0 && now >= E.armedUntil) {\n                var remTxt = E.pendingArmedInterim;\n                E.armedUntil = 0;\n                E.pendingArmedInterim = "";\n                if (remTxt && remTxt.length >= 4 && (now - E.lastSentAt > 2000)) {\n                    E.dispatchToStreamlit(remTxt);\n                } else {\n                    E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                }\n                return;\n            }\n\n            // 4. Reciclaje preventivo anti-zombi cada 4 minutos en silencio\n            if (E.running && E.armedUntil === 0 && E.sessionStartedAt > 0 && (now - E.sessionStartedAt > 240000) && (now - E.lastResultAt > 12000)) {\n                E.startRec(true);\n            }\n        }, 2000);\n    };\n\n    E.configure = function(cfg) {\n        cfg = cfg || {};\n        var wasEnabled = E.enabled;\n        E.enabled = !!cfg.enabled;\n        E.wakeLabel = cfg.wakeLabel || "Beta";\n        if (cfg.strongPattern) {\n            try { E.strongRe = new RegExp(cfg.strongPattern, "i"); } catch (eR1) {}\n        }\n        if (cfg.fuzzyPattern) {\n            try { E.fuzzyRe = new RegExp(cfg.fuzzyPattern, "i"); } catch (eR2) { E.fuzzyRe = null; }\n        } else {\n            E.fuzzyRe = null;\n        }\n\n        if (!E.enabled) {\n            E.armedUntil = 0;\n            E.pendingArmedInterim = "";\n            E.stopRecOnly(true);\n            E.setPill("off", "");\n            return;\n        }\n\n        E.attachGlobalListeners();\n\n        if (!wasEnabled) {\n            E.permissionBlocked = false;\n        }\n\n        if (E.speaking) {\n            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (clic para hablar)");\n            return;\n        }\n\n        if (E.permissionBlocked) {\n            E.setPill("error", "⚠️ Clic para permitir micrófono a " + E.wakeLabel);\n            return;\n        }\n\n        if (E.running && E.rec) {\n            var isArm = Date.now() < E.armedUntil;\n            E.setPill(isArm ? "armed" : "listening",\n                isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));\n        } else {\n            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            E.startRec(true);\n        }\n    };\n\n    W.__ecBetaEngine = E;\n    W.__ecBetaWake = E;\n})();'
+
+
+def _emit_beta_engine_call_js(action_js: str) -> None:
+    """Inyecta (una sola vez) el motor persistente BETA v2 en window.parent y ejecuta `action_js`."""
+    eng_lit = json.dumps(_BETA_ENGINE_V2_JS, ensure_ascii=False).replace("</", "<\\/")
+    html_payload = (
+        "<script>"
+        "(function(){"
+        "try{"
+        "var W=window.parent||window;var D=W.document;"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.0'){"
+        "var engineSrc=" + eng_lit + ";"
+        "try{"
+        "var oldTag=D.getElementById('ec-beta-engine-v2');"
+        "if(oldTag)oldTag.remove();"
+        "var s=D.createElement('script');"
+        "s.id='ec-beta-engine-v2';"
+        "s.textContent=engineSrc;"
+        "(D.head||D.documentElement||D.body).appendChild(s);"
+        "}catch(eInj){}"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.0'){"
+        "try{(new W.Function(engineSrc))();}catch(eFn){}"
+        "}"
+        "}"
+        "var E=W.__ecBetaEngine;"
+        "if(E){" + action_js + "}"
+        "}catch(e){}"
+        "})();"
+        "</script>"
+    )
+    components.html(html_payload, height=0, width=0)
+
+
 def reproducir_voz_beta_js(
     texto_respuesta: str,
     nonce_id: str,
@@ -199,7 +233,7 @@ def reproducir_voz_beta_js(
 ) -> None:
     """
     Reproduce un sutil tono futurista (Web Audio API) y lee la respuesta de BETA en español
-    usando una cola encadenada de frases cortas (chunked queue) + keep-alive para Chrome/Edge.
+    desde el motor persistente en window.parent (cola de frases sin cortes + auto-desbloqueo).
     """
     jc = jcfg or {}
     max_ch = int(jc.get("voz_max_chars") or 560)
@@ -213,192 +247,24 @@ def reproducir_voz_beta_js(
     if not texto_limpio:
         return
     frases = _dividir_texto_en_frases_voz(texto_limpio, max_chunk=165)
-    chunks_js = json.dumps(frases, ensure_ascii=False)
-    voz_pref_js = json.dumps(voz_pref, ensure_ascii=False)
-    nonce_js = json.dumps(str(nonce_id), ensure_ascii=False)
-    chime_js = "true" if chime_on else "false"
-    components.html(f"""
-    <script>
-    (function() {{
-        try {{
-            var Wp = window.parent || window;
-            var key = "ec_beta_last_spoken";
-            var nonce = {nonce_js};
-            if (Wp.sessionStorage) {{
-                if (Wp.sessionStorage.getItem(key) === nonce) return;
-                Wp.sessionStorage.setItem(key, nonce);
-            }}
-            var delayMs = 80;
-            if ({chime_js}) {{
-                delayMs = 280;
-                try {{
-                    var AudioCtx = Wp.AudioContext || Wp.webkitAudioContext || window.AudioContext || window.webkitAudioContext;
-                    if (AudioCtx) {{
-                        var ctx = new AudioCtx();
-                        var notes = [
-                            {{d: 0.00, f: 523.25, dur: 0.11, g: 0.075}},
-                            {{d: 0.09, f: 783.99, dur: 0.14, g: 0.085}}
-                        ];
-                        notes.forEach(function(n) {{
-                            var osc = ctx.createOscillator();
-                            var gain = ctx.createGain();
-                            osc.type = "sine";
-                            osc.frequency.value = n.f;
-                            gain.gain.setValueAtTime(n.g, ctx.currentTime + n.d);
-                            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + n.d + n.dur);
-                            osc.connect(gain);
-                            gain.connect(ctx.destination);
-                            osc.start(ctx.currentTime + n.d);
-                            osc.stop(ctx.currentTime + n.d + n.dur + 0.02);
-                        }});
-                    }}
-                }} catch (eA) {{}}
-            }}
-            var synth = Wp.speechSynthesis || window.speechSynthesis;
-            if (!synth) return;
-
-            var chunks = {chunks_js};
-            var voicePref = ({voz_pref_js} || "auto").toLowerCase();
-
-            function pickVoice() {{
-                var voices = synth.getVoices() || [];
-                var esVoices = voices.filter(function(v) {{
-                    return v.lang && v.lang.toLowerCase().startsWith("es");
-                }});
-                if (voicePref && voicePref !== "auto") {{
-                    var exact = esVoices.find(function(v) {{
-                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;
-                    }}) || voices.find(function(v) {{
-                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;
-                    }});
-                    if (exact) return exact;
-                }}
-                return esVoices.find(function(v) {{
-                    return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge|paulina|monica/i.test(v.name || "");
-                }}) || esVoices[0] || null;
-            }}
-
-            function startQueue() {{
-                try {{
-                    if (Wp.__ecBetaSpeechKeepAlive) {{
-                        Wp.clearInterval(Wp.__ecBetaSpeechKeepAlive);
-                        Wp.__ecBetaSpeechKeepAlive = null;
-                    }}
-                    if (Wp.__ecBetaWake && typeof Wp.__ecBetaWake.pauseForSpeech === "function") {{
-                        Wp.__ecBetaWake.pauseForSpeech();
-                    }}
-                    synth.cancel();
-                    var runId = String(Date.now()) + "_" + Math.random();
-                    Wp.__ecBetaSpeechRunId = runId;
-                    var selVoice = pickVoice();
-                    var idx = 0;
-                    var finished = false;
-
-                    function finishAll() {{
-                        if (finished) return;
-                        finished = true;
-                        if (Wp.__ecBetaSpeechKeepAlive) {{
-                            Wp.clearInterval(Wp.__ecBetaSpeechKeepAlive);
-                            Wp.__ecBetaSpeechKeepAlive = null;
-                        }}
-                        if (Wp.__ecBetaWake && typeof Wp.__ecBetaWake.resumeAfterSpeech === "function") {{
-                            Wp.__ecBetaWake.resumeAfterSpeech();
-                        }}
-                    }}
-
-                    // Heartbeat anti-congelamiento en Chrome para locuciones largas
-                    Wp.__ecBetaSpeechKeepAlive = Wp.setInterval(function() {{
-                        try {{
-                            if (Wp.__ecBetaSpeechRunId !== runId || finished) {{
-                                Wp.clearInterval(Wp.__ecBetaSpeechKeepAlive);
-                                Wp.__ecBetaSpeechKeepAlive = null;
-                                return;
-                            }}
-                            if (synth.speaking && !synth.paused) {{
-                                synth.pause();
-                                synth.resume();
-                            }}
-                        }} catch (eK) {{}}
-                    }}, 9000);
-
-                    function speakNext() {{
-                        if (Wp.__ecBetaSpeechRunId !== runId || finished) return;
-                        if (idx >= chunks.length) {{
-                            finishAll();
-                            return;
-                        }}
-                        var u = new SpeechSynthesisUtterance(chunks[idx]);
-                        u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";
-                        u.rate = {rate_v:.2f};
-                        u.pitch = {pitch_v:.2f};
-                        u.volume = 1.0;
-                        if (selVoice) u.voice = selVoice;
-                        u.onend = function() {{
-                            idx += 1;
-                            speakNext();
-                        }};
-                        u.onerror = function() {{
-                            idx += 1;
-                            speakNext();
-                        }};
-                        synth.speak(u);
-                    }}
-
-                    speakNext();
-
-                    var totalChars = chunks.join(" ").length;
-                    var maxMs = Math.max(6000, Math.min(55000, totalChars * 110));
-                    Wp.setTimeout(function() {{
-                        if (Wp.__ecBetaSpeechRunId === runId && !finished && !synth.speaking) {{
-                            finishAll();
-                        }}
-                    }}, maxMs);
-                }} catch (eS) {{
-                    if (Wp.__ecBetaWake && typeof Wp.__ecBetaWake.resumeAfterSpeech === "function") {{
-                        Wp.__ecBetaWake.resumeAfterSpeech();
-                    }}
-                }}
-            }}
-
-            setTimeout(function() {{
-                var vNow = synth.getVoices() || [];
-                if (vNow.length > 0) {{
-                    startQueue();
-                }} else {{
-                    var started = false;
-                    var onceStart = function() {{
-                        if (started) return;
-                        started = true;
-                        startQueue();
-                    }};
-                    try {{ synth.onvoiceschanged = onceStart; }} catch (eV) {{}}
-                    Wp.setTimeout(onceStart, 350);
-                }}
-            }}, delayMs);
-        }} catch (e) {{}}
-    }})();
-    </script>
-    """, height=0, width=0)
+    opts_js = json.dumps(
+        {
+            "nonce": str(nonce_id),
+            "chunks": frases,
+            "voicePref": voz_pref,
+            "rate": round(rate_v, 2),
+            "pitch": round(pitch_v, 2),
+            "chime": chime_on,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    _emit_beta_engine_call_js(f"E.speak({opts_js});")
 
 
 def detener_voz_beta_js(nonce_id: str) -> None:
     """Detiene inmediatamente cualquier locución activa de BETA en el navegador."""
     nonce_js = json.dumps(str(nonce_id), ensure_ascii=False)
-    components.html(f"""
-    <script>
-    (function() {{
-        try {{
-            var _n = {nonce_js};
-            var Wp = window.parent || window;
-            var synth = Wp.speechSynthesis || window.speechSynthesis;
-            if (synth) synth.cancel();
-            if (Wp.__ecBetaWake && typeof Wp.__ecBetaWake.resumeAfterSpeech === "function") {{
-                Wp.__ecBetaWake.resumeAfterSpeech();
-            }}
-        }} catch (e) {{}}
-    }})();
-    </script>
-    """, height=0, width=0)
+    _emit_beta_engine_call_js(f"var _n={nonce_js};E.stopSpeech(true);")
 
 
 # ==============================================================================
@@ -4372,337 +4238,56 @@ def render_beta_tab(
 
 def _inject_beta_wake_word_js(activo: bool, jcfg: dict | None = None) -> None:
     """
-    Mantiene un escucha continuo de Web Speech API (SpeechRecognition) en window.parent
-    optimizado para español (es-ES) con detección instantánea de 'BETA':
-    - interimResults = true: detecta 'BETA' al instante sin esperar pausa larga.
-    - maxAlternatives = 3: evalúa las 3 mejores hipótesis fonéticas del navegador.
-    - Watchdog automático cada 2.5s para evitar que Chrome/Edge duerma el micrófono.
-    - Píldora interactiva: hacer clic en ella activa 'Te escucho...' manualmente al instante.
-    - Control anti-eco: ignora captura mientras BETA está hablando.
+    Configura el motor persistente de escucha continua en window.parent (v2.0):
+    - Sobrevive a recargas de iframes, cambios de pestaña y fragmentos de Streamlit.
+    - Detección fonética reforzada de 'Beta' (variantes exactas + aproximaciones seguras al inicio de frase).
+    - Ventana deslizante mientras el usuario habla + rescate de texto parcial si Chrome cierra el stream.
+    - Despacho React 18 fiable (_valueTracker + pausa de commit antes de Enter/blur) con reintento automático.
+    - Barge-in al clic en la píldora, auto-recuperación de micrófono y reciclaje preventivo anti-zombi.
     """
     import unicodedata as _ud_w
+
     jc = jcfg or {}
     wake_main = str(jc.get("wake_word") or "Beta").strip() or "Beta"
     aliases_raw = str(jc.get("wake_aliases") or "veta, asistente")
     terms_raw = [wake_main] + [x.strip() for x in aliases_raw.split(",") if x.strip()]
-    terms_norm = []
+
+    def _norm_w(txt: str) -> str:
+        t = "".join(c for c in _ud_w.normalize("NFD", txt.lower()) if _ud_w.category(c) != "Mn")
+        return re.sub(r"\s+", " ", t).strip()
+
+    wake_main_norm = _norm_w(wake_main)
+    if wake_main_norm == "beta":
+        terms_raw.extend(["veta", "betta", "beita", "bita"])
+
+    terms_norm: list[str] = []
     for t_w in terms_raw:
-        tn = "".join(c for c in _ud_w.normalize("NFD", t_w.lower()) if _ud_w.category(c) != "Mn")
-        tn = r"\s+".join(re.escape(p) for p in tn.split())
-        if tn and tn not in terms_norm:
-            terms_norm.append(tn)
+        tn = _norm_w(t_w)
+        tn_re = r"\s+".join(re.escape(p) for p in tn.split())
+        if tn_re and tn_re not in terms_norm:
+            terms_norm.append(tn_re)
     if not terms_norm:
         terms_norm = ["beta", "veta"]
-    wake_pattern_js = json.dumps(r"\b(" + "|".join(terms_norm) + r")\b[,.:;!?\s-]*(.*)", ensure_ascii=False)
-    wake_lbl_js = json.dumps(wake_main, ensure_ascii=False)
-    activo_js = "true" if activo else "false"
-    components.html(f"""
-    <script>
-    (function() {{
-        try {{
-            var W = window.parent || window;
-            var D = W.document;
-            var ENABLED = {activo_js};
-            var WAKE_LABEL = {wake_lbl_js};
-            var WAKE_PATTERN = {wake_pattern_js};
 
-            function setPill(state, text) {{
-                var pill = D.getElementById("ec-beta-wake-pill");
-                if (!ENABLED) {{
-                    if (pill) pill.remove();
-                    return;
-                }}
-                if (!pill) {{
-                    pill = D.createElement("div");
-                    pill.id = "ec-beta-wake-pill";
-                    pill.title = "Haz clic para activar BETA al instante sin decir su nombre";
-                    pill.style.cssText = [
-                        "position:fixed", "bottom:16px", "left:16px", "z-index:999999",
-                        "display:flex", "align-items:center", "gap:8px",
-                        "padding:7px 14px", "border-radius:999px",
-                        "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
-                        "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",
-                        "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",
-                        "backdrop-filter:blur(6px)", "transition:all 0.2s ease",
-                        "pointer-events:auto", "cursor:pointer", "user-select:none"
-                    ].join(";");
-                    pill.onclick = function() {{
-                        if (W.__ecBetaWake && W.__ecBetaWake.enabled) {{
-                            if (W.__ecBetaWake.rec && !W.__ecBetaWake.running && !W.__ecBetaWake.speaking) {{
-                                try {{ W.__ecBetaWake.rec.start(); }} catch (eClk) {{}}
-                            }}
-                            W.__ecBetaWake.armedUntil = Date.now() + 11000;
-                            playWakeChime();
-                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
-                        }}
-                    }};
-                    D.body.appendChild(pill);
-                }}
-                var dotCol = "#38bdf8";
-                var borderCol = "#38bdf8";
-                if (state === "armed") {{ dotCol = "#22c55e"; borderCol = "#22c55e"; }}
-                else if (state === "sending") {{ dotCol = "#f59e0b"; borderCol = "#f59e0b"; }}
-                else if (state === "error") {{ dotCol = "#ef4444"; borderCol = "#ef4444"; }}
-                pill.style.borderColor = borderCol;
-                pill.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
-            }}
+    strong_pattern = r"\b(" + "|".join(terms_norm) + r")\b[,.:;!?\s-]*(.*)"
+    # Variantes fonéticas frecuentes de "Beta" en español SOLO al inicio de frase (o tras hola/oye/hey)
+    fuzzy_pattern = ""
+    if wake_main_norm == "beta":
+        fuzzy_pattern = (
+            r"^(?:(?:hola|oye|hey|eh|ok|okey|buenos\s+dias|buenas\s+tardes|buenas\s+noches)[,.:;!?\s-]+)?"
+            r"(berta|bela|peta|vetta|veita|becta)\b[,.:;!?\s-]*(.*)"
+        )
 
-            function playWakeChime() {{
-                try {{
-                    var AudioCtx = W.AudioContext || W.webkitAudioContext;
-                    if (!AudioCtx) return;
-                    var ctx = new AudioCtx();
-                    var osc = ctx.createOscillator();
-                    var gain = ctx.createGain();
-                    osc.type = "sine";
-                    osc.frequency.setValueAtTime(660, ctx.currentTime);
-                    osc.frequency.exponentialRampToValueAtTime(990, ctx.currentTime + 0.14);
-                    gain.gain.setValueAtTime(0.10, ctx.currentTime);
-                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-                    osc.connect(gain);
-                    gain.connect(ctx.destination);
-                    osc.start(ctx.currentTime);
-                    osc.stop(ctx.currentTime + 0.19);
-                }} catch (eC) {{}}
-            }}
-
-            function dispatchToStreamlit(cmdText) {{
-                var clean = (cmdText || "").trim();
-                if (!clean) return;
-                var inp = D.querySelector('.st-key-beta_global_wake_bridge input');
-                if (!inp) return;
-                setPill("sending", "💠 " + WAKE_LABEL + ": Procesando...");
-                var payload = String(Date.now()) + "||" + clean;
-                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
-                nativeSetter.call(inp, payload);
-                inp.dispatchEvent(new W.Event("input", {{ bubbles: true }}));
-                inp.dispatchEvent(new W.Event("change", {{ bubbles: true }}));
-                inp.dispatchEvent(new W.KeyboardEvent("keydown", {{
-                    key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
-                }}));
-                setTimeout(function() {{
-                    if (W.__ecBetaWake && W.__ecBetaWake.enabled) {{
-                        setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
-                    }}
-                }}, 2500);
-            }}
-
-            function normText(t) {{
-                return (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-            }}
-
-            if (!ENABLED) {{
-                if (W.__ecBetaWake) {{
-                    W.__ecBetaWake.enabled = false;
-                    if (W.__ecBetaWake.watchdog) {{
-                        W.clearInterval(W.__ecBetaWake.watchdog);
-                        W.__ecBetaWake.watchdog = null;
-                    }}
-                    try {{ if (W.__ecBetaWake.rec) W.__ecBetaWake.rec.stop(); }} catch (e) {{}}
-                }}
-                setPill("off", "");
-                return;
-            }}
-
-            var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;
-            if (!SpeechRec) {{
-                setPill("error", "⚠️ Voz continua requiere Chrome o Edge");
-                return;
-            }}
-
-            if (!W.__ecBetaWake) {{
-                W.__ecBetaWake = {{
-                    enabled: true,
-                    running: false,
-                    speaking: false,
-                    speakingStartedAt: 0,
-                    armedUntil: 0,
-                    lastSentAt: 0,
-                    lastChimeAt: 0,
-                    rec: null,
-                    watchdog: null
-                }};
-            }}
-            var st = W.__ecBetaWake;
-            st.enabled = true;
-            st.wakeLabel = WAKE_LABEL;
-            st.wakeRe = new RegExp(WAKE_PATTERN, "i");
-            st.pauseForSpeech = function() {{
-                st.speaking = true;
-                st.speakingStartedAt = Date.now();
-                st.armedUntil = 0;
-                if (st.rec && st.running) {{
-                    try {{ st.rec.abort(); }} catch (eAb) {{
-                        try {{ st.rec.stop(); }} catch (eSt) {{}}
-                    }}
-                    st.running = false;
-                }}
-                setPill("sending", "🔊 " + (st.wakeLabel || WAKE_LABEL) + " hablando...");
-            }};
-            st.resumeAfterSpeech = function() {{
-                st.speaking = false;
-                st.speakingStartedAt = 0;
-                if (!st.enabled) return;
-                W.setTimeout(function() {{
-                    if (st.enabled && !st.speaking) {{
-                        if (st.rec && !st.running) {{
-                            try {{ st.rec.start(); }} catch (eRs) {{}}
-                        }}
-                        setPill("listening", "🎙️ " + (st.wakeLabel || WAKE_LABEL) + " Atento");
-                    }}
-                }}, 380);
-            }};
-
-            if (st.running && st.rec) {{
-                if (!st.speaking) {{
-                    setPill(Date.now() < st.armedUntil ? "armed" : "listening",
-                            Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
-                }}
-                return;
-            }}
-
-            var rec = new SpeechRec();
-            rec.lang = "es-ES";
-            rec.continuous = true;
-            rec.interimResults = true;
-            rec.maxAlternatives = 3;
-            st.rec = rec;
-
-            // Patrón dinámico configurable desde Admin (por defecto: Beta + alias fonéticos)
-            var wakeRe = new RegExp(WAKE_PATTERN, "i");
-            st.wakeRe = wakeRe;
-
-            function findWakeMatch(resItem) {{
-                for (var a = 0; a < resItem.length; a++) {{
-                    var raw = (resItem[a].transcript || "").trim();
-                    var m = normText(raw).match(st.wakeRe || wakeRe);
-                    if (m) {{
-                        return {{ raw: raw, after: (m[2] || "").trim() }};
-                    }}
-                }}
-                return null;
-            }}
-
-            rec.onstart = function() {{
-                st.running = true;
-                setPill(Date.now() < st.armedUntil ? "armed" : "listening",
-                        Date.now() < st.armedUntil ? "💠 " + WAKE_LABEL + ": Te escucho..." : "🎙️ " + WAKE_LABEL + " Atento");
-            }};
-
-            rec.onresult = function(event) {{
-                if (!st.enabled) return;
-                // Anti-eco: ignorar mientras el asistente está hablando
-                if (st.speaking) return;
-                try {{
-                    if (W.speechSynthesis && W.speechSynthesis.speaking) return;
-                }} catch (eSp) {{}}
-
-                var now = Date.now();
-                if (now - st.lastSentAt < 1200) return;
-
-                for (var i = event.resultIndex; i < event.results.length; i++) {{
-                    var resItem = event.results[i];
-                    var isFinal = resItem.isFinal;
-                    var wakeHit = findWakeMatch(resItem);
-
-                    // 1. Detección INSTANTÁNEA en resultado parcial (interim) para activar "Te escucho..." sin demora
-                    if (!isFinal) {{
-                        if (wakeHit && now >= st.armedUntil) {{
-                            st.armedUntil = now + 11000;
-                            if (now - st.lastChimeAt > 1500) {{
-                                st.lastChimeAt = now;
-                                playWakeChime();
-                            }}
-                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
-                        }}
-                        continue;
-                    }}
-
-                    // 2. Resultado final confirmado
-                    var bestTranscript = (resItem[0].transcript || "").trim();
-                    if (!bestTranscript) continue;
-
-                    if (wakeHit) {{
-                        if (wakeHit.after.length >= 3) {{
-                            st.armedUntil = 0;
-                            st.lastSentAt = now;
-                            if (now - st.lastChimeAt > 1500) {{
-                                st.lastChimeAt = now;
-                                playWakeChime();
-                            }}
-                            dispatchToStreamlit(wakeHit.after);
-                        }} else {{
-                            st.armedUntil = now + 11000;
-                            if (now - st.lastChimeAt > 1500) {{
-                                st.lastChimeAt = now;
-                                playWakeChime();
-                            }}
-                            setPill("armed", "💠 " + WAKE_LABEL + ": Te escucho...");
-                        }}
-                    }} else if (now < st.armedUntil) {{
-                        st.armedUntil = 0;
-                        st.lastSentAt = now;
-                        dispatchToStreamlit(bestTranscript);
-                    }} else {{
-                        // Mostrar brevemente qué transcribió el navegador para diagnosticar si dijo BETA
-                        var prevTxt = bestTranscript.length > 22 ? bestTranscript.slice(0, 22) + "…" : bestTranscript;
-                        setPill("listening", '🎙️ Oí: "' + prevTxt + '"');
-                        setTimeout(function() {{
-                            if (W.__ecBetaWake && W.__ecBetaWake.enabled && Date.now() >= W.__ecBetaWake.armedUntil) {{
-                                setPill("listening", "🎙️ " + WAKE_LABEL + " Atento");
-                            }}
-                        }}, 2200);
-                    }}
-                }}
-            }};
-
-            rec.onerror = function(ev) {{
-                if (ev && (ev.error === "not-allowed" || ev.error === "service-not-allowed")) {{
-                    st.enabled = false;
-                    st.running = false;
-                    setPill("error", "⚠️ Permiso de micrófono denegado");
-                }}
-            }};
-
-            rec.onend = function() {{
-                st.running = false;
-                if (st.enabled && !st.speaking) {{
-                    W.setTimeout(function() {{
-                        if (st.enabled && !st.running && !st.speaking) {{
-                            try {{ rec.start(); }} catch (eR) {{}}
-                        }}
-                    }}, 320);
-                }}
-            }};
-
-            if (!st.watchdog) {{
-                st.watchdog = W.setInterval(function() {{
-                    if (!st.enabled) return;
-                    // Si terminó de hablar pero onend de TTS no se disparó, reactivar el micrófono
-                    if (st.speaking) {{
-                        var isSynthBusy = false;
-                        try {{ isSynthBusy = !!(W.speechSynthesis && W.speechSynthesis.speaking); }} catch (eS) {{}}
-                        if (!isSynthBusy && (Date.now() - st.speakingStartedAt > 1200)) {{
-                            st.resumeAfterSpeech();
-                        }}
-                        return;
-                    }}
-                    if (!st.running) {{
-                        try {{ st.rec.start(); }} catch (eW) {{}}
-                    }} else if (st.armedUntil > 0 && Date.now() >= st.armedUntil) {{
-                        st.armedUntil = 0;
-                        setPill("listening", "🎙️ " + (st.wakeLabel || WAKE_LABEL) + " Atento");
-                    }}
-                }}, 2000);
-            }}
-
-            try {{
-                rec.start();
-            }} catch (eStart) {{}}
-        }} catch (e) {{}}
-    }})();
-    </script>
-    """, height=0, width=0)
+    cfg_js = json.dumps(
+        {
+            "enabled": bool(activo),
+            "wakeLabel": wake_main,
+            "strongPattern": strong_pattern,
+            "fuzzyPattern": fuzzy_pattern,
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    _emit_beta_engine_call_js(f"E.configure({cfg_js});")
 
 
 def _on_toggle_beta_siempre_activo(db_ref, source_key: str) -> None:
@@ -5141,6 +4726,8 @@ def render_beta_global_overlay(
                         "nonce": f"gw_{sig_w}",
                     }
                     st.session_state["beta_global_speak_nonce"] = f"gw_{sig_w}"
+                    if nav_trig:
+                        st.rerun()
                 else:
                     err_txt = f"⚠️ No pude conectar con Gemini (`{res_w['error']}`).\n\n" + generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
                     st.session_state["beta_global_response"] = {
