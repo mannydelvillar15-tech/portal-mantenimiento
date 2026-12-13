@@ -79,8 +79,18 @@ def _esta_ausente_hoy(tec_obj: dict, hoy_iso: str) -> bool:
     return False
 
 
-def render_control_personal_tab(db_module, logic_module, charts_module=None, is_admin: bool = False, user: dict | None = None) -> None:
+def render_control_personal_tab(db_module, logic_module, charts_module=None, is_admin: bool = False, user: dict | None = None, w_perm: dict | None = None) -> None:
     st.subheader("👷 Control de Personal de Mantenimiento")
+    wp = w_perm or {}
+    ver_cp_kpis_rad = wp.get("cp_kpis_radar", True)
+    ver_cp_carga = wp.get("cp_carga_hh", True)
+    ver_cp_sem = wp.get("cp_semaforo", True)
+    ver_cp_asist = wp.get("cp_asistencia", True)
+    ver_cp_ficha = wp.get("cp_ficha_prl_hist", True)
+    ver_cp_exp = wp.get("cp_exportar", True) and wp.get("_allow_export_global", True)
+    if not any([ver_cp_kpis_rad, ver_cp_carga, ver_cp_sem, ver_cp_asist, ver_cp_ficha]):
+        st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        return
 
     hoy = date.today()
     hoy_iso = hoy.strftime("%Y-%m-%d")
@@ -216,34 +226,36 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                 elif d_rem <= 30:
                     certs_por_vencer += 1
 
-    # 4 Tarjetas KPI responsivas
-    kpi_cards = [
-        ("👷 Técnicos en Plantilla", f"{n_plantilla}", "activos", f"{len(ausentes_hoy)} ausente(s) hoy • {len(tecnicos_all)} total", "#0f294a"),
-        ("⏱️ Horas-Hombre (HH)", f"{total_hh:,.1f}", "hrs", f"Periodo: {sel_mes} {sel_anio}", "#0284c7"),
-        ("✅ OTs Cerradas", f"{n_cerradas}", "OTs", f"Tasa de cierre: {pct_cerradas:.0f}%", "#16a34a"),
-        ("⭐ Calidad Media", f"{estrellas:.1f} / 5.0", f"({pct_calidad:.0f}%)", f"Reincidencias: {reincidencias} • Checklists: {len(chks_filt)}", "#d97706" if pct_calidad < 85 else "#059669"),
-    ]
-    cards_html = "".join(
-        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
-        f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
-        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
-        f'<div style="color:#0f172a; font-size:1.45rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
-        f'{val} <span style="font-size:0.84rem; font-weight:600; color:#475569;">{unit}</span></div>'
-        f'<div style="color:#059669; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
-        f'</div>'
-        for lbl, val, unit, sub, col in kpi_cards
-    )
-    st.markdown(
-        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); '
-        f'gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
-        unsafe_allow_html=True,
-    )
-
-    if certs_vencidas > 0 or certs_por_vencer > 0:
-        st.warning(
-            f"⚠️ **Alerta de Certificaciones / PRL:** hay **{certs_vencidas} certificación(es) vencida(s)** "
-            f"y **{certs_por_vencer} por vencer en los próximos 30 días**. Revísalas en la sección **Directorio y Certificaciones** abajo."
+    if ver_cp_kpis_rad:
+        # 4 Tarjetas KPI responsivas
+        kpi_cards = [
+            ("👷 Técnicos en Plantilla", f"{n_plantilla}", "activos", f"{len(ausentes_hoy)} ausente(s) hoy • {len(tecnicos_all)} total", "#0f294a"),
+            ("⏱️ Horas-Hombre (HH)", f"{total_hh:,.1f}", "hrs", f"Periodo: {sel_mes} {sel_anio}", "#0284c7"),
+            ("✅ OTs Cerradas", f"{n_cerradas}", "OTs", f"Tasa de cierre: {pct_cerradas:.0f}%", "#16a34a"),
+            ("⭐ Calidad Media", f"{estrellas:.1f} / 5.0", f"({pct_calidad:.0f}%)", f"Reincidencias: {reincidencias} • Checklists: {len(chks_filt)}", "#d97706" if pct_calidad < 85 else "#059669"),
+        ]
+        cards_html = "".join(
+            f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+            f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+            f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
+            f'<div style="color:#0f172a; font-size:1.45rem; font-weight:800; line-height:1.15; white-space:nowrap;">'
+            f'{val} <span style="font-size:0.84rem; font-weight:600; color:#475569;">{unit}</span></div>'
+            f'<div style="color:#059669; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
+            f'</div>'
+            for lbl, val, unit, sub, col in kpi_cards
         )
+        st.markdown(
+            f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); '
+            f'gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
+            unsafe_allow_html=True,
+        )
+
+        if certs_vencidas > 0 or certs_por_vencer > 0:
+            st.warning(
+                f"⚠️ **Alerta de Certificaciones / PRL:** hay **{certs_vencidas} certificación(es) vencida(s)** "
+                f"y **{certs_por_vencer} por vencer en los próximos 30 días**. Revísalas en la sección **Directorio y Certificaciones** abajo."
+            )
+
 
     # =========================================================================
     # 4. MÉTRICAS POR TÉCNICO (PARA GRÁFICAS Y SEMÁFORO DE DISPONIBILIDAD)
@@ -318,198 +330,206 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
 
     df_tecs = pd.DataFrame(stats_tecs) if stats_tecs else pd.DataFrame()
 
-    # =========================================================================
-    # 5. GRÁFICA RADAR ("¿CÓMO VA TU EQUIPO?") + % PREVENTIVO POR TÉCNICO
-    # =========================================================================
-    c_g1, c_g2 = st.columns([1.0, 1.15])
+    if ver_cp_kpis_rad:
+        # =========================================================================
+        # 5. GRÁFICA RADAR ("¿CÓMO VA TU EQUIPO?") + % PREVENTIVO POR TÉCNICO
+        # =========================================================================
+        c_g1, c_g2 = st.columns([1.0, 1.15])
 
-    with c_g1:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            cats_lbl = [
-                f"% Preventivo<br><b>{pct_preventivo:.0f}%</b>",
-                f"% OTs Cerradas<br><b>{pct_cerradas:.0f}%</b>",
-                f"Calidad<br><b>{pct_calidad:.0f}%</b>",
-                f"% Responsable<br><b>{pct_con_resp:.0f}%</b>",
-            ]
-            vals = [pct_preventivo, pct_cerradas, pct_calidad, pct_con_resp]
-            fig_rad = go.Figure()
-            fig_rad.add_trace(go.Scatterpolar(
-                r=vals + [vals[0]],
-                theta=cats_lbl + [cats_lbl[0]],
-                fill="toself",
-                fillcolor="rgba(2, 132, 199, 0.22)",
-                line=dict(color="#0284c7", width=2.8),
-                marker=dict(size=8, color="#0f294a", line=dict(color="#ffffff", width=1.5)),
-                name="Desempeño",
-                hovertemplate="%{theta}: <b>%{r:.1f}%</b><extra></extra>",
-            ))
-            fig_rad.update_layout(
-                title=dict(text="🎯 ¿Cómo va tu equipo? (Cuanto más lleno, mejor)", font=dict(color="#0f294a", size=14)),
-                polar=dict(
-                    bgcolor="#f8fafc",
-                    radialaxis=dict(visible=True, range=[0, 100], ticksuffix="%", gridcolor="#cbd5e1", tickfont=dict(size=9.5, color="#64748b")),
-                    angularaxis=dict(gridcolor="#cbd5e1", tickfont=dict(size=10.5, color="#0f294a")),
-                ),
-                showlegend=False,
-                paper_bgcolor="rgba(0,0,0,0)",
-                height=355,
-                margin=dict(l=72, r=72, t=58, b=38),
-            )
-            st.plotly_chart(fig_rad, use_container_width=True)
-
-    with c_g2:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            if not df_tecs.empty:
-                df_prev_plot = df_tecs[df_tecs["Activo"]].sort_values("% Preventivo", ascending=True).tail(10)
-                n_pr = len(df_prev_plot)
-                w_pr = 0.42 if n_pr <= 2 else (0.55 if n_pr <= 4 else 0.65)
-                fig_prev = go.Figure(go.Bar(
-                    x=df_prev_plot["% Preventivo"],
-                    y=df_prev_plot["Técnico"],
-                    orientation="h",
-                    width=w_pr,
-                    marker=dict(color="#0284c7", line=dict(color="#0369a1", width=0.8)),
-                    text=[f"  <b>{v:.0f}%</b>" if v > 0 else "  <span style='color:#94a3b8;'>0%</span>" for v in df_prev_plot["% Preventivo"]],
-                    textposition="outside",
-                    textfont=dict(size=11.5, color="#0f294a"),
-                    cliponaxis=False,
-                    hovertemplate="<b>%{y}</b><br>% Preventivo: %{x:.1f}%<extra></extra>",
+        with c_g1:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                cats_lbl = [
+                    f"% Preventivo<br><b>{pct_preventivo:.0f}%</b>",
+                    f"% OTs Cerradas<br><b>{pct_cerradas:.0f}%</b>",
+                    f"Calidad<br><b>{pct_calidad:.0f}%</b>",
+                    f"% Responsable<br><b>{pct_con_resp:.0f}%</b>",
+                ]
+                vals = [pct_preventivo, pct_cerradas, pct_calidad, pct_con_resp]
+                fig_rad = go.Figure()
+                fig_rad.add_trace(go.Scatterpolar(
+                    r=vals + [vals[0]],
+                    theta=cats_lbl + [cats_lbl[0]],
+                    fill="toself",
+                    fillcolor="rgba(2, 132, 199, 0.22)",
+                    line=dict(color="#0284c7", width=2.8),
+                    marker=dict(size=8, color="#0f294a", line=dict(color="#ffffff", width=1.5)),
+                    name="Desempeño",
+                    hovertemplate="%{theta}: <b>%{r:.1f}%</b><extra></extra>",
                 ))
-                fig_prev.update_layout(
-                    title=dict(text="📊 % Preventivo por Técnico (Top 10 activos)", font=dict(color="#0f294a", size=14)),
-                    barcornerradius=8,
-                    xaxis=dict(range=[0, 122], title="% Preventivo", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
-                    yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
-                    plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
-                    font=dict(color="#334155"),
-                    height=355, margin=dict(l=20, r=55, t=58, b=38),
-                )
-                st.plotly_chart(fig_prev, use_container_width=True)
-            else:
-                st.info("Agrega técnicos en plantilla para ver el comparativo.")
-
-    # =========================================================================
-    # 6. CARGA DE HORAS-HOMBRE POR TÉCNICO + REPARTO POR TURNO Y ESPECIALIDAD
-    # =========================================================================
-    c_g3, c_g4 = st.columns([1.15, 1.0])
-
-    with c_g3:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            if not df_tecs.empty:
-                df_hh_plot = df_tecs[df_tecs["Activo"]].sort_values("Horas-Hombre", ascending=True).tail(10)
-                n_hh = len(df_hh_plot)
-                w_hh = 0.42 if n_hh <= 2 else (0.55 if n_hh <= 4 else 0.65)
-                max_hh = max(1.0, float(df_hh_plot["Horas-Hombre"].max()))
-                fig_hh = go.Figure(go.Bar(
-                    x=df_hh_plot["Horas-Hombre"],
-                    y=df_hh_plot["Técnico"],
-                    orientation="h",
-                    width=w_hh,
-                    marker=dict(color="#0f294a", line=dict(color="#0284c7", width=0.8)),
-                    text=[
-                        f"  <b>{h:.1f} h</b> <span style='color:#64748b;'>({o} OTs)</span>" if (h > 0 or o > 0)
-                        else "  <span style='color:#94a3b8;'>0.0 h (0 OTs)</span>"
-                        for h, o in zip(df_hh_plot["Horas-Hombre"], df_hh_plot["OTs Cerradas"])
-                    ],
-                    textposition="outside",
-                    textfont=dict(size=11.5, color="#0f294a"),
-                    cliponaxis=False,
-                    hovertemplate="<b>%{y}</b><br>Horas-Hombre: %{x:.1f} h<extra></extra>",
-                ))
-                fig_hh.update_layout(
-                    title=dict(text="⚡ Comparativo de Carga: Horas-Hombre y OTs Cerradas", font=dict(color="#0f294a", size=14)),
-                    barcornerradius=8,
-                    xaxis=dict(range=[0, max_hh * 1.42], title="Horas-Hombre (HH)", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
-                    yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
-                    plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
-                    font=dict(color="#334155"),
-                    height=340, margin=dict(l=20, r=95, t=55, b=36),
-                )
-                st.plotly_chart(fig_hh, use_container_width=True)
-            else:
-                st.info("Sin datos de carga de horas-hombre todavía.")
-
-    with c_g4:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            if not df_tecs.empty and not df_tecs[df_tecs["Activo"]].empty:
-                df_act_t = df_tecs[df_tecs["Activo"]]
-                cnt_esp = df_act_t["Especialidad"].value_counts()
-                tot_esp = int(cnt_esp.sum())
-                vals_esp = cnt_esp.values.tolist()
-                lbls_esp = [f"{k} ({v})" for k, v in zip(cnt_esp.index.tolist(), vals_esp)]
-                txt_esp = [f"<b>{v}</b><br>{(v / tot_esp) * 100:.0f}%" for v in vals_esp]
-                fig_esp = go.Figure(go.Pie(
-                    labels=lbls_esp,
-                    values=vals_esp,
-                    hole=0.58,
-                    marker=dict(
-                        colors=["#0f294a", "#0284c7", "#0ea5e9", "#10b981", "#f59e0b", "#8b5cf6"],
-                        line=dict(color="#ffffff", width=2.5),
+                fig_rad.update_layout(
+                    title=dict(text="🎯 ¿Cómo va tu equipo? (Cuanto más lleno, mejor)", font=dict(color="#0f294a", size=14)),
+                    polar=dict(
+                        bgcolor="#f8fafc",
+                        radialaxis=dict(visible=True, range=[0, 100], ticksuffix="%", gridcolor="#cbd5e1", tickfont=dict(size=9.5, color="#64748b")),
+                        angularaxis=dict(gridcolor="#cbd5e1", tickfont=dict(size=10.5, color="#0f294a")),
                     ),
-                    text=txt_esp,
-                    textinfo="text",
-                    textposition="inside",
-                    insidetextorientation="horizontal",
-                    textfont=dict(color="#ffffff", size=11.5),
-                    hovertemplate="<b>%{label}</b><br>%{percent}<extra></extra>",
-                ))
-                fig_esp.update_layout(
-                    title=dict(text="🧩 Reparto de Plantilla por Especialidad", font=dict(color="#0f294a", size=14)),
+                    showlegend=False,
                     paper_bgcolor="rgba(0,0,0,0)",
-                    showlegend=True,
-                    legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
-                    annotations=[dict(
-                        text=f"<b>{tot_esp}</b><br><span style='font-size:11px;color:#64748b;'>Técnicos</span>",
-                        x=0.5, y=0.5, showarrow=False, font=dict(size=15, color="#0f294a"),
-                    )],
-                    height=340, margin=dict(l=14, r=14, t=55, b=56),
+                    height=355,
+                    margin=dict(l=72, r=72, t=58, b=38),
                 )
-                st.plotly_chart(fig_esp, use_container_width=True)
+                st.plotly_chart(fig_rad, use_container_width=True)
+
+        with c_g2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                if not df_tecs.empty:
+                    df_prev_plot = df_tecs[df_tecs["Activo"]].sort_values("% Preventivo", ascending=True).tail(10)
+                    n_pr = len(df_prev_plot)
+                    w_pr = 0.42 if n_pr <= 2 else (0.55 if n_pr <= 4 else 0.65)
+                    fig_prev = go.Figure(go.Bar(
+                        x=df_prev_plot["% Preventivo"],
+                        y=df_prev_plot["Técnico"],
+                        orientation="h",
+                        width=w_pr,
+                        marker=dict(color="#0284c7", line=dict(color="#0369a1", width=0.8)),
+                        text=[f"  <b>{v:.0f}%</b>" if v > 0 else "  <span style='color:#94a3b8;'>0%</span>" for v in df_prev_plot["% Preventivo"]],
+                        textposition="outside",
+                        textfont=dict(size=11.5, color="#0f294a"),
+                        cliponaxis=False,
+                        hovertemplate="<b>%{y}</b><br>% Preventivo: %{x:.1f}%<extra></extra>",
+                    ))
+                    fig_prev.update_layout(
+                        title=dict(text="📊 % Preventivo por Técnico (Top 10 activos)", font=dict(color="#0f294a", size=14)),
+                        barcornerradius=8,
+                        xaxis=dict(range=[0, 122], title="% Preventivo", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                        yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
+                        plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
+                        font=dict(color="#334155"),
+                        height=355, margin=dict(l=20, r=55, t=58, b=38),
+                    )
+                    st.plotly_chart(fig_prev, use_container_width=True)
+                else:
+                    st.info("Agrega técnicos en plantilla para ver el comparativo.")
+
+
+    if ver_cp_carga:
+        # =========================================================================
+        # 6. CARGA DE HORAS-HOMBRE POR TÉCNICO + REPARTO POR TURNO Y ESPECIALIDAD
+        # =========================================================================
+        c_g3, c_g4 = st.columns([1.15, 1.0])
+
+        with c_g3:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                if not df_tecs.empty:
+                    df_hh_plot = df_tecs[df_tecs["Activo"]].sort_values("Horas-Hombre", ascending=True).tail(10)
+                    n_hh = len(df_hh_plot)
+                    w_hh = 0.42 if n_hh <= 2 else (0.55 if n_hh <= 4 else 0.65)
+                    max_hh = max(1.0, float(df_hh_plot["Horas-Hombre"].max()))
+                    fig_hh = go.Figure(go.Bar(
+                        x=df_hh_plot["Horas-Hombre"],
+                        y=df_hh_plot["Técnico"],
+                        orientation="h",
+                        width=w_hh,
+                        marker=dict(color="#0f294a", line=dict(color="#0284c7", width=0.8)),
+                        text=[
+                            f"  <b>{h:.1f} h</b> <span style='color:#64748b;'>({o} OTs)</span>" if (h > 0 or o > 0)
+                            else "  <span style='color:#94a3b8;'>0.0 h (0 OTs)</span>"
+                            for h, o in zip(df_hh_plot["Horas-Hombre"], df_hh_plot["OTs Cerradas"])
+                        ],
+                        textposition="outside",
+                        textfont=dict(size=11.5, color="#0f294a"),
+                        cliponaxis=False,
+                        hovertemplate="<b>%{y}</b><br>Horas-Hombre: %{x:.1f} h<extra></extra>",
+                    ))
+                    fig_hh.update_layout(
+                        title=dict(text="⚡ Comparativo de Carga: Horas-Hombre y OTs Cerradas", font=dict(color="#0f294a", size=14)),
+                        barcornerradius=8,
+                        xaxis=dict(range=[0, max_hh * 1.42], title="Horas-Hombre (HH)", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                        yaxis=dict(title="", tickfont=dict(size=11.5, color="#1e293b")),
+                        plot_bgcolor="#f8fafc", paper_bgcolor="rgba(0,0,0,0)",
+                        font=dict(color="#334155"),
+                        height=340, margin=dict(l=20, r=95, t=55, b=36),
+                    )
+                    st.plotly_chart(fig_hh, use_container_width=True)
+                else:
+                    st.info("Sin datos de carga de horas-hombre todavía.")
+
+        with c_g4:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                if not df_tecs.empty and not df_tecs[df_tecs["Activo"]].empty:
+                    df_act_t = df_tecs[df_tecs["Activo"]]
+                    cnt_esp = df_act_t["Especialidad"].value_counts()
+                    tot_esp = int(cnt_esp.sum())
+                    vals_esp = cnt_esp.values.tolist()
+                    lbls_esp = [f"{k} ({v})" for k, v in zip(cnt_esp.index.tolist(), vals_esp)]
+                    txt_esp = [f"<b>{v}</b><br>{(v / tot_esp) * 100:.0f}%" for v in vals_esp]
+                    fig_esp = go.Figure(go.Pie(
+                        labels=lbls_esp,
+                        values=vals_esp,
+                        hole=0.58,
+                        marker=dict(
+                            colors=["#0f294a", "#0284c7", "#0ea5e9", "#10b981", "#f59e0b", "#8b5cf6"],
+                            line=dict(color="#ffffff", width=2.5),
+                        ),
+                        text=txt_esp,
+                        textinfo="text",
+                        textposition="inside",
+                        insidetextorientation="horizontal",
+                        textfont=dict(color="#ffffff", size=11.5),
+                        hovertemplate="<b>%{label}</b><br>%{percent}<extra></extra>",
+                    ))
+                    fig_esp.update_layout(
+                        title=dict(text="🧩 Reparto de Plantilla por Especialidad", font=dict(color="#0f294a", size=14)),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        showlegend=True,
+                        legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11)),
+                        annotations=[dict(
+                            text=f"<b>{tot_esp}</b><br><span style='font-size:11px;color:#64748b;'>Técnicos</span>",
+                            x=0.5, y=0.5, showarrow=False, font=dict(size=15, color="#0f294a"),
+                        )],
+                        height=340, margin=dict(l=14, r=14, t=55, b=56),
+                    )
+                    st.plotly_chart(fig_esp, use_container_width=True)
+                else:
+                    st.info("Sin técnicos activos registrados.")
+
+        # =========================================================================
+        # 6B. GRÁFICO DE OTs SIN CERRAR POR TÉCNICO (TICKETS ABIERTOS + PMs PENDIENTES)
+        # =========================================================================
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            ots_ab_data = db_module.get_ots_abiertas_por_tecnico(anio=sel_anio, mes=sel_mes)
+            df_ots_ab = pd.DataFrame(ots_ab_data) if ots_ab_data else pd.DataFrame()
+            if not df_ots_ab.empty and df_ots_ab["Total Sin Cerrar"].sum() > 0:
+                if charts_module is not None and hasattr(charts_module, "plot_ots_abiertas_por_tecnico"):
+                    fig_ots = charts_module.plot_ots_abiertas_por_tecnico(
+                        df_ots_ab,
+                        titulo=f"📌 OTs sin Cerrar por Técnico ({sel_mes} {sel_anio})"
+                    )
+                    if fig_ots is not None:
+                        st.plotly_chart(fig_ots, use_container_width=True)
             else:
-                st.info("Sin técnicos activos registrados.")
+                st.markdown("**📌 OTs sin Cerrar por Técnico**")
+                st.success(f"🎉 Sin OTs abiertas ni PMs pendientes acumulados para **{sel_mes} {sel_anio}**.")
 
-    # =========================================================================
-    # 6B. GRÁFICO DE OTs SIN CERRAR POR TÉCNICO (TICKETS ABIERTOS + PMs PENDIENTES)
-    # =========================================================================
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        ots_ab_data = db_module.get_ots_abiertas_por_tecnico(anio=sel_anio, mes=sel_mes)
-        df_ots_ab = pd.DataFrame(ots_ab_data) if ots_ab_data else pd.DataFrame()
-        if not df_ots_ab.empty and df_ots_ab["Total Sin Cerrar"].sum() > 0:
-            if charts_module is not None and hasattr(charts_module, "plot_ots_abiertas_por_tecnico"):
-                fig_ots = charts_module.plot_ots_abiertas_por_tecnico(
-                    df_ots_ab,
-                    titulo=f"📌 OTs sin Cerrar por Técnico ({sel_mes} {sel_anio})"
-                )
-                if fig_ots is not None:
-                    st.plotly_chart(fig_ots, use_container_width=True)
-        else:
-            st.markdown("**📌 OTs sin Cerrar por Técnico**")
-            st.success(f"🎉 Sin OTs abiertas ni PMs pendientes acumulados para **{sel_mes} {sel_anio}**.")
 
-    # =========================================================================
-    # 7. SEMÁFORO EN VIVO: "¿QUIÉN ESTÁ LIBRE?"
-    # =========================================================================
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown("**🚦 ¿Quién está libre hoy? — Disponibilidad, Carga y Estado PRL**")
-        if not df_tecs.empty:
-            cols_disp = [
-                "Técnico", "Especialidad", "Turno", "Disponibilidad",
-                "OTs Abiertas", "PMs Hoy", "PMs Pendientes", "OTs Cerradas", "Horas-Hombre",
-                "MTTR (hrs)", "Certificaciones PRL"
-            ]
-            st.dataframe(df_tecs[cols_disp], use_container_width=True, hide_index=True)
-        else:
-            st.info("No hay técnicos registrados en plantilla.")
+    if ver_cp_sem:
+        # =========================================================================
+        # 7. SEMÁFORO EN VIVO: "¿QUIÉN ESTÁ LIBRE?"
+        # =========================================================================
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            st.markdown("**🚦 ¿Quién está libre hoy? — Disponibilidad, Carga y Estado PRL**")
+            if not df_tecs.empty:
+                cols_disp = [
+                    "Técnico", "Especialidad", "Turno", "Disponibilidad",
+                    "OTs Abiertas", "PMs Hoy", "PMs Pendientes", "OTs Cerradas", "Horas-Hombre",
+                    "MTTR (hrs)", "Certificaciones PRL"
+                ]
+                st.dataframe(df_tecs[cols_disp], use_container_width=True, hide_index=True)
+            else:
+                st.info("No hay técnicos registrados en plantilla.")
+
 
     # =========================================================================
     # 8. DIRECTORIO, FICHA AMPLIADA, CERTIFICACIONES PRL E HISTORIAL INDIVIDUAL
     # =========================================================================
+    if not (ver_cp_asist or ver_cp_ficha):
+        return
     with st.container(border=True):
         st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
         st.markdown("**🪪 Ficha Ampliada del Técnico, Certificaciones / PRL e Historial Individual**")
@@ -527,14 +547,20 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
         )
         t_sel = tec_map[sel_tid]
 
-        tab_asist, tab_ficha, tab_prl, tab_hist = st.tabs([
-            "⏱️ Asistencia (RFID/PIN) y Horas Extras",
-            "📋 Datos Personales, RFID y Turno",
-            "🛡️ Certificaciones y Cursos PRL",
-            "📜 Historial de OTs y Checklists",
-        ])
+        cp_tab_defs = []
+        if ver_cp_asist:
+            cp_tab_defs.append(("asist", "⏱️ Asistencia (RFID/PIN) y Horas Extras"))
+        if ver_cp_ficha:
+            cp_tab_defs.extend([
+                ("ficha", "📋 Datos Personales, RFID y Turno"),
+                ("prl", "🛡️ Certificaciones y Cursos PRL"),
+                ("hist", "📜 Historial de OTs y Checklists"),
+            ])
+        cp_tabs_objs = st.tabs([lbl for _, lbl in cp_tab_defs])
+        cp_tmap = {k: obj for (k, _), obj in zip(cp_tab_defs, cp_tabs_objs)}
 
-        with tab_asist:
+        if "asist" in cp_tmap:
+          with cp_tmap["asist"]:
             modulo_asistencia_extras.render_bloque_asistencia_y_extras_personal(
                 db_module=db_module,
                 charts_module=charts_module,
@@ -543,9 +569,11 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                 is_admin=is_admin,
                 user=user,
                 hoy=hoy,
+                allow_export=ver_cp_exp,
             )
 
-        with tab_ficha:
+        if "ficha" in cp_tmap:
+         with cp_tmap["ficha"]:
             fc1, fc2, fc3 = st.columns([1.4, 1.0, 1.1])
             ed_nom = fc1.text_input("Nombre Completo", value=t_sel["nombre"], disabled=not is_admin, key=f"cp_nom_{sel_tid}")
             ed_cod = fc2.text_input("Código Empleado", value=t_sel.get("codigo_empleado", ""), placeholder="Ej. TEC-01", disabled=not is_admin, key=f"cp_cod_{sel_tid}")
@@ -593,7 +621,8 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                         st.session_state["cp_error_msg"] = msg_f
                         st.rerun()
 
-        with tab_prl:
+        if "prl" in cp_tmap:
+         with cp_tmap["prl"]:
             certs_list = t_sel.get("certificaciones") or []
             if certs_list:
                 for idx_c, cert in enumerate(certs_list):
@@ -622,7 +651,8 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                     else:
                         st.error(msg_c)
 
-        with tab_hist:
+        if "hist" in cp_tmap:
+         with cp_tmap["hist"]:
             t_tkts_ind = [tk for tk in tkts_cerrados_all if _match_tecnico(tk.get("tecnico") or "", t_sel["nombre"])]
             t_chks_ind = [ck for ck in checklists_all if _match_tecnico(ck.get("tecnico") or "", t_sel["nombre"])]
 
@@ -643,7 +673,7 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                 ])
                 st.dataframe(df_ind, use_container_width=True, hide_index=True)
 
-                if charts_module is not None:
+                if ver_cp_exp and charts_module is not None:
                     h_exp = list(df_ind.columns)
                     r_exp = df_ind.values.tolist()
                     slug_t = re.sub(r"[^A-Za-z0-9]+", "_", t_sel["nombre"]).strip("_")

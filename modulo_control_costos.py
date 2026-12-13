@@ -33,8 +33,19 @@ def render_control_costos_tab(
     is_admin: bool = False,
     can_edit: bool = False,
     user: dict | None = None,
+    w_perm: dict | None = None,
 ) -> None:
     st.subheader("💰 Control de Costos y Presupuesto de Mantenimiento")
+    wp = w_perm or {}
+    ver_cc_kpis = wp.get("cc_kpis_gauge", True)
+    ver_cc_graf = wp.get("cc_graficas_mensual", True)
+    ver_cc_gast = wp.get("cc_gastos_form", True)
+    ver_cc_pres = wp.get("cc_presupuesto", True)
+    ver_cc_lib = wp.get("cc_libro", True)
+    ver_cc_exp = wp.get("cc_exportar", True) and wp.get("_allow_export_global", True)
+    if not any([ver_cc_kpis, ver_cc_graf, ver_cc_gast, ver_cc_pres, ver_cc_lib]):
+        st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        return
 
     if st.session_state.get("cc_feedback_msg"):
         st.success(st.session_state.pop("cc_feedback_msg"))
@@ -83,388 +94,399 @@ def render_control_costos_tab(
     else:
         col_ej, estado_ej = "#059669", f"🟢 En control (año al {pct_trans:.0f}%)"
 
-    # =========================================================================
-    # 2. TARJETAS KPI PRINCIPALES
-    # =========================================================================
-    kpi_cards = [
-        (
-            f"🎯 Presupuesto Anual ({mon})",
-            _fmt_money(pres_anual, sim),
-            f"Mes ({sel_mes}): {_fmt_money(res['pres_periodo'], sim)}" if sel_mes != "Todos" else f"Promedio: {_fmt_money(pres_anual / 12.0, sim)}/mes",
-            "#0f294a",
-        ),
-        (
-            f"💸 Gasto Ejecutado ({sel_mes})",
-            _fmt_money(gasto_per, sim),
-            f"Acumulado {sel_anio}: {_fmt_money(gasto_anual, sim)}",
-            "#0284c7",
-        ),
-        (
-            "📊 % Presupuesto Ejecutado",
-            f"{pct_anual:.1f}%" if pres_anual > 0 else "N/D",
-            estado_ej,
-            col_ej,
-        ),
-        (
-            "🏦 Saldo Disponible",
-            _fmt_money(saldo, sim),
-            f"Proyección cierre: {_fmt_money(proy, sim)}",
-            "#dc2626" if saldo < 0 else "#059669",
-        ),
-    ]
-    cards_html = "".join(
-        f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
-        f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
-        f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
-        f'<div style="color:#0f172a; font-size:1.38rem; font-weight:800; line-height:1.15; white-space:nowrap;">{val}</div>'
-        f'<div style="color:{col}; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
-        f'</div>'
-        for lbl, val, sub, col in kpi_cards
-    )
-    st.markdown(
-        f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); '
-        f'gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
-        unsafe_allow_html=True,
-    )
-
-    if pres_anual <= 0:
-        st.info(
-            "💡 Aún no has configurado el **Presupuesto Anual** para este año. "
-            "Ve a la pestaña **⚙️ Presupuesto, Moneda y Tarifas** abajo para definir tu presupuesto, moneda y tarifas por técnico."
+    if ver_cc_kpis:
+        # =========================================================================
+        # 2. TARJETAS KPI PRINCIPALES
+        # =========================================================================
+        kpi_cards = [
+            (
+                f"🎯 Presupuesto Anual ({mon})",
+                _fmt_money(pres_anual, sim),
+                f"Mes ({sel_mes}): {_fmt_money(res['pres_periodo'], sim)}" if sel_mes != "Todos" else f"Promedio: {_fmt_money(pres_anual / 12.0, sim)}/mes",
+                "#0f294a",
+            ),
+            (
+                f"💸 Gasto Ejecutado ({sel_mes})",
+                _fmt_money(gasto_per, sim),
+                f"Acumulado {sel_anio}: {_fmt_money(gasto_anual, sim)}",
+                "#0284c7",
+            ),
+            (
+                "📊 % Presupuesto Ejecutado",
+                f"{pct_anual:.1f}%" if pres_anual > 0 else "N/D",
+                estado_ej,
+                col_ej,
+            ),
+            (
+                "🏦 Saldo Disponible",
+                _fmt_money(saldo, sim),
+                f"Proyección cierre: {_fmt_money(proy, sim)}",
+                "#dc2626" if saldo < 0 else "#059669",
+            ),
+        ]
+        cards_html = "".join(
+            f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {col}; '
+            f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04);">'
+            f'<div style="color:#475569; font-size:0.78rem; font-weight:700; margin-bottom:6px;">{lbl}</div>'
+            f'<div style="color:#0f172a; font-size:1.38rem; font-weight:800; line-height:1.15; white-space:nowrap;">{val}</div>'
+            f'<div style="color:{col}; font-size:0.76rem; font-weight:600; margin-top:6px;">{sub}</div>'
+            f'</div>'
+            for lbl, val, sub, col in kpi_cards
+        )
+        st.markdown(
+            f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); '
+            f'gap:12px; margin:6px 0 14px 0;">{cards_html}</div>',
+            unsafe_allow_html=True,
         )
 
-    # =========================================================================
-    # 3. BARRA DE EJECUCIÓN PRESUPUESTARIA + PREVENTIVO VS CORRECTIVO VS MEJORA
-    # =========================================================================
-    c_top1, c_top2 = st.columns([1.25, 1.0])
+        if pres_anual <= 0:
+            st.info(
+                "💡 Aún no has configurado el **Presupuesto Anual** para este año. "
+                "Ve a la pestaña **⚙️ Presupuesto, Moneda y Tarifas** abajo para definir tu presupuesto, moneda y tarifas por técnico."
+            )
 
-    with c_top1:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            max_gauge = max(100, int(pct_anual + 15))
-            fig_gauge = go.Figure(go.Indicator(
-                mode="gauge+number+delta",
-                value=pct_anual,
-                number={"suffix": "%", "font": {"color": "#0f294a", "size": 34}},
-                delta={
-                    "reference": pct_trans,
-                    "suffix": "% vs tiempo transcurrido",
-                    "font": {"size": 13},
-                    "increasing": {"color": "#dc2626"},
-                    "decreasing": {"color": "#059669"},
-                },
-                title={"text": f"<b>Ejecución del Presupuesto Anual ({sel_anio})</b>", "font": {"size": 14, "color": "#0f294a"}},
-                gauge={
-                    "axis": {"range": [0, max_gauge], "ticksuffix": "%", "tickfont": {"size": 11, "color": "#475569"}},
-                    "bar": {"color": col_ej, "thickness": 0.72},
-                    "bgcolor": "#f1f5f9",
-                    "borderwidth": 1,
-                    "bordercolor": "#cbd5e1",
-                    "steps": [
-                        {"range": [0, 75], "color": "#dcfce7"},
-                        {"range": [75, 95], "color": "#fef3c7"},
-                        {"range": [95, max_gauge], "color": "#fee2e2"},
-                    ],
-                    "threshold": {
-                        "line": {"color": "#0f294a", "width": 3},
-                        "thickness": 0.82,
-                        "value": pct_trans,
+        # =========================================================================
+        # 3. BARRA DE EJECUCIÓN PRESUPUESTARIA + PREVENTIVO VS CORRECTIVO VS MEJORA
+        # =========================================================================
+        c_top1, c_top2 = st.columns([1.25, 1.0])
+
+        with c_top1:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                max_gauge = max(100, int(pct_anual + 15))
+                fig_gauge = go.Figure(go.Indicator(
+                    mode="gauge+number+delta",
+                    value=pct_anual,
+                    number={"suffix": "%", "font": {"color": "#0f294a", "size": 34}},
+                    delta={
+                        "reference": pct_trans,
+                        "suffix": "% vs tiempo transcurrido",
+                        "font": {"size": 13},
+                        "increasing": {"color": "#dc2626"},
+                        "decreasing": {"color": "#059669"},
                     },
-                },
-            ))
-            fig_gauge.update_layout(
-                paper_bgcolor="rgba(0,0,0,0)",
-                height=290,
-                margin=dict(l=38, r=42, t=56, b=18),
-            )
-            st.plotly_chart(fig_gauge, use_container_width=True)
+                    title={"text": f"<b>Ejecución del Presupuesto Anual ({sel_anio})</b>", "font": {"size": 14, "color": "#0f294a"}},
+                    gauge={
+                        "axis": {"range": [0, max_gauge], "ticksuffix": "%", "tickfont": {"size": 11, "color": "#475569"}},
+                        "bar": {"color": col_ej, "thickness": 0.72},
+                        "bgcolor": "#f1f5f9",
+                        "borderwidth": 1,
+                        "bordercolor": "#cbd5e1",
+                        "steps": [
+                            {"range": [0, 75], "color": "#dcfce7"},
+                            {"range": [75, 95], "color": "#fef3c7"},
+                            {"range": [95, max_gauge], "color": "#fee2e2"},
+                        ],
+                        "threshold": {
+                            "line": {"color": "#0f294a", "width": 3},
+                            "thickness": 0.82,
+                            "value": pct_trans,
+                        },
+                    },
+                ))
+                fig_gauge.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    height=290,
+                    margin=dict(l=38, r=42, t=56, b=18),
+                )
+                st.plotly_chart(fig_gauge, use_container_width=True)
 
-    with c_top2:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            pt = res["por_tipo"]
-            tot_t = sum(pt.values())
-            labels_t = ["Preventivo", "Correctivo", "Mejoras"]
-            vals_t = [float(pt["Preventivo"]), float(pt["Correctivo"]), float(pt["Mejora"])]
-            if tot_t > 0:
-                text_t = [
-                    f"<b>{(v / tot_t) * 100:.0f}%</b><br>{_fmt_money_compact(v, sim)}" if v > 0 else ""
-                    for v in vals_t
-                ]
-            else:
-                vals_t = [1.0, 0.0, 0.0]
-                text_t = ["", "", ""]
-
-            fig_tipo = go.Figure(data=[go.Pie(
-                labels=labels_t,
-                values=vals_t,
-                hole=0.62,
-                sort=False,
-                marker=dict(
-                    colors=["#0284c7", "#f97316", "#10b981"] if tot_t > 0 else ["#cbd5e1", "#e2e8f0", "#f1f5f9"],
-                    line=dict(color="#ffffff", width=2.5),
-                ),
-                text=text_t,
-                textinfo="text",
-                textposition="inside",
-                insidetextorientation="horizontal",
-                textfont=dict(color="#ffffff", size=11.5),
-                hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
-            )])
-            fig_tipo.update_layout(
-                title=dict(text=f"<b>Costo: Preventivo vs. Correctivo ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
-                paper_bgcolor="rgba(0,0,0,0)",
-                height=290,
-                margin=dict(l=16, r=16, t=52, b=40),
-                legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11.5)),
-                annotations=[dict(
-                    text=f"<b>{_fmt_money(tot_t, sim)}</b><br><span style='font-size:11px;color:#64748b;'>Total</span>",
-                    x=0.5, y=0.5, showarrow=False, font=dict(size=13.5, color="#0f294a"),
-                )],
-            )
-            st.plotly_chart(fig_tipo, use_container_width=True)
-
-    # =========================================================================
-    # 4. PRESUPUESTO VS. GASTO REAL MENSUAL + DESGLOSE POR CATEGORÍA
-    # =========================================================================
-    c_mid1, c_mid2 = st.columns([1.35, 1.0])
-
-    with c_mid1:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            df_m = pd.DataFrame(res["mensual_rows"])
-            pres_vals = [float(v or 0.0) for v in df_m["Presupuesto"]]
-            real_vals = [float(v or 0.0) for v in df_m["Gasto Real"]]
-            acum_vals = [float(v or 0.0) for v in df_m["Gasto Acum."]]
-
-            max_bar = max([1.0] + pres_vals + real_vals)
-            max_acum = max([1.0] + acum_vals)
-
-            # Mostrar valor en barras > 0
-            txt_pres = [_fmt_money_compact(v, sim) if v > 0 else "" for v in pres_vals]
-            txt_real = [f"<b>{_fmt_money_compact(v, sim)}</b>" if v > 0 else "" for v in real_vals]
-
-            # Mostrar etiqueta en el acumulado solo donde cambia o en el último mes activo
-            txt_acum = []
-            for idx_ac, val_ac in enumerate(acum_vals):
-                prev_ac = acum_vals[idx_ac - 1] if idx_ac > 0 else 0.0
-                if val_ac > 0 and (val_ac != prev_ac or idx_ac == len(acum_vals) - 1):
-                    # Evitar superponer con la barra del mismo mes si ambos valores son casi iguales
-                    if abs(val_ac - real_vals[idx_ac]) < 0.01 and sum(1 for x in real_vals if x > 0) == 1:
-                        txt_acum.append("")
-                    else:
-                        txt_acum.append(_fmt_money_compact(val_ac, sim))
+        with c_top2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                pt = res["por_tipo"]
+                tot_t = sum(pt.values())
+                labels_t = ["Preventivo", "Correctivo", "Mejoras"]
+                vals_t = [float(pt["Preventivo"]), float(pt["Correctivo"]), float(pt["Mejora"])]
+                if tot_t > 0:
+                    text_t = [
+                        f"<b>{(v / tot_t) * 100:.0f}%</b><br>{_fmt_money_compact(v, sim)}" if v > 0 else ""
+                        for v in vals_t
+                    ]
                 else:
-                    txt_acum.append("")
+                    vals_t = [1.0, 0.0, 0.0]
+                    text_t = ["", "", ""]
 
-            fig_mens = go.Figure()
-            fig_mens.add_trace(go.Bar(
-                name="Presupuesto Mensual",
-                x=df_m["Mes"],
-                y=pres_vals,
-                marker=dict(
-                    color="rgba(148, 163, 184, 0.45)",
-                    line=dict(color="#94a3b8", width=1),
-                ),
-                text=txt_pres,
-                textposition="outside",
-                textfont=dict(size=10, color="#64748b"),
-                cliponaxis=False,
-                hovertemplate=f"<b>%{{x}}</b><br>Presupuesto: {sim}%{{y:,.2f}}<extra></extra>",
-            ))
-            fig_mens.add_trace(go.Bar(
-                name="Gasto Real",
-                x=df_m["Mes"],
-                y=real_vals,
-                marker=dict(
-                    color="#0284c7",
-                    line=dict(color="#0369a1", width=1),
-                ),
-                text=txt_real,
-                textposition="outside",
-                textfont=dict(size=11, color="#0f294a"),
-                cliponaxis=False,
-                hovertemplate=f"<b>%{{x}}</b><br>Gasto Real: {sim}%{{y:,.2f}}<extra></extra>",
-            ))
-            fig_mens.add_trace(go.Scatter(
-                name="Gasto Acumulado",
-                x=df_m["Mes"],
-                y=acum_vals,
-                mode="lines+markers+text",
-                yaxis="y2",
-                line=dict(color="#ef4444", width=2.8, shape="spline", smoothing=0.35),
-                marker=dict(size=7.5, color="#ef4444", line=dict(color="#ffffff", width=1.8)),
-                fill="tozeroy",
-                fillcolor="rgba(239, 68, 68, 0.07)",
-                text=txt_acum,
-                textposition="top center",
-                textfont=dict(size=10.5, color="#b91c1c"),
-                cliponaxis=False,
-                hovertemplate=f"<b>%{{x}}</b><br>Acumulado: {sim}%{{y:,.2f}}<extra></extra>",
-            ))
-            st.markdown(
-                f'<div style="text-align:center; font-size:15px; font-weight:800; color:#0f294a; margin:2px 0 8px 0;">'
-                f'Presupuesto vs. Gasto Real Mensual ({sel_anio})</div>'
-                f'<div style="display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:18px; margin-bottom:6px; font-size:12px; font-weight:600; color:#334155;">'
-                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
-                f'<span style="width:12px; height:12px; border-radius:4px; background:#cbd5e1; border:1px solid #94a3b8; display:inline-block;"></span>Presupuesto Mensual</span>'
-                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
-                f'<span style="width:12px; height:12px; border-radius:4px; background:#0284c7; display:inline-block;"></span>Gasto Real</span>'
-                f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
-                f'<span style="position:relative; width:18px; height:3px; background:#ef4444; border-radius:2px; display:inline-flex; align-items:center; justify-content:center;">'
-                f'<span style="width:7px; height:7px; border-radius:50%; background:#ef4444; display:inline-block;"></span></span>Gasto Acumulado</span>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-            fig_mens.update_layout(
-                barmode="group",
-                bargap=0.26,
-                bargroupgap=0.10,
-                barcornerradius=7,
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="#f8fafc",
-                height=345,
-                margin=dict(l=48, r=52, t=24, b=34),
-                xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
-                yaxis=dict(
-                    title=f"Mensual ({sim})",
-                    range=[0, max_bar * 1.24],
-                    showgrid=True,
-                    gridcolor="#e2e8f0",
-                    zerolinecolor="#cbd5e1",
-                ),
-                yaxis2=dict(
-                    title=f"Acumulado ({sim})",
-                    range=[0, max_acum * 1.24],
-                    overlaying="y",
-                    side="right",
-                    showgrid=False,
-                ),
-                showlegend=False,
-            )
-            st.plotly_chart(fig_mens, use_container_width=True)
-
-    with c_mid2:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            pc = res["por_categoria"]
-            if pc:
-                labels_c = [k for k, v in pc.items() if float(v or 0.0) > 0]
-                vals_c = [float(pc[k]) for k in labels_c]
-                tot_c = sum(vals_c)
-                text_c = [
-                    f"<b>{(v / tot_c) * 100:.0f}%</b><br>{_fmt_money_compact(v, sim)}"
-                    for v in vals_c
-                ]
-                fig_cat = go.Figure(data=[go.Pie(
-                    labels=labels_c,
-                    values=vals_c,
-                    hole=0.60,
+                fig_tipo = go.Figure(data=[go.Pie(
+                    labels=labels_t,
+                    values=vals_t,
+                    hole=0.62,
+                    sort=False,
                     marker=dict(
-                        colors=["#0284c7", "#0f294a", "#f59e0b", "#10b981", "#8b5cf6", "#ef4444", "#64748b"],
+                        colors=["#0284c7", "#f97316", "#10b981"] if tot_t > 0 else ["#cbd5e1", "#e2e8f0", "#f1f5f9"],
                         line=dict(color="#ffffff", width=2.5),
                     ),
-                    text=text_c,
+                    text=text_t,
                     textinfo="text",
                     textposition="inside",
                     insidetextorientation="horizontal",
                     textfont=dict(color="#ffffff", size=11.5),
                     hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
                 )])
-                fig_cat.update_layout(
-                    title=dict(text=f"<b>Desglose por Categoría ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14.5)),
+                fig_tipo.update_layout(
+                    title=dict(text=f"<b>Costo: Preventivo vs. Correctivo ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
                     paper_bgcolor="rgba(0,0,0,0)",
-                    height=385,
-                    margin=dict(l=14, r=14, t=54, b=60),
-                    legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5, font=dict(size=11)),
+                    height=290,
+                    margin=dict(l=16, r=16, t=52, b=40),
+                    legend=dict(orientation="h", yanchor="top", y=-0.04, xanchor="center", x=0.5, font=dict(size=11.5)),
                     annotations=[dict(
-                        text=f"<b>{_fmt_money(tot_c, sim)}</b><br><span style='font-size:11px;color:#64748b;'>Total</span>",
+                        text=f"<b>{_fmt_money(tot_t, sim)}</b><br><span style='font-size:11px;color:#64748b;'>Total</span>",
                         x=0.5, y=0.5, showarrow=False, font=dict(size=13.5, color="#0f294a"),
                     )],
                 )
-                st.plotly_chart(fig_cat, use_container_width=True)
-            else:
-                st.markdown(f"**Desglose por Categoría ({sel_mes})**")
-                st.info("Sin gastos registrados en el periodo seleccionado.")
+                st.plotly_chart(fig_tipo, use_container_width=True)
 
-    # =========================================================================
-    # 5. TOP 10 EQUIPOS / ÁREAS MÁS COSTOSOS
-    # =========================================================================
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        t_h1, t_h2 = st.columns([2.2, 1.0], vertical_alignment="center")
-        t_h1.markdown(f"**🏭 Ranking de Costos ({sel_mes} {sel_anio})**")
-        vista_top = t_h2.radio("Agrupar por", ["Por Equipo", "Por Área"], horizontal=True, label_visibility="collapsed", key="cc_top_vista")
-        datos_top = res["por_equipo"] if vista_top == "Por Equipo" else res["por_area"]
-        if datos_top:
-            df_top = pd.DataFrame(datos_top, columns=["Elemento", "Monto"]).sort_values("Monto", ascending=True)
-            tot_top = max(0.01, float(df_top["Monto"].sum()))
-            max_m = max(1.0, float(df_top["Monto"].max()))
-            n_rows = len(df_top)
 
-            # Paleta corporativa elegante (de azul cian a azul marino según el peso)
-            paleta_rank = ["#38bdf8", "#0ea5e9", "#0284c7", "#0369a1", "#1d4ed8", "#1e3a8a", "#0f294a"]
-            if n_rows == 1:
-                bar_colors = ["#0284c7"]
-            else:
-                bar_colors = [
-                    paleta_rank[min(len(paleta_rank) - 1, int(round((i / max(1, n_rows - 1)) * (len(paleta_rank) - 1))))]
-                    for i in range(n_rows)
+    if ver_cc_graf:
+        # =========================================================================
+        # 4. PRESUPUESTO VS. GASTO REAL MENSUAL + DESGLOSE POR CATEGORÍA
+        # =========================================================================
+        c_mid1, c_mid2 = st.columns([1.35, 1.0])
+
+        with c_mid1:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                df_m = pd.DataFrame(res["mensual_rows"])
+                pres_vals = [float(v or 0.0) for v in df_m["Presupuesto"]]
+                real_vals = [float(v or 0.0) for v in df_m["Gasto Real"]]
+                acum_vals = [float(v or 0.0) for v in df_m["Gasto Acum."]]
+
+                max_bar = max([1.0] + pres_vals + real_vals)
+                max_acum = max([1.0] + acum_vals)
+
+                # Mostrar valor en barras > 0
+                txt_pres = [_fmt_money_compact(v, sim) if v > 0 else "" for v in pres_vals]
+                txt_real = [f"<b>{_fmt_money_compact(v, sim)}</b>" if v > 0 else "" for v in real_vals]
+
+                # Mostrar etiqueta en el acumulado solo donde cambia o en el último mes activo
+                txt_acum = []
+                for idx_ac, val_ac in enumerate(acum_vals):
+                    prev_ac = acum_vals[idx_ac - 1] if idx_ac > 0 else 0.0
+                    if val_ac > 0 and (val_ac != prev_ac or idx_ac == len(acum_vals) - 1):
+                        # Evitar superponer con la barra del mismo mes si ambos valores son casi iguales
+                        if abs(val_ac - real_vals[idx_ac]) < 0.01 and sum(1 for x in real_vals if x > 0) == 1:
+                            txt_acum.append("")
+                        else:
+                            txt_acum.append(_fmt_money_compact(val_ac, sim))
+                    else:
+                        txt_acum.append("")
+
+                fig_mens = go.Figure()
+                fig_mens.add_trace(go.Bar(
+                    name="Presupuesto Mensual",
+                    x=df_m["Mes"],
+                    y=pres_vals,
+                    marker=dict(
+                        color="rgba(148, 163, 184, 0.45)",
+                        line=dict(color="#94a3b8", width=1),
+                    ),
+                    text=txt_pres,
+                    textposition="outside",
+                    textfont=dict(size=10, color="#64748b"),
+                    cliponaxis=False,
+                    hovertemplate=f"<b>%{{x}}</b><br>Presupuesto: {sim}%{{y:,.2f}}<extra></extra>",
+                ))
+                fig_mens.add_trace(go.Bar(
+                    name="Gasto Real",
+                    x=df_m["Mes"],
+                    y=real_vals,
+                    marker=dict(
+                        color="#0284c7",
+                        line=dict(color="#0369a1", width=1),
+                    ),
+                    text=txt_real,
+                    textposition="outside",
+                    textfont=dict(size=11, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate=f"<b>%{{x}}</b><br>Gasto Real: {sim}%{{y:,.2f}}<extra></extra>",
+                ))
+                fig_mens.add_trace(go.Scatter(
+                    name="Gasto Acumulado",
+                    x=df_m["Mes"],
+                    y=acum_vals,
+                    mode="lines+markers+text",
+                    yaxis="y2",
+                    line=dict(color="#ef4444", width=2.8, shape="spline", smoothing=0.35),
+                    marker=dict(size=7.5, color="#ef4444", line=dict(color="#ffffff", width=1.8)),
+                    fill="tozeroy",
+                    fillcolor="rgba(239, 68, 68, 0.07)",
+                    text=txt_acum,
+                    textposition="top center",
+                    textfont=dict(size=10.5, color="#b91c1c"),
+                    cliponaxis=False,
+                    hovertemplate=f"<b>%{{x}}</b><br>Acumulado: {sim}%{{y:,.2f}}<extra></extra>",
+                ))
+                st.markdown(
+                    f'<div style="text-align:center; font-size:15px; font-weight:800; color:#0f294a; margin:2px 0 8px 0;">'
+                    f'Presupuesto vs. Gasto Real Mensual ({sel_anio})</div>'
+                    f'<div style="display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:18px; margin-bottom:6px; font-size:12px; font-weight:600; color:#334155;">'
+                    f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                    f'<span style="width:12px; height:12px; border-radius:4px; background:#cbd5e1; border:1px solid #94a3b8; display:inline-block;"></span>Presupuesto Mensual</span>'
+                    f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                    f'<span style="width:12px; height:12px; border-radius:4px; background:#0284c7; display:inline-block;"></span>Gasto Real</span>'
+                    f'<span style="display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">'
+                    f'<span style="position:relative; width:18px; height:3px; background:#ef4444; border-radius:2px; display:inline-flex; align-items:center; justify-content:center;">'
+                    f'<span style="width:7px; height:7px; border-radius:50%; background:#ef4444; display:inline-block;"></span></span>Gasto Acumulado</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                fig_mens.update_layout(
+                    barmode="group",
+                    bargap=0.26,
+                    bargroupgap=0.10,
+                    barcornerradius=7,
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="#f8fafc",
+                    height=345,
+                    margin=dict(l=48, r=52, t=24, b=34),
+                    xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
+                    yaxis=dict(
+                        title=f"Mensual ({sim})",
+                        range=[0, max_bar * 1.24],
+                        showgrid=True,
+                        gridcolor="#e2e8f0",
+                        zerolinecolor="#cbd5e1",
+                    ),
+                    yaxis2=dict(
+                        title=f"Acumulado ({sim})",
+                        range=[0, max_acum * 1.24],
+                        overlaying="y",
+                        side="right",
+                        showgrid=False,
+                    ),
+                    showlegend=False,
+                )
+                st.plotly_chart(fig_mens, use_container_width=True)
+
+        with c_mid2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                pc = res["por_categoria"]
+                if pc:
+                    labels_c = [k for k, v in pc.items() if float(v or 0.0) > 0]
+                    vals_c = [float(pc[k]) for k in labels_c]
+                    tot_c = sum(vals_c)
+                    text_c = [
+                        f"<b>{(v / tot_c) * 100:.0f}%</b><br>{_fmt_money_compact(v, sim)}"
+                        for v in vals_c
+                    ]
+                    fig_cat = go.Figure(data=[go.Pie(
+                        labels=labels_c,
+                        values=vals_c,
+                        hole=0.60,
+                        marker=dict(
+                            colors=["#0284c7", "#0f294a", "#f59e0b", "#10b981", "#8b5cf6", "#ef4444", "#64748b"],
+                            line=dict(color="#ffffff", width=2.5),
+                        ),
+                        text=text_c,
+                        textinfo="text",
+                        textposition="inside",
+                        insidetextorientation="horizontal",
+                        textfont=dict(color="#ffffff", size=11.5),
+                        hovertemplate=f"<b>%{{label}}</b><br>{sim}%{{value:,.2f}} (%{{percent}})<extra></extra>",
+                    )])
+                    fig_cat.update_layout(
+                        title=dict(text=f"<b>Desglose por Categoría ({sel_mes})</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14.5)),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        height=385,
+                        margin=dict(l=14, r=14, t=54, b=60),
+                        legend=dict(orientation="h", yanchor="top", y=-0.05, xanchor="center", x=0.5, font=dict(size=11)),
+                        annotations=[dict(
+                            text=f"<b>{_fmt_money(tot_c, sim)}</b><br><span style='font-size:11px;color:#64748b;'>Total</span>",
+                            x=0.5, y=0.5, showarrow=False, font=dict(size=13.5, color="#0f294a"),
+                        )],
+                    )
+                    st.plotly_chart(fig_cat, use_container_width=True)
+                else:
+                    st.markdown(f"**Desglose por Categoría ({sel_mes})**")
+                    st.info("Sin gastos registrados en el periodo seleccionado.")
+
+        # =========================================================================
+        # 5. TOP 10 EQUIPOS / ÁREAS MÁS COSTOSOS
+        # =========================================================================
+        with st.container(border=True):
+            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+            t_h1, t_h2 = st.columns([2.2, 1.0], vertical_alignment="center")
+            t_h1.markdown(f"**🏭 Ranking de Costos ({sel_mes} {sel_anio})**")
+            vista_top = t_h2.radio("Agrupar por", ["Por Equipo", "Por Área"], horizontal=True, label_visibility="collapsed", key="cc_top_vista")
+            datos_top = res["por_equipo"] if vista_top == "Por Equipo" else res["por_area"]
+            if datos_top:
+                df_top = pd.DataFrame(datos_top, columns=["Elemento", "Monto"]).sort_values("Monto", ascending=True)
+                tot_top = max(0.01, float(df_top["Monto"].sum()))
+                max_m = max(1.0, float(df_top["Monto"].max()))
+                n_rows = len(df_top)
+
+                # Paleta corporativa elegante (de azul cian a azul marino según el peso)
+                paleta_rank = ["#38bdf8", "#0ea5e9", "#0284c7", "#0369a1", "#1d4ed8", "#1e3a8a", "#0f294a"]
+                if n_rows == 1:
+                    bar_colors = ["#0284c7"]
+                else:
+                    bar_colors = [
+                        paleta_rank[min(len(paleta_rank) - 1, int(round((i / max(1, n_rows - 1)) * (len(paleta_rank) - 1))))]
+                        for i in range(n_rows)
+                    ]
+
+                bar_width = 0.36 if n_rows == 1 else (0.48 if n_rows == 2 else (0.56 if n_rows == 3 else 0.65))
+                labels_top = [
+                    f"  <b>{_fmt_money(v, sim)}</b> <span style='color:#64748b;'>({(v / tot_top) * 100:.0f}%)</span>"
+                    for v in df_top["Monto"]
                 ]
 
-            bar_width = 0.36 if n_rows == 1 else (0.48 if n_rows == 2 else (0.56 if n_rows == 3 else 0.65))
-            labels_top = [
-                f"  <b>{_fmt_money(v, sim)}</b> <span style='color:#64748b;'>({(v / tot_top) * 100:.0f}%)</span>"
-                for v in df_top["Monto"]
-            ]
+                fig_top = go.Figure(go.Bar(
+                    x=df_top["Monto"],
+                    y=df_top["Elemento"],
+                    orientation="h",
+                    width=bar_width,
+                    marker=dict(
+                        color=bar_colors,
+                        line=dict(color="#0f294a", width=0.8),
+                    ),
+                    text=labels_top,
+                    textposition="outside",
+                    textfont=dict(size=12, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate=f"<b>%{{y}}</b><br>Costo Total: {sim}%{{x:,.2f}}<extra></extra>",
+                ))
+                fig_top.update_layout(
+                    barcornerradius=8,
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="#f8fafc",
+                    height=max(210, min(440, 115 + n_rows * 44)),
+                    margin=dict(l=20, r=115, t=18, b=36),
+                    xaxis=dict(
+                        range=[0, max_m * 1.32],
+                        title=f"Costo Total ({sim} {mon})",
+                        showgrid=True,
+                        gridcolor="#e2e8f0",
+                        zerolinecolor="#cbd5e1",
+                    ),
+                    yaxis=dict(
+                        title="",
+                        tickfont=dict(size=12, color="#1e293b"),
+                    ),
+                )
+                st.plotly_chart(fig_top, use_container_width=True)
+            else:
+                st.info("No hay costos acumulados para mostrar en el ranking de este periodo.")
 
-            fig_top = go.Figure(go.Bar(
-                x=df_top["Monto"],
-                y=df_top["Elemento"],
-                orientation="h",
-                width=bar_width,
-                marker=dict(
-                    color=bar_colors,
-                    line=dict(color="#0f294a", width=0.8),
-                ),
-                text=labels_top,
-                textposition="outside",
-                textfont=dict(size=12, color="#0f294a"),
-                cliponaxis=False,
-                hovertemplate=f"<b>%{{y}}</b><br>Costo Total: {sim}%{{x:,.2f}}<extra></extra>",
-            ))
-            fig_top.update_layout(
-                barcornerradius=8,
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="#f8fafc",
-                height=max(210, min(440, 115 + n_rows * 44)),
-                margin=dict(l=20, r=115, t=18, b=36),
-                xaxis=dict(
-                    range=[0, max_m * 1.32],
-                    title=f"Costo Total ({sim} {mon})",
-                    showgrid=True,
-                    gridcolor="#e2e8f0",
-                    zerolinecolor="#cbd5e1",
-                ),
-                yaxis=dict(
-                    title="",
-                    tickfont=dict(size=12, color="#1e293b"),
-                ),
-            )
-            st.plotly_chart(fig_top, use_container_width=True)
-        else:
-            st.info("No hay costos acumulados para mostrar en el ranking de este periodo.")
 
     # =========================================================================
     # 6. GESTIÓN: GASTOS EXTERNOS, PRESUPUESTO/MONEDA/TARIFAS Y LIBRO DETALLADO
     # =========================================================================
-    tab_gastos, tab_pres, tab_libro = st.tabs([
-        "➕ Registrar Gasto / Factura Externa",
-        "⚙️ Presupuesto, Moneda y Tarifas por Técnico",
-        "📋 Libro Detallado de Costos",
-    ])
+    cc_tdefs = []
+    if ver_cc_gast:
+        cc_tdefs.append(("gastos", "➕ Registrar Gasto / Factura Externa"))
+    if ver_cc_pres:
+        cc_tdefs.append(("pres", "⚙️ Presupuesto, Moneda y Tarifas por Técnico"))
+    if ver_cc_lib:
+        cc_tdefs.append(("libro", "📋 Libro Detallado de Costos"))
+    if not cc_tdefs:
+        return
+    cc_tobjs = st.tabs([lbl for _, lbl in cc_tdefs])
+    cc_tmap = {k: obj for (k, _), obj in zip(cc_tdefs, cc_tobjs)}
 
-    with tab_gastos:
+    if "gastos" in cc_tmap:
+     with cc_tmap["gastos"]:
         if can_edit:
             with st.container(border=True):
                 st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
@@ -547,7 +569,8 @@ def render_control_costos_tab(
         else:
             st.caption("No hay gastos externos registrados para este filtro.")
 
-    with tab_pres:
+    if "pres" in cc_tmap:
+     with cc_tmap["pres"]:
         if not is_admin:
             st.info("🔒 Solo los Administradores pueden modificar el presupuesto anual, la moneda y las tarifas por hora.")
         else:
@@ -722,12 +745,13 @@ def render_control_costos_tab(
                 else:
                     st.info("No hay técnicos registrados todavía.")
 
-    with tab_libro:
+    if "libro" in cc_tmap:
+     with cc_tmap["libro"]:
         libro = res["libro"]
         if libro:
             df_lib = pd.DataFrame(libro)
             st.dataframe(df_lib, use_container_width=True, hide_index=True)
-            if charts_module is not None:
+            if ver_cc_exp and charts_module is not None:
                 st.download_button(
                     f"📥 Descargar Libro de Costos ({sel_mes} {sel_anio}) en Excel (.xlsx)",
                     data=charts_module.build_excel_buffer(list(df_lib.columns), df_lib.values.tolist(), "Costos_Mantenimiento"),

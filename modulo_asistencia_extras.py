@@ -309,6 +309,8 @@ def render_bloque_regimen_y_horas_extras(
     cfg: dict,
     is_admin: bool = False,
     user: dict | None = None,
+    show_horas_extras: bool = True,
+    show_regimen: bool = True,
 ) -> None:
     """
     Bloques desplegables limpios bajo Variables Operativas en Análisis de Fallas:
@@ -320,13 +322,21 @@ def render_bloque_regimen_y_horas_extras(
     if st.session_state.get("hx_error_msg"):
         st.error(st.session_state.pop("hx_error_msg"))
 
-    extras_per = db_module.get_horas_extras(anio=sel_anio, mes=sel_mes, limite=300)
+    if not show_horas_extras and not show_regimen:
+        return
+
+    extras_per = db_module.get_horas_extras(anio=sel_anio, mes=sel_mes, limite=300) if show_horas_extras else []
     tot_hx = round(sum(float(x.get("horas_extra") or 0.0) for x in extras_per), 1)
 
-    c_e1, c_e2 = st.columns(2)
+    if show_horas_extras and show_regimen:
+        c_e1, c_e2 = st.columns(2)
+    else:
+        c_e1 = st.container()
+        c_e2 = st.container()
 
     # --- DESPLEGABLE 1: REGISTRO ÚNICO DE HORAS EXTRAS (MULTI-DEPTO / ÁREA / SALA / EQUIPO + BLOQUES) ---
-    with c_e1:
+    if show_horas_extras:
+     with c_e1:
         cola_hx = st.session_state.setdefault("hx_bloques_cola", [])
         with st.expander(
             f"⏰ Registro Único de Horas Extras ({len(extras_per)} reg. • +{tot_hx:g} h en {sel_mes} {sel_anio})",
@@ -562,7 +572,8 @@ def render_bloque_regimen_y_horas_extras(
                         st.rerun()
 
     # --- DESPLEGABLE 2: RÉGIMEN DE TURNOS Y FERIADOS ---
-    with c_e2:
+    if show_regimen:
+     with c_e2:
         reg_cur = db_module.get_regimen_operativo_config(cfg)
         n_fer = sum(1 for f in reg_cur["feriados"] if f["fecha"].startswith(f"{sel_anio}-"))
         with st.expander(
@@ -658,6 +669,7 @@ def render_bloque_asistencia_y_extras_personal(
     is_admin: bool = False,
     user: dict | None = None,
     hoy: date | None = None,
+    allow_export: bool = True,
 ) -> None:
     hoy = hoy or date.today()
     db_module.revisar_olvidos_salida_asistencia()
@@ -752,7 +764,7 @@ def render_bloque_asistencia_y_extras_personal(
     if filas_cons:
         df_cons = pd.DataFrame(filas_cons)
         st.dataframe(df_cons, use_container_width=True, hide_index=True)
-        if charts_module is not None:
+        if allow_export and charts_module is not None:
             st.download_button(
                 f"📥 Exportar Asistencia y Horas Extras ({sel_mes} {sel_anio}) a Excel (.xlsx)",
                 data=charts_module.build_excel_buffer(list(df_cons.columns), df_cons.values.tolist(), "Asistencia_Extras"),

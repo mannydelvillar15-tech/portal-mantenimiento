@@ -1444,8 +1444,8 @@ def _render_plotly_chart_beta(chart_spec: dict, key_str: str) -> None:
         st.plotly_chart(fig, use_container_width=True, key=key_str)
 
 
-def _render_tarjeta_relevo_turno(relevo: dict, key_prefix: str = "rel") -> None:
-    """Muestra la tarjeta entregable del Acta de Relevo de Turno (WhatsApp + PDF)."""
+def _render_tarjeta_relevo_turno(relevo: dict, key_prefix: str = "rel", allow_export_pdf: bool = True) -> None:
+    """Muestra la tarjeta entregable del Acta de Relevo de Turno (WhatsApp + PDF opcional)."""
     if not isinstance(relevo, dict) or not relevo.get("texto_whatsapp"):
         return
     with st.container(border=True):
@@ -1456,22 +1456,26 @@ def _render_tarjeta_relevo_turno(relevo: dict, key_prefix: str = "rel") -> None:
         rc3.metric("📋 Rondas Hoy", f"{relevo.get('inspecciones_hoy_done', 0)}/{relevo.get('inspecciones_hoy_total', 0)}")
         rc4.metric("📦 Stock Bajo", len(relevo.get("repuestos_bajos") or []))
 
-        t_wa, t_pdf = st.tabs(["📱 Mensaje Listo para WhatsApp", "📄 Descargar Acta PDF"])
-        with t_wa:
-            st.caption("Copia este resumen en 1 clic (icono superior derecho del bloque) y pégalo directo en tu grupo de WhatsApp:")
+        if allow_export_pdf:
+            t_wa, t_pdf = st.tabs(["📱 Mensaje Listo para WhatsApp", "📄 Descargar Acta PDF"])
+            with t_wa:
+                st.caption("Copia este resumen en 1 clic (icono superior derecho del bloque) y pégalo directo en tu grupo de WhatsApp:")
+                st.code(relevo["texto_whatsapp"], language="markdown")
+            with t_pdf:
+                pdf_bytes = _build_relevo_turno_pdf_bytes(relevo)
+                fname_pdf = f"Acta_Relevo_Turno_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+                st.download_button(
+                    f"⬇️ Descargar {fname_pdf}",
+                    data=pdf_bytes,
+                    file_name=fname_pdf,
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key=f"{key_prefix}_dl_relevo_pdf",
+                )
+        else:
+            st.caption("Resumen operativo de relevo de turno:")
             st.code(relevo["texto_whatsapp"], language="markdown")
-        with t_pdf:
-            pdf_bytes = _build_relevo_turno_pdf_bytes(relevo)
-            fname_pdf = f"Acta_Relevo_Turno_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
-            st.download_button(
-                f"⬇️ Descargar {fname_pdf}",
-                data=pdf_bytes,
-                file_name=fname_pdf,
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True,
-                key=f"{key_prefix}_dl_relevo_pdf",
-            )
 
 
 def _ejecutar_herramienta(
@@ -3970,6 +3974,7 @@ def render_beta_tab(
     user: dict | None = None,
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
+    w_perm: dict | None = None,
 ) -> None:
     """Renderiza la pestaña principal del asistente inteligente BETA (Fase 1)."""
     _inject_beta_css()
@@ -3982,6 +3987,10 @@ def render_beta_tab(
         return
     puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
     puede_acciones = usuario_puede_acciones_beta(user, jcfg, is_admin=is_admin)
+    wp_b = w_perm or {}
+    ver_beta_cmds = wp_b.get("beta_comandos_rapidos", True)
+    ver_beta_vis = wp_b.get("beta_vision_manuales", True)
+    ver_beta_pdf = wp_b.get("beta_exportar_pdf", True) and wp_b.get("_allow_export_global", True)
 
     api_key = _get_gemini_api_key()
     api_conectada = bool(api_key)
@@ -4141,7 +4150,8 @@ def render_beta_tab(
                 st.rerun()
 
     # --- COMANDOS RÁPIDOS DE 1 CLIC ---
-    with st.expander("⚡ Comandos Rápidos para BETA (1 clic)", expanded=(len(st.session_state["beta_messages"]) == 0)):
+    if ver_beta_cmds:
+     with st.expander("⚡ Comandos Rápidos para BETA (1 clic)", expanded=(len(st.session_state["beta_messages"]) == 0)):
         comandos = [
             ("🔬 Diagnóstico Predictivo IoT", "Ejecuta un diagnóstico predictivo automático de todas las alarmas y advertencias IoT activas, cruzando telemetría con historial de fallas, RCAs y repuestos."),
             ("📋 Inspecciones Diarias Hoy", "Revisa las inspecciones diarias de hoy: dime qué equipos ya fueron revisados, por quién y cuáles faltan por inspeccionar."),
@@ -4213,7 +4223,7 @@ def render_beta_tab(
             audio_mime_nuevo = getattr(audio_file, "type", None) or "audio/wav"
 
     # --- PANEL FASE 3: VISIÓN ARTIFICIAL (CÁMARA / FOTO) Y MEMORIA DE MANUALES (PDF/TXT) ---
-    if api_conectada:
+    if api_conectada and ver_beta_vis:
         with st.expander("📷 Visión Artificial (Placa / VFD / Manómetro / Falla) y 📚 Manual Técnico (PDF/TXT)", expanded=False):
             vt_img, vt_doc = st.tabs(["📷 Analizar Foto o Cámara", "📚 Consultar Manual PDF / TXT"])
 
@@ -4326,7 +4336,7 @@ def render_beta_tab(
                 if rol == "assistant" and m.get("chart"):
                     _render_plotly_chart_beta(m["chart"], key_str=f"beta_chart_msg_{idx_m}")
                 if rol == "assistant" and m.get("relevo"):
-                    _render_tarjeta_relevo_turno(m["relevo"], key_prefix=f"beta_rel_msg_{idx_m}")
+                    _render_tarjeta_relevo_turno(m["relevo"], key_prefix=f"beta_rel_msg_{idx_m}", allow_export_pdf=ver_beta_pdf)
                 if rol == "assistant":
                     f_col1, f_col2 = st.columns([3.8, 0.9], vertical_alignment="center")
                     tools_m = m.get("tools") or []
@@ -4917,6 +4927,7 @@ def render_beta_global_overlay(
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
     tab_beta_key: str = "💠 BETA",
+    allow_export_pdf: bool = True,
 ) -> None:
     """
     Puente global de BETA activo en TODAS las pestañas del portal:
@@ -5084,7 +5095,7 @@ def render_beta_global_overlay(
             if g_resp.get("chart"):
                 _render_plotly_chart_beta(g_resp["chart"], key_str=f"beta_gw_chart_{g_resp.get('nonce', '0')}")
             if g_resp.get("relevo"):
-                _render_tarjeta_relevo_turno(g_resp["relevo"], key_prefix="beta_gw_rel")
+                _render_tarjeta_relevo_turno(g_resp["relevo"], key_prefix="beta_gw_rel", allow_export_pdf=allow_export_pdf)
             if g_resp.get("tools"):
                 st.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(dict.fromkeys(g_resp['tools']))}` • Motor: `{g_resp.get('modelo', '')}`")
             if is_admin and g_resp.get("error_tecnico"):

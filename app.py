@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import html
 import json
 import re
@@ -648,32 +649,58 @@ GRUPOS_MENU_SIDEBAR = [
     ]),
 ]
 
-# Configuración por defecto de visibilidad de pestañas y secciones/gráficos (Plan del Cliente)
+# Configuración completa de visibilidad de secciones, gráficos y exportaciones por pestaña (100% retrocompatible)
 WIDGETS_POR_PESTANA = [
+    ("🧭 Empieza aquí", [
+        ("home_beta_strip", "💠 Franja Interactiva de BETA en Pantalla de Inicio"),
+        ("home_fichaje", "⏱️ Cuadro Fichaje de Taller (RFID USB + PIN)"),
+        ("home_kpis_vivo", "📊 4 Tarjetas Operativas en Vivo (OTs, Alarmas, PMs 7d, Stock)"),
+        ("home_kpis_pmp", "✅ 4 Tarjetas de Cumplimiento Preventivo del Mes"),
+        ("home_urgentes", "🔥 Bloque Solicitudes Más Urgentes"),
+        ("home_ots_tecnico", "📌 Gráfica OTs sin Cerrar por Técnico"),
+        ("home_escalamiento", "⏱️ Bloque Escalamiento Automático MTTR"),
+        ("home_prox_7d", "📆 Bloque Próximos Mantenimientos (Siguientes 7 Días)"),
+        ("home_guia", "📖 Guía Rápida del Portal por Rol"),
+    ]),
     ("📝 Registro de Solicitudes", [
+        ("reg_crear", "🟠 Formulario Crear Nueva Solicitud (Ticket)"),
         ("reg_cierre", "🟢 Cierre de Solicitud (Completar Ticket)"),
         ("reg_activas", "🔵 Tabla de Solicitudes Activas (Pendientes)"),
+        ("reg_reasignar", "🔄 Reasignación Rápida de Técnico / Prioridad (1 clic)"),
     ]),
     ("📋 Visor de Solicitudes", [
         ("vs_kpis", "📊 Tarjetas KPI (Creadas / Resueltas / Pendientes / Tasa)"),
         ("vs_graf_mensual", "📈 Gráfica Tendencia Mensual"),
         ("vs_graf_area", "📊 Gráfica Distribución por Áreas"),
+        ("vs_urgentes", "🔥 Bloque Solicitudes Más Urgentes"),
+        ("vs_ots_tecnico", "📌 Gráfica OTs sin Cerrar por Técnico"),
         ("vs_historial", "🟢 Tabla Historial de Solicitudes Resueltas"),
     ]),
     ("🔍 Análisis de Fallas", [
         ("af_var_global", "🧮 Variables Operativas Globales"),
         ("af_var_area", "🏭 Variables Operativas Específicas por Área"),
+        ("af_horas_extras", "⏰ Registro Único de Horas Extras"),
+        ("af_regimen_turnos", "⚙️ Régimen de Turnos y Feriados por Área"),
         ("af_top_criticos", "🚨 Tarjeta Top Equipos Críticos"),
         ("af_dist_fallas", "📊 Gráfica Distribución por Tipo de Falla"),
         ("af_registro", "📋 Tabla Registro Detallado de Averías"),
         ("af_malos_actores", "🕵️ Detector de Malos Actores y 5 Porqués (RCA)"),
     ]),
     ("🗓️ Plan de Mantenimiento", [
-        ("pm_resumen", "📊 Tarjetas KPI y Distribución de Frecuencias del Mes"),
+        ("pm_carga_anual", "📂 Cargar / Vaciar Programa Anual (FOR-MAN-102)"),
         ("pm_autoprogramador", "🤖 Autoprogramador con Producción y Botón Ejemplos"),
+        ("pm_agregar_manual", "➕ Agregar / Reprogramar Equipo Manualmente"),
+        ("pm_resumen", "📊 Tarjetas KPI y Distribución de Frecuencias del Mes"),
+        ("pm_salud_vencimiento", "🚦 Salud del Plan (A Tiempo vs. Vencido)"),
+        ("pm_prox_7d", "📆 Próximos Mantenimientos (Siguientes 7 Días)"),
         ("pm_agenda_visual", "📅 Agenda Fechada del Mes (Gráfica Gantt + Tabla + Reubicación)"),
+        ("pm_solicitudes_cambio", "📩 Solicitudes Pendientes de Cambio de Fecha (Producción)"),
+        ("pm_auto_ots", "⚡ Barra Generar Auto-OTs y Alerta de Kits PM"),
+        ("pm_lista_equipos", "🗓️ Equipos Programados por Área (Handover y Checklist)"),
+        ("pm_exportar", "📥 Exportaciones Plan, Agenda, Plantillas Excel y Comprobantes PDF"),
     ]),
     ("✅ Visor Cumplimiento Prev.", [
+        ("pmp_salud_plan", "🚦 Salud del Plan Anual (A Tiempo vs. Vencido)"),
         ("pmp_graf_global", "📊 Gráfica Tendencia Global de Cumplimiento PMP"),
         ("pmp_mapa_calor", "🗺️ Matriz de Cumplimiento por Área (Mapa de Calor)"),
         ("pmp_graf_lineas", "📈 Gráfica de Líneas: Evolución por Área"),
@@ -683,7 +710,14 @@ WIDGETS_POR_PESTANA = [
         ("res_kpis_gest", "✅ KPIs de Gestión (Disponibilidad, PMP, Backlog)"),
         ("res_donut", "🍩 Gráfica Relación Mantenimiento (Preventivo vs Correctivo)"),
         ("res_desempeno", "🏆 Tarjeta Evaluación de Desempeño Técnico"),
-        ("res_pdf_ejecutivo", "📄 Reporte Ejecutivo Mensual en PDF (1 Clic)"),
+        ("res_urgentes", "🔥 Bloque Solicitudes Más Urgentes"),
+        ("res_prox_7d", "📆 Próximos Mantenimientos (Siguientes 7 Días)"),
+        ("res_pdf_ejecutivo", "📄 Preparar y Descargar Reporte Ejecutivo Mensual en PDF"),
+    ]),
+    ("📡 Monitorización en Vivo", [
+        ("iot_simular", "🧪 Botón Simular Falla Crítica (Balizas Demo)"),
+        ("iot_graficas", "📈 Gráficas de Tendencia en Vivo (Corrientes / Vibración)"),
+        ("iot_crear_ot", "＋ Botón Crear Orden de Trabajo desde Telemetría"),
     ]),
     ("🚨 Centro de Alarmas", [
         ("al_activas", "🚨 Alertas Activas y Acciones Rápidas"),
@@ -692,17 +726,74 @@ WIDGETS_POR_PESTANA = [
         ("auto_notifs", "📨 Despacho 48h y Configuración Auto-OT / Canales"),
     ]),
     ("🤖 Centro de Autonomía", [
-        ("auto_repuestos", "📦 Inventario de Repuestos Críticos, Kits PM y Requisición"),
+        ("auto_repuestos", "📦 Tarjetas KPI y Tabla de Inventario de Repuestos"),
+        ("rep_kits_faltantes", "⚠️ Alerta de Kits PM con Repuestos Faltantes"),
+        ("rep_movimientos_form", "🔄 Registrar Ingreso / Consumo Rápido y Alta de Repuestos"),
+        ("rep_historial_movs", "📜 Historial Reciente de Movimientos de Almacén"),
+        ("rep_exportar", "📥 Descargar Requisiciones de Compra (Excel / PDF)"),
     ]),
     ("🏭 Control de Máquinas", [
+        ("cm_kpis_graficas", "📊 Tarjetas KPI y Gráficas (Estado Flota + Criticidad ABC)"),
+        ("cm_flota_tabla", "📋 Tabla Maestra, Árbol de Equipos y Cambio Rápido de Estado"),
+        ("cm_salud_economica", "💸 Salud Económica (Reparar vs. Reemplazar)"),
+        ("cm_expediente", "🔎 Expediente Técnico (Ficha, Árbol, Horómetros, Calib., Confiab.)"),
         ("auto_qr", "🏷️ Etiquetas QR y Hoja de Vida de Equipos"),
+        ("cm_exportar", "📥 Exportar Control de Máquinas (.xlsx), QR (PDF/PNG) y Hoja de Vida PDF"),
+    ]),
+    ("👷 Control de Personal", [
+        ("cp_kpis_radar", "📊 Tarjetas KPI, Radar de Equipo y % Preventivo por Técnico"),
+        ("cp_carga_hh", "⚡ Carga Horas-Hombre, Especialidades y OTs sin Cerrar"),
+        ("cp_semaforo", "🚦 Semáforo en Vivo (¿Quién está libre hoy?)"),
+        ("cp_asistencia", "⏱️ Asistencia (RFID/PIN) y Horas Extras"),
+        ("cp_ficha_prl_hist", "🪪 Ficha Ampliada, Certificaciones PRL e Historial"),
+        ("cp_exportar", "📥 Exportar Asistencia y Historial de Técnico (.xlsx)"),
+    ]),
+    ("💰 Control de Costos", [
+        ("cc_kpis_gauge", "🎯 KPIs, Ejecución Presupuestaria y Preventivo vs. Correctivo"),
+        ("cc_graficas_mensual", "📈 Gráficas Mensual, Categorías y Ranking de Costos"),
+        ("cc_gastos_form", "➕ Registrar y Listar Gastos / Facturas Externas"),
+        ("cc_presupuesto", "⚙️ Configuración de Presupuesto, Moneda, Recargos y Tarifas"),
+        ("cc_libro", "📋 Libro Detallado de Costos"),
+        ("cc_exportar", "📥 Descargar Libro de Costos en Excel (.xlsx)"),
+    ]),
+    ("🧰 Control de Herramientas", [
+        ("ch_almacen", "🏬 Almacén y Préstamos Temporales"),
+        ("ch_cajas", "🧰 Cajas Fijas por Técnico y Actas de Resguardo"),
+        ("ch_arqueos", "📋 Arqueos Periódicos (Auditoría)"),
+        ("ch_exportar", "📥 Exportar Inventario/Arqueos (.xlsx), Actas y Reportes PDF"),
+    ]),
+    ("🏢 Control por Sede", [
+        ("cs_kpis_graficas", "📊 KPIs y Gráficas Comparativas Multi-Sede"),
+        ("cs_tabla_areas", "📋 Tabla Comparativa y Distribución de Áreas"),
+        ("cs_exportar", "📥 Exportar Comparativa Multi-Sede a Excel (.xlsx)"),
     ]),
     ("📋 Inspección de Equipos", [
         ("insp_ejecutar", "📱 Realizar Inspección / Checklist (Modo Tablet + Fotos + Auto-Ticket)"),
-        ("insp_historial", "📚 Historial, Auditoría en Tiempo Real y Descarga PDF"),
+        ("insp_historial", "📚 Historial y Auditoría en Tiempo Real"),
         ("insp_plantillas", "🛠️ Plantillas y Documentos de Inspección"),
+        ("insp_exportar_pdf", "📄 Descargar Comprobantes PDF de Inspecciones"),
+    ]),
+    ("💠 BETA", [
+        ("beta_comandos_rapidos", "⚡ Comandos Rápidos y Acta de Relevo 1 Clic"),
+        ("beta_vision_manuales", "📷 Visión Artificial y Consulta de Manuales PDF/TXT"),
+        ("beta_exportar_pdf", "📄 Descargar Acta de Relevo de Turno en PDF"),
     ]),
 ]
+
+# Claves que controlan exportaciones de archivos (PDF / Excel / PNG).
+# Por defecto desactivadas para Demás departamentos (Producción, Calidad, Almacén, etc.).
+EXPORT_WIDGET_KEYS = {
+    "pm_exportar",
+    "res_pdf_ejecutivo",
+    "rep_exportar",
+    "cm_exportar",
+    "cp_exportar",
+    "cc_exportar",
+    "ch_exportar",
+    "cs_exportar",
+    "insp_exportar_pdf",
+    "beta_exportar_pdf",
+}
 
 
 def get_user_role(user):
@@ -721,26 +812,27 @@ def get_grupo_departamento(user):
     return "mantenimiento" if dept == "mantenimiento" else "otros"
 
 
-def _norm_par_dept(val, default=True):
+def _norm_par_dept(val, default=True, default_otros=None):
     """Normaliza un permiso (booleano heredado o dict) a {'mantenimiento': bool, 'otros': bool}."""
+    def_o = default if default_otros is None else bool(default_otros)
     if isinstance(val, dict):
         return {
             "mantenimiento": bool(val.get("mantenimiento", default)),
-            "otros": bool(val.get("otros", default)),
+            "otros": bool(val.get("otros", def_o)),
         }
     if val is None:
-        return {"mantenimiento": bool(default), "otros": bool(default)}
+        return {"mantenimiento": bool(default), "otros": bool(def_o)}
     b = bool(val)
     return {"mantenimiento": b, "otros": b}
 
 
 def get_permisos_portal(cfg=None):
     """
-    Retorna los permisos normalizados de pestañas y widgets configurados por el Administrador Principal,
+    Retorna los permisos normalizados de pestañas, secciones y exportaciones configurados por el Administrador Principal,
     diferenciando las 2 condiciones de audiencia:
       - 'mantenimiento': usuarios del departamento Mantenimiento
       - 'otros': usuarios de los demás departamentos (Producción, Calidad, Almacén, etc.)
-    Compatible con configuraciones previas (booleano único).
+    Compatible con configuraciones previas. Las exportaciones vienen desactivadas por defecto para 'otros'.
     """
     if cfg is None:
         cfg = db.get_config()
@@ -753,10 +845,15 @@ def get_permisos_portal(cfg=None):
         if not any(tabs[sec][grp] for sec in SECCIONES_MENU):
             tabs[SECCIONES_MENU[0]][grp] = True
 
+    permitir_exportaciones = _norm_par_dept(
+        raw.get("permitir_exportaciones"), default=True, default_otros=False
+    )
+
     widgets = {}
     for _, items_w in WIDGETS_POR_PESTANA:
         for wk, _ in items_w:
-            widgets[wk] = _norm_par_dept(raw_widgets.get(wk, True), True)
+            def_o = False if wk in EXPORT_WIDGET_KEYS else True
+            widgets[wk] = _norm_par_dept(raw_widgets.get(wk), default=True, default_otros=def_o)
 
     modo = raw.get("modo_bloqueo", "ocultar")
     if modo not in ("ocultar", "bloquear"):
@@ -770,6 +867,7 @@ def get_permisos_portal(cfg=None):
         "habilitar_ec_dose": bool(raw.get("habilitar_ec_dose", True)),
         "habilitar_ec_diff": bool(raw.get("habilitar_ec_diff", True)),
         "habilitar_control_sede": bool(raw.get("habilitar_control_sede", False)),
+        "permitir_exportaciones": permitir_exportaciones,
         "tabs": tabs,
         "widgets": widgets,
     }
@@ -785,14 +883,59 @@ def resolver_permisos_usuario(permisos, user):
     if get_user_role(user) == "superadmin":
         tabs_u = {sec: True for sec in SECCIONES_MENU}
         widgets_u = {wk: True for wk in permisos["widgets"]}
+        widgets_u["_allow_export_global"] = True
         return "superadmin", tabs_u, widgets_u
 
     grp = get_grupo_departamento(user)
     tabs_u = {sec: bool(permisos["tabs"][sec][grp]) for sec in SECCIONES_MENU}
     if not any(tabs_u.values()):
         tabs_u[SECCIONES_MENU[0]] = True
-    widgets_u = {wk: bool(permisos["widgets"][wk][grp]) for wk in permisos["widgets"]}
+    allow_exp_global = bool((permisos.get("permitir_exportaciones") or {}).get(grp, grp == "mantenimiento"))
+    widgets_u = {}
+    for wk, par_w in permisos["widgets"].items():
+        val_w = bool(par_w[grp])
+        if wk in EXPORT_WIDGET_KEYS and not allow_exp_global:
+            val_w = False
+        widgets_u[wk] = val_w
+    widgets_u["_allow_export_global"] = allow_exp_global
     return grp, tabs_u, widgets_u
+
+
+@contextmanager
+def _bloquear_download_buttons_si(bloquear: bool):
+    """
+    Protección en tiempo de ejecución para módulos externos (como modulo_inspeccion_equipos):
+    si bloquear=True, suprime de forma segura cualquier st.download_button / col.download_button
+    y restaura siempre los métodos originales al salir del bloque.
+    """
+    if not bloquear:
+        yield
+        return
+    orig_st_dl = getattr(st, "download_button", None)
+    dg_cls = None
+    orig_dg_dl = None
+    try:
+        from streamlit.delta_generator import DeltaGenerator
+        dg_cls = DeltaGenerator
+        orig_dg_dl = getattr(dg_cls, "download_button", None)
+    except Exception:
+        dg_cls = None
+        orig_dg_dl = None
+
+    def _noop_dl(*args, **kwargs):
+        return False
+
+    try:
+        if orig_st_dl is not None:
+            st.download_button = _noop_dl
+        if dg_cls is not None and orig_dg_dl is not None:
+            dg_cls.download_button = _noop_dl
+        yield
+    finally:
+        if orig_st_dl is not None:
+            st.download_button = orig_st_dl
+        if dg_cls is not None and orig_dg_dl is not None:
+            dg_cls.download_button = orig_dg_dl
 
 
 def _iot_habilitado_global(permisos):
@@ -3113,17 +3256,27 @@ def modal_historial_accesos():
 
         preset_req = st.session_state.pop("admin_mod_preset_req", None)
         if preset_req:
-            st.session_state["mod_cfg_modo"] = preset_req["modo_bloqueo"]
-            st.session_state["mod_cfg_iot_maestros"] = preset_req["ocultar_iot_en_maestros"]
-            for idx_s, sec_n in enumerate(SECCIONES_MENU):
-                par_t = _norm_par_dept(preset_req["tabs"].get(sec_n, True), True)
-                st.session_state[f"mod_tab_{idx_s}_m"] = par_t["mantenimiento"]
-                st.session_state[f"mod_tab_{idx_s}_o"] = par_t["otros"]
-            for _, items_w in WIDGETS_POR_PESTANA:
-                for wk, _ in items_w:
-                    par_w = _norm_par_dept(preset_req["widgets"].get(wk, True), True)
-                    st.session_state[f"mod_w_{wk}_m"] = par_w["mantenimiento"]
-                    st.session_state[f"mod_w_{wk}_o"] = par_w["otros"]
+            if "modo_bloqueo" in preset_req:
+                st.session_state["mod_cfg_modo"] = preset_req["modo_bloqueo"]
+            if "ocultar_iot_en_maestros" in preset_req:
+                st.session_state["mod_cfg_iot_maestros"] = preset_req["ocultar_iot_en_maestros"]
+            if "permitir_exportaciones" in preset_req:
+                pe_p = _norm_par_dept(preset_req["permitir_exportaciones"], True, False)
+                st.session_state["mod_exp_glb_m"] = pe_p["mantenimiento"]
+                st.session_state["mod_exp_glb_o"] = pe_p["otros"]
+            if "tabs" in preset_req:
+                for idx_s, sec_n in enumerate(SECCIONES_MENU):
+                    par_t = _norm_par_dept(preset_req["tabs"].get(sec_n, True), True)
+                    st.session_state[f"mod_tab_{idx_s}_m"] = par_t["mantenimiento"]
+                    st.session_state[f"mod_tab_{idx_s}_o"] = par_t["otros"]
+            if "widgets" in preset_req:
+                for _, items_w in WIDGETS_POR_PESTANA:
+                    for wk, _ in items_w:
+                        if wk in preset_req["widgets"]:
+                            def_o_p = False if wk in EXPORT_WIDGET_KEYS else True
+                            par_w = _norm_par_dept(preset_req["widgets"].get(wk), True, def_o_p)
+                            st.session_state[f"mod_w_{wk}_m"] = par_w["mantenimiento"]
+                            st.session_state[f"mod_w_{wk}_o"] = par_w["otros"]
 
         if "mod_cfg_modo" not in st.session_state:
             st.session_state["mod_cfg_modo"] = perm_cur["modo_bloqueo"]
@@ -3139,6 +3292,8 @@ def modal_historial_accesos():
             st.session_state["mod_cfg_ec_diff"] = perm_cur["habilitar_ec_diff"]
         if "mod_cfg_multi_sede" not in st.session_state:
             st.session_state["mod_cfg_multi_sede"] = perm_cur["habilitar_control_sede"]
+        st.session_state.setdefault("mod_exp_glb_m", perm_cur["permitir_exportaciones"]["mantenimiento"])
+        st.session_state.setdefault("mod_exp_glb_o", perm_cur["permitir_exportaciones"]["otros"])
         for idx_s, sec_n in enumerate(SECCIONES_MENU):
             st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
             st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
@@ -3179,23 +3334,25 @@ def modal_historial_accesos():
                     "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
                 }
                 st.rerun()
-            if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y QR/Hoja de Vida"):
+            if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y Máquinas SIN exportaciones"):
                 tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[13]}
-                w_otros_off = {"reg_cierre", "auto_repuestos", "auto_notifs"}
+                w_otros_off = {"reg_cierre", "reg_reasignar", "auto_repuestos", "auto_notifs"} | EXPORT_WIDGET_KEYS
                 st.session_state["admin_mod_preset_req"] = {
                     "modo_bloqueo": "ocultar",
                     "ocultar_iot_en_maestros": True,
+                    "permitir_exportaciones": {"mantenimiento": True, "otros": False},
                     "tabs": {s: {"mantenimiento": True, "otros": (s in tabs_otros_ok)} for s in SECCIONES_MENU},
                     "widgets": {wk: {"mantenimiento": True, "otros": (wk not in w_otros_off)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
                 }
                 st.rerun()
-            if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento para todos"):
+            if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento (exportaciones bloqueadas a Demás deptos.)"):
                 esenciales = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3]}
                 st.session_state["admin_mod_preset_req"] = {
                     "modo_bloqueo": "ocultar",
                     "ocultar_iot_en_maestros": True,
+                    "permitir_exportaciones": {"mantenimiento": True, "otros": False},
                     "tabs": {s: {"mantenimiento": (s in esenciales), "otros": (s in esenciales)} for s in SECCIONES_MENU},
-                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+                    "widgets": {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
                 }
                 st.rerun()
 
@@ -3256,27 +3413,108 @@ def modal_historial_accesos():
                 v_o = tr3.checkbox("Demás deptos.", label_visibility="collapsed", key=f"mod_tab_{idx_s}_o")
                 nuevos_tabs[sec_n] = {"mantenimiento": bool(v_m), "otros": bool(v_o)}
 
-            st.markdown("**2. Gráficos, Tablas y Secciones por Pestaña y Departamento** *(control fino)*")
-            w_tabs_ui = st.tabs([
-                "📝 Registro", "📋 Visor Sol.", "🔍 Fallas", "🗓️ Plan", "✅ PMP", "📊 Resultados", "🚨 Alarmas", "📦 Repuestos", "🏭 Máquinas", "📋 Inspección"
-            ])
+            st.markdown("---")
+            st.markdown("**🔒 Control Maestro de Exportación de Datos (PDF / Excel / PNG / CSV)**")
+            st.caption(
+                "Si desmarcas **🏢 Demás deptos.**, ningún usuario fuera de Mantenimiento podrá descargar reportes PDF, Excel, "
+                "etiquetas QR, hojas de vida, comprobantes de inspección ni CSV/PNG de tablas y gráficas en todo el portal."
+            )
+            exh1, exh2, exh3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
+            exh1.markdown("<span style='font-size:13px; font-weight:700; color:#0f294a;'>📥 Permitir Exportaciones (PDF / Excel / PNG / CSV)</span>", unsafe_allow_html=True)
+            exp_glb_m = exh2.checkbox("Mant.", label_visibility="collapsed", key="mod_exp_glb_m")
+            exp_glb_o = exh3.checkbox("Otros", label_visibility="collapsed", key="mod_exp_glb_o")
+            if st.button(
+                "🚫 Bloquear TODAS las exportaciones (PDF / Excel / PNG) a Demás deptos. (1 clic)",
+                use_container_width=True,
+                key="btn_block_all_exports_otros",
+            ):
+                st.session_state["admin_mod_preset_req"] = {
+                    "permitir_exportaciones": {"mantenimiento": bool(exp_glb_m), "otros": False},
+                    "widgets": {
+                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": False}
+                        for wk in EXPORT_WIDGET_KEYS
+                    },
+                }
+                st.rerun()
+
+            st.markdown("---")
+            st.markdown("**2. Gráficos, Tablas, Secciones y Exportaciones por Pestaña** *(control fino completo — 17 pestañas)*")
+            st.caption(
+                "Selecciona cualquier pestaña del desplegable para activar o desactivar cada bloque interno y sus descargas. "
+                "Los cambios que marques al cambiar entre pestañas se conservan hasta pulsar **Guardar**."
+            )
+
+            def _fmt_tab_fino(idx_i):
+                t_key, t_items = WIDGETS_POR_PESTANA[idx_i]
+                t_lbl = ETIQUETAS_MENU.get(t_key, t_key)
+                nm_i = sum(1 for wk, _ in t_items if st.session_state.get(f"mod_w_{wk}_m", True))
+                no_i = sum(1 for wk, _ in t_items if st.session_state.get(f"mod_w_{wk}_o", True))
+                return f"{t_lbl}  —  Mant: {nm_i}/{len(t_items)} • Demás: {no_i}/{len(t_items)}"
+
+            sel_wt_idx = st.selectbox(
+                "Pestaña a configurar en detalle",
+                list(range(len(WIDGETS_POR_PESTANA))),
+                format_func=_fmt_tab_fino,
+                key="mod_fine_tab_sel",
+            )
+            tab_title_sel, items_w_sel = WIDGETS_POR_PESTANA[sel_wt_idx]
+            tab_on_m = nuevos_tabs[tab_title_sel]["mantenimiento"]
+            tab_on_o = nuevos_tabs[tab_title_sel]["otros"]
+
+            if not tab_on_m and not tab_on_o:
+                st.caption(f"🔒 La pestaña **{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}** está bloqueada para ambos grupos arriba.")
+
+            qb1, qb2, qb3 = st.columns([1.2, 1.2, 1.2])
+            if qb1.button("✅ Todo ON (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_on_o_{sel_wt_idx}"):
+                st.session_state["admin_mod_preset_req"] = {
+                    "widgets": {
+                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": (False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_o) else True)}
+                        for wk, _ in items_w_sel
+                    }
+                }
+                st.rerun()
+            if qb2.button("🙈 Todo OFF (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_off_o_{sel_wt_idx}"):
+                st.session_state["admin_mod_preset_req"] = {
+                    "widgets": {
+                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": False}
+                        for wk, _ in items_w_sel
+                    }
+                }
+                st.rerun()
+            if qb3.button("✅ Todo ON (Mant.)", use_container_width=True, disabled=not tab_on_m, key=f"btn_wt_all_on_m_{sel_wt_idx}"):
+                st.session_state["admin_mod_preset_req"] = {
+                    "widgets": {
+                        wk: {"mantenimiento": True, "otros": bool(st.session_state.get(f"mod_w_{wk}_o", True))}
+                        for wk, _ in items_w_sel
+                    }
+                }
+                st.rerun()
+
+            wh1, wh2, wh3 = st.columns([2.5, 1.0, 1.1])
+            wh1.caption("**Sección / Gráfico / Exportación**")
+            wh2.caption("**🔧 Mantenimiento**")
+            wh3.caption("**🏢 Demás deptos.**")
+            for wk, wlbl in items_w_sel:
+                es_exp_k = wk in EXPORT_WIDGET_KEYS
+                wr1, wr2, wr3 = st.columns([2.5, 1.0, 1.1], vertical_alignment="center")
+                tag_exp = " <span style='background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:999px; padding:1px 6px; font-size:10px; font-weight:700;'>EXPORT</span>" if es_exp_k else ""
+                wr1.markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>{tag_exp}", unsafe_allow_html=True)
+                wr2.checkbox("Mant.", disabled=(not tab_on_m) or (es_exp_k and not exp_glb_m), label_visibility="collapsed", key=f"mod_w_{wk}_m")
+                wr3.checkbox("Otros", disabled=(not tab_on_o) or (es_exp_k and not exp_glb_o), label_visibility="collapsed", key=f"mod_w_{wk}_o")
+
+            # Recolectar los 17 grupos desde session_state (preservando selecciones de todas las pestañas)
             nuevos_widgets = {}
-            for idx_wt, (tab_title, items_w) in enumerate(WIDGETS_POR_PESTANA):
-                with w_tabs_ui[idx_wt]:
-                    tab_on_m = nuevos_tabs[tab_title]["mantenimiento"]
-                    tab_on_o = nuevos_tabs[tab_title]["otros"]
-                    if not tab_on_m and not tab_on_o:
-                        st.caption(f"🔒 La pestaña **{tab_title}** está bloqueada para ambos grupos arriba.")
-                    wh1, wh2, wh3 = st.columns([2.5, 1.0, 1.1])
-                    wh1.caption("**Sección / Gráfico**")
-                    wh2.caption("**🔧 Mantenimiento**")
-                    wh3.caption("**🏢 Demás deptos.**")
-                    for wk, wlbl in items_w:
-                        wr1, wr2, wr3 = st.columns([2.5, 1.0, 1.1], vertical_alignment="center")
-                        wr1.markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>", unsafe_allow_html=True)
-                        wm = wr2.checkbox("Mant.", disabled=not tab_on_m, label_visibility="collapsed", key=f"mod_w_{wk}_m")
-                        wo = wr3.checkbox("Otros", disabled=not tab_on_o, label_visibility="collapsed", key=f"mod_w_{wk}_o")
-                        nuevos_widgets[wk] = {"mantenimiento": bool(wm), "otros": bool(wo)}
+            for _, items_w_all in WIDGETS_POR_PESTANA:
+                for wk, _ in items_w_all:
+                    es_exp_k = wk in EXPORT_WIDGET_KEYS
+                    wm_v = bool(st.session_state.get(f"mod_w_{wk}_m", True))
+                    wo_v = bool(st.session_state.get(f"mod_w_{wk}_o", False if es_exp_k else True))
+                    if es_exp_k:
+                        if not exp_glb_m:
+                            wm_v = False
+                        if not exp_glb_o:
+                            wo_v = False
+                    nuevos_widgets[wk] = {"mantenimiento": wm_v, "otros": wo_v}
 
             if st.button("💾 Guardar Configuración de Módulos y Gráficos", type="primary", use_container_width=True, key="btn_save_modulos_portal"):
                 if not any(v["mantenimiento"] for v in nuevos_tabs.values()):
@@ -3292,6 +3530,7 @@ def modal_historial_accesos():
                         "habilitar_ec_dose": bool(hab_ec_dose_chk),
                         "habilitar_ec_diff": bool(hab_ec_diff_chk),
                         "habilitar_control_sede": bool(hab_multi_sede_chk),
+                        "permitir_exportaciones": {"mantenimiento": bool(exp_glb_m), "otros": bool(exp_glb_o)},
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
                     }
@@ -3676,7 +3915,7 @@ def _cerrar_modal_ejemplos_prod():
 
 
 @st.dialog("📖 Formatos Aceptados para Cronograma de Producción", width="large", on_dismiss=_cerrar_modal_ejemplos_prod)
-def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None):
+def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None, allow_export=True):
     st.markdown(
         "El portal detecta **automáticamente** cualquiera de estos **2 formatos** en Excel (`.xlsx`) o CSV (`.csv`). "
         "El personal de Producción solo debe estructurar su archivo siguiendo una de estas dos plantillas para poder subirlo y cruzarlo con el Plan de Mantenimiento:"
@@ -3700,15 +3939,16 @@ def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None):
         * Si `Hora Inicio` / `Hora Fin` se dejan vacías, se bloquea la jornada completa (`08:00–17:00`). También se aceptan `AM` (`08:00–12:00`), `PM` (`13:00–17:00`) o formato `8:00 AM` / `5:00 PM`.
         * El cruce busca coincidencias por **Código**, luego por **Nombre de Equipo** y opcionalmente por **Sala completa**.
         """)
-        st.download_button(
-            f"📥 Descargar Plantilla Excel — Formato 1 ({mes_plan} {anio_plan})",
-            data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
-            file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            use_container_width=True,
-            key="dl_tpl_prod_f1_modal"
-        )
+        if allow_export:
+            st.download_button(
+                f"📥 Descargar Plantilla Excel — Formato 1 ({mes_plan} {anio_plan})",
+                data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
+                key="dl_tpl_prod_f1_modal"
+            )
 
     with tab_f2:
         st.markdown("**Ideal para llenar rápido a mano en Excel con vista mensual completa (similar al FOR-MAN-102).**")
@@ -3727,15 +3967,16 @@ def modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan=None):
         * **`PM`**: ocupado solo en la tarde (`13:00–17:00`), dejando la mañana libre (`08:00–12:00`).
         * **Rango horario exacto** (ej. `09:00-14:00`): bloquea únicamente esas horas.
         """)
-        st.download_button(
-            f"📥 Descargar Plantilla Excel — Formato 2 Matriz 1–31 ({mes_plan} {anio_plan})",
-            data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
-            file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            use_container_width=True,
-            key="dl_tpl_prod_f2_modal"
-        )
+        if allow_export:
+            st.download_button(
+                f"📥 Descargar Plantilla Excel — Formato 2 Matriz 1–31 ({mes_plan} {anio_plan})",
+                data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                use_container_width=True,
+                key="dl_tpl_prod_f2_modal"
+            )
 
     st.info(
         "⚙️ **Reglas del motor automático:** trabaja con **5 técnicos simultáneos** por defecto, prioriza horarios laborales "
@@ -6749,6 +6990,21 @@ def render_dashboard():
     cfg = db.get_config()
     permisos = get_permisos_portal(cfg)
     grupo_dept, tabs_perm, w_perm = resolver_permisos_usuario(permisos, user)
+    allow_export_global = bool(w_perm.get("_allow_export_global", True))
+    if not allow_export_global:
+        st.markdown("""
+        <style>
+            [data-testid="stElementToolbar"] button[title*="Download"],
+            [data-testid="stElementToolbar"] button[title*="Descargar"],
+            [data-testid="stElementToolbar"] button[aria-label*="Download"],
+            [data-testid="stElementToolbar"] button[aria-label*="Descargar"],
+            .modebar-btn[data-title*="Download"],
+            .modebar-btn[data-title*="Descargar"],
+            .modebar-btn[data-attr="toImage"] {
+                display: none !important;
+            }
+        </style>
+        """, unsafe_allow_html=True)
     iot_visible = _iot_visible_en_portal(permisos, user=user)
     base_areas = list(cfg["equiposPorArea"].keys())
     departamentos = cfg["departamentos"]
@@ -7009,10 +7265,11 @@ def render_dashboard():
                 if st.button(lbl_btn_admin, key="btn_sb_admin", use_container_width=True, help=hlp_btn_admin):
                     st.session_state["modal_activos_abierto"] = False
                     st.session_state["modal_accesos_abierto"] = True
-                if st.button("📊 Exportar Excel", key="btn_sb_excel", use_container_width=True, help="Centro de exportación integral (.xlsx + gráficos)"):
-                    st.session_state["modal_activos_abierto"] = False
-                    st.session_state["modal_accesos_abierto"] = False
-                    st.session_state["modal_excel_abierto"] = True
+                if allow_export_global:
+                    if st.button("📊 Exportar Excel", key="btn_sb_excel", use_container_width=True, help="Centro de exportación integral (.xlsx + gráficos)"):
+                        st.session_state["modal_activos_abierto"] = False
+                        st.session_state["modal_accesos_abierto"] = False
+                        st.session_state["modal_excel_abierto"] = True
 
                 if is_superadmin:
                     n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
@@ -7393,6 +7650,7 @@ def render_dashboard():
             db, logic, cfg=cfg, user=user, is_admin=is_admin,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
             tab_beta_key=SECCIONES_MENU[19],
+            allow_export_pdf=bool(w_perm.get("beta_exportar_pdf", True) and allow_export_global),
         )
     else:
         modulo_beta._inject_beta_wake_word_js(False)
@@ -7403,162 +7661,167 @@ def render_dashboard():
     # PESTAÑA 1: REGISTRO DE SOLICITUDES (CREAR + CERRAR + ACTIVAS)
     # ==========================================================
     if seccion_activa == SECCIONES_MENU[0]:
-        st.subheader("🟠 Crear Nueva Solicitud (Ticket)")
-        now = datetime.now()
-        anio_actual = str(now.year)
-        mes_actual = logic.NOMBRES_MESES[now.month - 1]
-        fecha_visual = now.strftime("%d/%m/%Y")
-        hora_visual = now.strftime("%I:%M %p").lstrip("0")
-        next_code = db.get_next_ticket_code()
+        ver_reg_crear = w_perm.get('reg_crear', True)
+        if not any([ver_reg_crear, w_perm.get('reg_cierre', True), w_perm.get('reg_activas', True)]):
+            st.info('🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.')
+        if ver_reg_crear:
+            st.subheader("🟠 Crear Nueva Solicitud (Ticket)")
+            now = datetime.now()
+            anio_actual = str(now.year)
+            mes_actual = logic.NOMBRES_MESES[now.month - 1]
+            fecha_visual = now.strftime("%d/%m/%Y")
+            hora_visual = now.strftime("%I:%M %p").lstrip("0")
+            next_code = db.get_next_ticket_code()
 
-        if st.session_state.pop("limpiar_registro_pendiente", False):
-            st.session_state["reg_area"] = ""
-            st.session_state["reg_sala"] = ""
-            st.session_state["reg_equipo"] = ""
-            st.session_state["reg_cod_eq"] = ""
-            st.session_state["reg_cod_emp"] = ""
-            st.session_state["reg_solicitante"] = ""
-            st.session_state["reg_origen"] = ""
-            st.session_state["reg_tipo_tarea"] = ""
-            st.session_state["reg_prioridad"] = "Media"
-            st.session_state.pop("reg_tec_asig", None)
-            st.session_state.pop("reg_tec_auto_sig", None)
-            st.session_state["reg_desc"] = ""
+            if st.session_state.pop("limpiar_registro_pendiente", False):
+                st.session_state["reg_area"] = ""
+                st.session_state["reg_sala"] = ""
+                st.session_state["reg_equipo"] = ""
+                st.session_state["reg_cod_eq"] = ""
+                st.session_state["reg_cod_emp"] = ""
+                st.session_state["reg_solicitante"] = ""
+                st.session_state["reg_origen"] = ""
+                st.session_state["reg_tipo_tarea"] = ""
+                st.session_state["reg_prioridad"] = "Media"
+                st.session_state.pop("reg_tec_asig", None)
+                st.session_state.pop("reg_tec_auto_sig", None)
+                st.session_state["reg_desc"] = ""
 
-        if st.session_state.get("registro_ticket_msg"):
-            st.success(st.session_state.pop("registro_ticket_msg"))
+            if st.session_state.get("registro_ticket_msg"):
+                st.success(st.session_state.pop("registro_ticket_msg"))
 
-        if st.session_state.get("qr_ticket_banner"):
-            st.info(st.session_state.pop("qr_ticket_banner"))
+            if st.session_state.get("qr_ticket_banner"):
+                st.info(st.session_state.pop("qr_ticket_banner"))
 
-        c_top1, c_top2, c_top3 = st.columns(3)
-        c_top1.text_input("Código Ticket (Auto)", value=next_code, disabled=True)
-        c_top2.text_input("Fecha de Ingreso", value=fecha_visual, disabled=True)
-        c_top3.text_input("Hora de Ingreso", value=hora_visual, disabled=True)
+            c_top1, c_top2, c_top3 = st.columns(3)
+            c_top1.text_input("Código Ticket (Auto)", value=next_code, disabled=True)
+            c_top2.text_input("Fecha de Ingreso", value=fecha_visual, disabled=True)
+            c_top3.text_input("Hora de Ingreso", value=hora_visual, disabled=True)
 
-        c_loc1, c_loc2, c_loc3, c_loc4 = st.columns(4)
-        sel_area = c_loc1.selectbox("Área *", [""] + base_areas, format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_area")
-        salas_disp = cfg["salasPorArea"].get(sel_area, []) if sel_area else []
-        sel_sala = c_loc2.selectbox("Sala / Ubicación *", [""] + salas_disp, disabled=not bool(sel_area), format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_sala")
+            c_loc1, c_loc2, c_loc3, c_loc4 = st.columns(4)
+            sel_area = c_loc1.selectbox("Área *", [""] + base_areas, format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_area")
+            salas_disp = cfg["salasPorArea"].get(sel_area, []) if sel_area else []
+            sel_sala = c_loc2.selectbox("Sala / Ubicación *", [""] + salas_disp, disabled=not bool(sel_area), format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_sala")
 
-        equipos_area = cfg["equiposPorArea"].get(sel_area, []) if sel_area else []
-        equipos_disp = [
-            e for e in equipos_area
-            if sel_sala and (e.get("sala") == sel_sala or not e.get("sala"))
-        ]
-        nombres_eq = [e["nombre"] for e in equipos_disp]
-        sel_equipo = c_loc3.selectbox(
-            "Equipo / Máquina",
-            [""] + nombres_eq,
-            disabled=not bool(sel_sala),
-            format_func=lambda x: "Seleccione..." if x == "" else x,
-            key="reg_equipo"
-        )
-
-        cod_auto = next((e["codigo"] for e in equipos_disp if e["nombre"] == sel_equipo), "")
-        st.session_state["reg_cod_eq"] = cod_auto
-        cod_equipo = c_loc4.text_input(
-            "Código del Equipo",
-            disabled=True,
-            placeholder="Autocompletado",
-            key="reg_cod_eq"
-        )
-
-        c_emp1, c_emp2, c_emp3, c_emp4 = st.columns(4)
-        cod_empleado = c_emp1.text_input("Cód. Empleado *", placeholder="Ej. EMP-123", key="reg_cod_emp")
-        solicitante = c_emp2.text_input("Solicitante *", placeholder="Ej. Juan Pérez", key="reg_solicitante")
-        origen = c_emp3.selectbox("Departamento *", [""] + departamentos, format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_origen")
-
-        tarea_disabled = (origen != "" and origen != "Mantenimiento")
-        tipo_tarea = c_emp4.selectbox(
-            "Tipo de Tarea",
-            ["", "Preventivo", "Correctivo", "Mejora"],
-            disabled=tarea_disabled,
-            format_func=lambda x: "Seleccione..." if x == "" else ("Mejora de Proceso" if x == "Mejora" else x),
-            key="reg_tipo_tarea"
-        )
-
-        # Prioridad + Técnico Asignado según rol (solo Administradores pueden elegir; demás usuarios = Automático)
-        if is_admin:
-            tecs_act_reg = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
-            sug_reg = db.sugerir_tecnico_ot(
-                area=sel_area, equipo=sel_equipo, sala=sel_sala, tipo_falla=tipo_tarea
+            equipos_area = cfg["equiposPorArea"].get(sel_area, []) if sel_area else []
+            equipos_disp = [
+                e for e in equipos_area
+                if sel_sala and (e.get("sala") == sel_sala or not e.get("sala"))
+            ]
+            nombres_eq = [e["nombre"] for e in equipos_disp]
+            sel_equipo = c_loc3.selectbox(
+                "Equipo / Máquina",
+                [""] + nombres_eq,
+                disabled=not bool(sel_sala),
+                format_func=lambda x: "Seleccione..." if x == "" else x,
+                key="reg_equipo"
             )
-            sug_tec_nom = sug_reg.get("tecnico", "")
-            sig_ctx = f"{sel_area}|{sel_sala}|{sel_equipo}|{tipo_tarea}"
-            if st.session_state.get("reg_tec_auto_sig") != sig_ctx:
-                st.session_state["reg_tec_auto_sig"] = sig_ctx
-                if sug_tec_nom in tecs_act_reg:
-                    st.session_state["reg_tec_asig"] = sug_tec_nom
-            opts_tec_reg = ["AUTO"] + tecs_act_reg
-            if st.session_state.get("reg_tec_asig") not in opts_tec_reg:
-                st.session_state["reg_tec_asig"] = sug_tec_nom if sug_tec_nom in opts_tec_reg else "AUTO"
 
-            c_pr1, c_pr2 = st.columns([1.0, 2.0])
-            sel_prioridad = c_pr1.selectbox(
-                "Prioridad *",
-                db.PRIORIDADES_TICKET,
-                index=2,
-                key="reg_prioridad"
-            )
-            sel_tec_asig = c_pr2.selectbox(
-                "👷 Técnico Asignado (Sugerido automáticamente — editable)",
-                opts_tec_reg,
-                format_func=lambda x: f"🤖 Automático ({sug_tec_nom or 'Mejor disponible'})" if x == "AUTO" else x,
-                key="reg_tec_asig"
-            )
-            if sug_tec_nom:
-                st.caption(f"🤖 **Sugerencia inteligente:** `{sug_tec_nom}` — {sug_reg.get('motivo', '')}")
-        else:
-            c_pr1, c_pr2 = st.columns([1.0, 2.0])
-            sel_prioridad = c_pr1.selectbox(
-                "Prioridad *",
-                db.PRIORIDADES_TICKET,
-                index=2,
-                key="reg_prioridad"
-            )
-            c_pr2.text_input(
-                "👷 Técnico Asignado",
-                value="🤖 Automático",
+            cod_auto = next((e["codigo"] for e in equipos_disp if e["nombre"] == sel_equipo), "")
+            st.session_state["reg_cod_eq"] = cod_auto
+            cod_equipo = c_loc4.text_input(
+                "Código del Equipo",
                 disabled=True,
-                help="El sistema asignará automáticamente al técnico disponible más adecuado según especialidad, turno y carga. Solo un Administrador puede reasignarlo.",
-                key="reg_tec_auto_readonly"
+                placeholder="Autocompletado",
+                key="reg_cod_eq"
             )
-            sel_tec_asig = "AUTO"
 
-        c_desc, c_btn = st.columns([4, 1], vertical_alignment="bottom")
-        descripcion = c_desc.text_input("Descripción Breve *", placeholder="Ej. El motor principal se detuvo repentinamente...", key="reg_desc")
+            c_emp1, c_emp2, c_emp3, c_emp4 = st.columns(4)
+            cod_empleado = c_emp1.text_input("Cód. Empleado *", placeholder="Ej. EMP-123", key="reg_cod_emp")
+            solicitante = c_emp2.text_input("Solicitante *", placeholder="Ej. Juan Pérez", key="reg_solicitante")
+            origen = c_emp3.selectbox("Departamento *", [""] + departamentos, format_func=lambda x: "Seleccione..." if x == "" else x, key="reg_origen")
 
-        if c_btn.button("➕ Registrar Ticket", type="primary", use_container_width=True):
-            if not sel_area or not sel_sala or not cod_empleado.strip() or not solicitante.strip() or not origen or not descripcion.strip():
-                st.error("Completa todos los campos obligatorios marcados con *.")
-            elif origen == "Mantenimiento" and not tipo_tarea:
-                st.error("Si el departamento es Mantenimiento, debes seleccionar el Tipo de Tarea.")
+            tarea_disabled = (origen != "" and origen != "Mantenimiento")
+            tipo_tarea = c_emp4.selectbox(
+                "Tipo de Tarea",
+                ["", "Preventivo", "Correctivo", "Mejora"],
+                disabled=tarea_disabled,
+                format_func=lambda x: "Seleccione..." if x == "" else ("Mejora de Proceso" if x == "Mejora" else x),
+                key="reg_tipo_tarea"
+            )
+
+            # Prioridad + Técnico Asignado según rol (solo Administradores pueden elegir; demás usuarios = Automático)
+            if is_admin:
+                tecs_act_reg = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
+                sug_reg = db.sugerir_tecnico_ot(
+                    area=sel_area, equipo=sel_equipo, sala=sel_sala, tipo_falla=tipo_tarea
+                )
+                sug_tec_nom = sug_reg.get("tecnico", "")
+                sig_ctx = f"{sel_area}|{sel_sala}|{sel_equipo}|{tipo_tarea}"
+                if st.session_state.get("reg_tec_auto_sig") != sig_ctx:
+                    st.session_state["reg_tec_auto_sig"] = sig_ctx
+                    if sug_tec_nom in tecs_act_reg:
+                        st.session_state["reg_tec_asig"] = sug_tec_nom
+                opts_tec_reg = ["AUTO"] + tecs_act_reg
+                if st.session_state.get("reg_tec_asig") not in opts_tec_reg:
+                    st.session_state["reg_tec_asig"] = sug_tec_nom if sug_tec_nom in opts_tec_reg else "AUTO"
+
+                c_pr1, c_pr2 = st.columns([1.0, 2.0])
+                sel_prioridad = c_pr1.selectbox(
+                    "Prioridad *",
+                    db.PRIORIDADES_TICKET,
+                    index=2,
+                    key="reg_prioridad"
+                )
+                sel_tec_asig = c_pr2.selectbox(
+                    "👷 Técnico Asignado (Sugerido automáticamente — editable)",
+                    opts_tec_reg,
+                    format_func=lambda x: f"🤖 Automático ({sug_tec_nom or 'Mejor disponible'})" if x == "AUTO" else x,
+                    key="reg_tec_asig"
+                )
+                if sug_tec_nom:
+                    st.caption(f"🤖 **Sugerencia inteligente:** `{sug_tec_nom}` — {sug_reg.get('motivo', '')}")
             else:
-                ok, msg = db.create_ticket({
-                    "codigo": next_code,
-                    "anio": anio_actual,
-                    "mes": mes_actual,
-                    "fechaVisual": fecha_visual,
-                    "horaVisual": hora_visual,
-                    "area": sel_area,
-                    "sala": sel_sala,
-                    "equipo": sel_equipo,
-                    "codigoEquipo": cod_equipo,
-                    "solicitante": solicitante.strip(),
-                    "codigoEmpleado": cod_empleado.strip(),
-                    "origen": origen,
-                    "tipoTarea": "" if tarea_disabled else tipo_tarea,
-                    "prioridad": sel_prioridad,
-                    "tecnicoAsignado": sel_tec_asig,
-                    "descripcion": descripcion.strip()
-                })
-                if ok:
-                    st.session_state.limpiar_registro_pendiente = True
-                    st.session_state.registro_ticket_msg = f"✅ {msg} ({next_code})"
-                    st.rerun()
+                c_pr1, c_pr2 = st.columns([1.0, 2.0])
+                sel_prioridad = c_pr1.selectbox(
+                    "Prioridad *",
+                    db.PRIORIDADES_TICKET,
+                    index=2,
+                    key="reg_prioridad"
+                )
+                c_pr2.text_input(
+                    "👷 Técnico Asignado",
+                    value="🤖 Automático",
+                    disabled=True,
+                    help="El sistema asignará automáticamente al técnico disponible más adecuado según especialidad, turno y carga. Solo un Administrador puede reasignarlo.",
+                    key="reg_tec_auto_readonly"
+                )
+                sel_tec_asig = "AUTO"
+
+            c_desc, c_btn = st.columns([4, 1], vertical_alignment="bottom")
+            descripcion = c_desc.text_input("Descripción Breve *", placeholder="Ej. El motor principal se detuvo repentinamente...", key="reg_desc")
+
+            if c_btn.button("➕ Registrar Ticket", type="primary", use_container_width=True):
+                if not sel_area or not sel_sala or not cod_empleado.strip() or not solicitante.strip() or not origen or not descripcion.strip():
+                    st.error("Completa todos los campos obligatorios marcados con *.")
+                elif origen == "Mantenimiento" and not tipo_tarea:
+                    st.error("Si el departamento es Mantenimiento, debes seleccionar el Tipo de Tarea.")
                 else:
-                    st.error(msg)
+                    ok, msg = db.create_ticket({
+                        "codigo": next_code,
+                        "anio": anio_actual,
+                        "mes": mes_actual,
+                        "fechaVisual": fecha_visual,
+                        "horaVisual": hora_visual,
+                        "area": sel_area,
+                        "sala": sel_sala,
+                        "equipo": sel_equipo,
+                        "codigoEquipo": cod_equipo,
+                        "solicitante": solicitante.strip(),
+                        "codigoEmpleado": cod_empleado.strip(),
+                        "origen": origen,
+                        "tipoTarea": "" if tarea_disabled else tipo_tarea,
+                        "prioridad": sel_prioridad,
+                        "tecnicoAsignado": sel_tec_asig,
+                        "descripcion": descripcion.strip()
+                    })
+                    if ok:
+                        st.session_state.limpiar_registro_pendiente = True
+                        st.session_state.registro_ticket_msg = f"✅ {msg} ({next_code})"
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
 
         if w_perm.get('reg_cierre', True):
             st.divider()
@@ -7832,7 +8095,7 @@ def render_dashboard():
                 ])
                 _render_tabla_industrial(df_act, center_cols=["Código", "Prioridad", "Fecha", "Hora"], max_height=380)
 
-                if is_admin:
+                if is_admin and w_perm.get("reg_reasignar", True):
                     tecs_act_r = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
                     with st.expander("🔄 Reasignación Rápida de Técnico / Prioridad (1 clic)", expanded=False):
                         rr1, rr2, rr3, rr4 = st.columns([1.1, 1.6, 1.0, 0.9], vertical_alignment="bottom")
@@ -7893,9 +8156,11 @@ def render_dashboard():
         ver_vs_kpis = w_perm.get("vs_kpis", True)
         ver_vs_gm = w_perm.get("vs_graf_mensual", True)
         ver_vs_ga = w_perm.get("vs_graf_area", True)
+        ver_vs_urg = w_perm.get("vs_urgentes", True)
+        ver_vs_ots = w_perm.get("vs_ots_tecnico", True)
         ver_vs_hist = w_perm.get("vs_historial", True)
 
-        if not any([ver_vs_kpis, ver_vs_gm, ver_vs_ga, ver_vs_hist]):
+        if not any([ver_vs_kpis, ver_vs_gm, ver_vs_ga, ver_vs_urg, ver_vs_ots, ver_vs_hist]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
         if ver_vs_kpis:
@@ -7938,28 +8203,30 @@ def render_dashboard():
             _render_graf_area_vs()
 
         # Bloques 1 y 2 (ancho completo, uno debajo del otro): Solicitudes Más Urgentes + OTs sin cerrar por técnico
-        _render_bloque_solicitudes_urgentes(
-            anio=anio_visor, mes=mes_visor, can_reassign=False, key_prefix="vs_urg"
-        )
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            ots_vs_data = db.get_ots_abiertas_por_tecnico(anio=anio_visor, mes=mes_visor)
-            df_ots_vs = pd.DataFrame(ots_vs_data) if ots_vs_data else pd.DataFrame()
-            if not df_ots_vs.empty and df_ots_vs["Total Sin Cerrar"].sum() > 0:
-                fig_ots_vs = charts.plot_ots_abiertas_por_tecnico(
-                    df_ots_vs,
-                    titulo=f"📌 OTs sin Cerrar por Técnico ({mes_visor} {anio_visor})"
-                )
-                if fig_ots_vs is not None:
-                    fig_ots_vs.update_layout(
-                        title=dict(y=0.96, yanchor="top"),
-                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
-                        margin=dict(t=64, b=36, l=20, r=95),
+        if ver_vs_urg:
+            _render_bloque_solicitudes_urgentes(
+                anio=anio_visor, mes=mes_visor, can_reassign=False, key_prefix="vs_urg"
+            )
+        if ver_vs_ots:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                ots_vs_data = db.get_ots_abiertas_por_tecnico(anio=anio_visor, mes=mes_visor)
+                df_ots_vs = pd.DataFrame(ots_vs_data) if ots_vs_data else pd.DataFrame()
+                if not df_ots_vs.empty and df_ots_vs["Total Sin Cerrar"].sum() > 0:
+                    fig_ots_vs = charts.plot_ots_abiertas_por_tecnico(
+                        df_ots_vs,
+                        titulo=f"📌 OTs sin Cerrar por Técnico ({mes_visor} {anio_visor})"
                     )
-                    st.plotly_chart(fig_ots_vs, use_container_width=True)
-            else:
-                st.markdown("**📌 OTs sin Cerrar por Técnico**")
-                st.success(f"🎉 Sin OTs abiertas ni PMs pendientes para **{mes_visor} {anio_visor}**.")
+                    if fig_ots_vs is not None:
+                        fig_ots_vs.update_layout(
+                            title=dict(y=0.96, yanchor="top"),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                            margin=dict(t=64, b=36, l=20, r=95),
+                        )
+                        st.plotly_chart(fig_ots_vs, use_container_width=True)
+                else:
+                    st.markdown("**📌 OTs sin Cerrar por Técnico**")
+                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes para **{mes_visor} {anio_visor}**.")
 
         if ver_vs_hist:
             st.subheader("🟢 Historial de Solicitudes Resueltas (Últimos Cierres)")
@@ -7982,6 +8249,8 @@ def render_dashboard():
 
         ver_af_vg = w_perm.get("af_var_global", True)
         ver_af_va = w_perm.get("af_var_area", True)
+        ver_af_hx = w_perm.get("af_horas_extras", True)
+        ver_af_rgt = w_perm.get("af_regimen_turnos", True)
         ver_af_top = w_perm.get("af_top_criticos", True)
         ver_af_dist = w_perm.get("af_dist_fallas", True)
         ver_af_reg = w_perm.get("af_registro", True)
@@ -8003,7 +8272,7 @@ def render_dashboard():
         na_global = sum(f["averias"] for f in fallas_filt)
         meta_global = db.get_meta_mttr("GLOBAL")
 
-        if not any([ver_af_vg, ver_af_va, ver_af_top, ver_af_dist, ver_af_reg]):
+        if not any([ver_af_vg, ver_af_va, ver_af_hx, ver_af_rgt, ver_af_top, ver_af_dist, ver_af_reg, w_perm.get("af_malos_actores", True)]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
         if ver_af_vg:
@@ -8036,7 +8305,7 @@ def render_dashboard():
             if is_admin and nueva_meta_a != meta_area:
                 db.set_meta_mttr(area_espec, nueva_meta_a)
 
-        if ver_af_vg or ver_af_va:
+        if ver_af_hx or ver_af_rgt:
             modulo_asistencia_extras.render_bloque_regimen_y_horas_extras(
                 db_module=db,
                 logic_module=logic,
@@ -8046,6 +8315,8 @@ def render_dashboard():
                 cfg=cfg,
                 is_admin=is_admin,
                 user=user,
+                show_horas_extras=ver_af_hx,
+                show_regimen=ver_af_rgt,
             )
 
         def _render_af_top_criticos():
@@ -8282,8 +8553,9 @@ def render_dashboard():
 
         if st.session_state.get("plan_feedback_msg"):
             st.success(st.session_state.pop("plan_feedback_msg"))
+        ver_pm_exp = bool(w_perm.get("pm_exportar", True) and allow_export_global)
         last_chk_id = st.session_state.get("last_checklist_exec_id")
-        if last_chk_id:
+        if last_chk_id and ver_pm_exp:
             chks_last = [x for x in db.get_checklist_ejecuciones(limite=10) if x["id"] == last_chk_id]
             if chks_last:
                 c_dl1, c_dl2 = st.columns([2.2, 0.8], vertical_alignment="center")
@@ -8317,11 +8589,12 @@ def render_dashboard():
                 st.session_state["modal_ejemplos_prod_abierto"] = True
 
             if st.session_state.get("modal_ejemplos_prod_abierto", False):
-                modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan)
+                modal_ejemplos_produccion(anio_plan, mes_plan, items_mes_plan, allow_export=ver_pm_exp)
 
         # --- PANEL 1 (ADMIN): IMPORTAR PROGRAMA ANUAL DESDE EXCEL / CSV (FOR-MAN-102) ---
         if is_admin:
-            with st.expander("📂 Cargar / Exportar Programa Anual de Mantenimiento (Excel / CSV — FOR-MAN-102)", expanded=(len(items_anio_all) == 0)):
+            if w_perm.get("pm_carga_anual", True):
+             with st.expander("📂 Cargar / Exportar Programa Anual de Mantenimiento (Excel / CSV — FOR-MAN-102)", expanded=(len(items_anio_all) == 0)):
                 st.caption(
                     "Adjunta tu cronograma anual con columnas de equipos y meses (ENE–DIC) usando códigos "
                     "**M** (Mensual), **B** (Bimensual), **T** (Trimestral), **S** (Semestral), **A** (Anual), **W** (Semanal) o combinados (ej. `M+A`, `T+A`). "
@@ -8329,21 +8602,22 @@ def render_dashboard():
                 )
 
                 dl_c1, dl_c2, dl_c3 = st.columns([1.35, 1.35, 1.0])
-                dl_c1.download_button(
-                    "📥 Descargar Plantilla Excel (FOR-MAN-102)",
-                    data=charts.build_plantilla_pmp_excel(anio_plan),
-                    file_name=f"Plantilla_Programa_PM_{anio_plan}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
-                )
-                dl_c2.download_button(
-                    f"📤 Exportar Plan {anio_plan} Actual (.xlsx)",
-                    data=charts.build_excel_plan_anual_actual(items_anio_all, anio_plan),
-                    file_name=f"Programa_Mantenimiento_{anio_plan}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    disabled=(len(items_anio_all) == 0),
-                    use_container_width=True
-                )
+                if ver_pm_exp:
+                    dl_c1.download_button(
+                        "📥 Descargar Plantilla Excel (FOR-MAN-102)",
+                        data=charts.build_plantilla_pmp_excel(anio_plan),
+                        file_name=f"Plantilla_Programa_PM_{anio_plan}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True
+                    )
+                    dl_c2.download_button(
+                        f"📤 Exportar Plan {anio_plan} Actual (.xlsx)",
+                        data=charts.build_excel_plan_anual_actual(items_anio_all, anio_plan),
+                        file_name=f"Programa_Mantenimiento_{anio_plan}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        disabled=(len(items_anio_all) == 0),
+                        use_container_width=True
+                    )
                 if dl_c3.button(
                     f"🗑️ Vaciar {anio_plan}",
                     disabled=(len(items_anio_all) == 0),
@@ -8471,22 +8745,23 @@ def render_dashboard():
                     if ap_b1.button("📖 Ver Ejemplos", use_container_width=True, key="btn_ejemplos_inside_sched"):
                         st.session_state["modal_ejemplos_prod_abierto"] = True
                         st.rerun()
-                    ap_b2.download_button(
-                        "📥 Plantilla 1 (Lista)",
-                        data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
-                        file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True,
-                        key="dl_prod_tpl1_panel"
-                    )
-                    ap_b3.download_button(
-                        "📥 Plantilla 2 (Matriz 1–31)",
-                        data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
-                        file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True,
-                        key="dl_prod_tpl2_panel"
-                    )
+                    if ver_pm_exp:
+                        ap_b2.download_button(
+                            "📥 Plantilla 1 (Lista)",
+                            data=charts.build_plantilla_produccion_lista_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                            file_name=f"Plantilla_Produccion_Lista_{mes_plan}_{anio_plan}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True,
+                            key="dl_prod_tpl1_panel"
+                        )
+                        ap_b3.download_button(
+                            "📥 Plantilla 2 (Matriz 1–31)",
+                            data=charts.build_plantilla_produccion_matriz_excel(anio_plan, mes_plan, equipos_muestra=items_mes_plan),
+                            file_name=f"Plantilla_Produccion_Matriz_{mes_plan}_{anio_plan}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True,
+                            key="dl_prod_tpl2_panel"
+                        )
                     if ap_b4.button(
                         "🗑️ Limpiar Fechas",
                         disabled=(n_ag_lv_cur + n_ag_fds_cur + n_sin_hueco_cur + len(bloqueos_prod_mes) == 0),
@@ -8680,7 +8955,8 @@ def render_dashboard():
                             st.rerun()
 
             # --- PANEL 3 (ADMIN): AGREGAR O REPROGRAMAR EQUIPO MANUALMENTE EN ESTE MES ---
-            with st.expander(f"➕ Agregar / Reprogramar Equipo Manualmente en {mes_plan} {anio_plan}", expanded=False):
+            if w_perm.get("pm_agregar_manual", True):
+             with st.expander(f"➕ Agregar / Reprogramar Equipo Manualmente en {mes_plan} {anio_plan}", expanded=False):
                 st.caption(
                     f"Usa esta opción si un equipo no estaba previsto en el archivo para **{mes_plan}** "
                     "(por ejemplo, si quedó pendiente el mes pasado y deseas añadirlo aquí para no dejarlo sin mantenimiento)."
@@ -8761,8 +9037,10 @@ def render_dashboard():
             r4.metric("Cumplimiento del Mes", f"{pct_mes}%", "PMP Mensual")
 
             # Bloque 3 y 4: Estado del Plan (Sin vencer vs Vencido) + Próximos 7 Días
-            _render_bloque_salud_plan_vencimiento(items_mes_plan, f"{mes_plan} {anio_plan}")
-            _render_bloque_proximos_7_dias()
+            if w_perm.get("pm_salud_vencimiento", True):
+                _render_bloque_salud_plan_vencimiento(items_mes_plan, f"{mes_plan} {anio_plan}")
+            if w_perm.get("pm_prox_7d", True):
+                _render_bloque_proximos_7_dias()
 
             # Resumen visual por tipo de frecuencia en el mes
             cnt_frec = {"M": 0, "B": 0, "T": 0, "S": 0, "A": 0, "W": 0}
@@ -8827,14 +9105,15 @@ def render_dashboard():
                     ["Todos"] + tecs_disp,
                     key="ag_filtro_tec"
                 )
-                ag_f3.download_button(
-                    f"📤 Exportar Agenda {mes_plan} {anio_plan} (.xlsx)",
-                    data=charts.build_excel_agenda_mensual(items_mes_plan, anio_plan, mes_plan),
-                    file_name=f"Agenda_Mantenimiento_{mes_plan}_{anio_plan}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
-                    key="dl_agenda_fechada_mes"
-                )
+                if ver_pm_exp:
+                    ag_f3.download_button(
+                        f"📤 Exportar Agenda {mes_plan} {anio_plan} (.xlsx)",
+                        data=charts.build_excel_agenda_mensual(items_mes_plan, anio_plan, mes_plan),
+                        file_name=f"Agenda_Mantenimiento_{mes_plan}_{anio_plan}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key="dl_agenda_fechada_mes"
+                    )
 
                 items_ag_vis = []
                 for it in items_mes_plan:
@@ -9032,7 +9311,7 @@ def render_dashboard():
 
         # --- SOLICITUDES PENDIENTES DE CAMBIO DE FECHA POR PRODUCCIÓN (APROBACIÓN 1 CLIC) ---
         sols_cambio_pend = db.get_solicitudes_cambio_pm(anio_plan, mes_plan, estado="Pendiente")
-        if sols_cambio_pend and is_admin:
+        if sols_cambio_pend and is_admin and w_perm.get("pm_solicitudes_cambio", True):
             with st.expander(f"📩 Solicitudes Pendientes de Producción para Mover Fecha ({len(sols_cambio_pend)})", expanded=True):
                 for sol_c in sols_cambio_pend:
                     st.markdown(_html_compact(f"""
@@ -9068,7 +9347,7 @@ def render_dashboard():
                         st.rerun()
 
         # --- BARRA DE AUTONOMÍA DEL PLAN: GENERAR OTs PREVENTIVAS + KITS PM FALTANTES ---
-        if is_admin and items_mes_plan:
+        if is_admin and items_mes_plan and w_perm.get("pm_auto_ots", True):
             ao1, ao2, ao3 = st.columns([1.3, 1.3, 1.4], vertical_alignment="center")
             if ao1.button("⚡ Generar OTs (Próximos 7 días)", use_container_width=True, key="btn_auto_ot_7d", help="Crea tickets preventivos abiertos para los PMs agendados en los próximos 7 días sin duplicar"):
                 res_ot = db.generar_ots_preventivas_desde_agenda(anio_plan, mes_plan, solo_proximos_7_dias=True, creado_por=user["name"])
@@ -9084,477 +9363,479 @@ def render_dashboard():
             else:
                 ao3.success("📦 Kits y repuestos PM del mes en orden")
 
-        st.subheader(f"🗓️ Equipos Programados por Área ({mes_plan} - {anio_plan})")
-        if not is_admin:
-            st.caption("🔒 Solo el administrador puede cargar el programa anual, agregar, reprogramar o eliminar equipos. Los realizados se actualizan al cerrar tickets preventivos.")
+        if w_perm.get("pm_lista_equipos", True):
+            st.subheader(f"🗓️ Equipos Programados por Área ({mes_plan} - {anio_plan})")
+            if not is_admin:
+                st.caption("🔒 Solo el administrador puede cargar el programa anual, agregar, reprogramar o eliminar equipos. Los realizados se actualizan al cerrar tickets preventivos.")
 
-        # Filtros rápidos del mes
-        flt1, flt2 = st.columns([1.2, 2.0])
-        filtro_tipo_pm = flt1.selectbox(
-            "Filtrar por tipo de mantenimiento",
-            ["Todos", "Mensual", "Bimensual", "Trimestral", "Semestral", "Anual", "Semanal", "Reprogramados", "Fin de semana", "Sin fecha"],
-            key="plan_filtro_tipo"
-        )
-        filtro_busq_pm_raw = flt2.text_input(
-            "Buscar equipo, código o ubicación",
-            placeholder="Ej. Caldera, EQU-MAN-030, Tableteadora...",
-            key="plan_filtro_busq"
-        ).strip()
-        filtro_busq_pm = filtro_busq_pm_raw.lower()
+            # Filtros rápidos del mes
+            flt1, flt2 = st.columns([1.2, 2.0])
+            filtro_tipo_pm = flt1.selectbox(
+                "Filtrar por tipo de mantenimiento",
+                ["Todos", "Mensual", "Bimensual", "Trimestral", "Semestral", "Anual", "Semanal", "Reprogramados", "Fin de semana", "Sin fecha"],
+                key="plan_filtro_tipo"
+            )
+            filtro_busq_pm_raw = flt2.text_input(
+                "Buscar equipo, código o ubicación",
+                placeholder="Ej. Caldera, EQU-MAN-030, Tableteadora...",
+                key="plan_filtro_busq"
+            ).strip()
+            filtro_busq_pm = filtro_busq_pm_raw.lower()
 
-        def _cumple_filtro_pm(it):
-            if filtro_tipo_pm == "Reprogramados" and it.get("origen") != "Reprogramado":
-                return False
-            elif filtro_tipo_pm == "Fin de semana" and int(it.get("es_fin_de_semana") or 0) != 1:
-                return False
-            elif filtro_tipo_pm == "Sin fecha" and bool((it.get("fecha_programada") or "").strip()):
-                return False
-            elif filtro_tipo_pm not in ("Todos", "Reprogramados", "Fin de semana", "Sin fecha") and filtro_tipo_pm.lower() not in (it.get("tipo_pm") or "").lower():
-                return False
-            if filtro_busq_pm:
-                blob = f"{it.get('codigo_equipo','')} {it.get('equipo','')} {it.get('sala','')} {it.get('marca','')} {it.get('observaciones','')} {it.get('fecha_programada','')} {it.get('tecnico_slot','')}".lower()
-                if filtro_busq_pm not in blob:
+            def _cumple_filtro_pm(it):
+                if filtro_tipo_pm == "Reprogramados" and it.get("origen") != "Reprogramado":
                     return False
-            return True
+                elif filtro_tipo_pm == "Fin de semana" and int(it.get("es_fin_de_semana") or 0) != 1:
+                    return False
+                elif filtro_tipo_pm == "Sin fecha" and bool((it.get("fecha_programada") or "").strip()):
+                    return False
+                elif filtro_tipo_pm not in ("Todos", "Reprogramados", "Fin de semana", "Sin fecha") and filtro_tipo_pm.lower() not in (it.get("tipo_pm") or "").lower():
+                    return False
+                if filtro_busq_pm:
+                    blob = f"{it.get('codigo_equipo','')} {it.get('equipo','')} {it.get('sala','')} {it.get('marca','')} {it.get('observaciones','')} {it.get('fecha_programada','')} {it.get('tecnico_slot','')}".lower()
+                    if filtro_busq_pm not in blob:
+                        return False
+                return True
 
-        # Construir lista completa de áreas a mostrar (catálogo + matriz + items importados)
-        areas_orden = list(base_areas)
-        for x in items_mes_mat:
-            if x["area"] not in areas_orden:
-                areas_orden.append(x["area"])
-        for it in items_mes_plan:
-            if it["area"] not in areas_orden:
-                areas_orden.append(it["area"])
+            # Construir lista completa de áreas a mostrar (catálogo + matriz + items importados)
+            areas_orden = list(base_areas)
+            for x in items_mes_mat:
+                if x["area"] not in areas_orden:
+                    areas_orden.append(x["area"])
+            for it in items_mes_plan:
+                if it["area"] not in areas_orden:
+                    areas_orden.append(it["area"])
 
-        hay_filtro_activo = (filtro_tipo_pm != "Todos" or bool(filtro_busq_pm))
-        mostradas = 0
+            hay_filtro_activo = (filtro_tipo_pm != "Todos" or bool(filtro_busq_pm))
+            mostradas = 0
 
-        for area_n in areas_orden:
-            mat_area = next((x for x in items_mes_mat if x["area"] == area_n), {})
-            items_area_all = [it for it in items_mes_plan if it["area"] == area_n]
-            items_area_vis = [it for it in items_area_all if _cumple_filtro_pm(it)]
+            for area_n in areas_orden:
+                mat_area = next((x for x in items_mes_mat if x["area"] == area_n), {})
+                items_area_all = [it for it in items_mes_plan if it["area"] == area_n]
+                items_area_vis = [it for it in items_area_all if _cumple_filtro_pm(it)]
 
-            if hay_filtro_activo and not items_area_vis:
-                continue
-            mostradas += 1
+                if hay_filtro_activo and not items_area_vis:
+                    continue
+                mostradas += 1
 
-            equipos_cat_area = cfg["equiposPorArea"].get(area_n, [])
-            max_eq = len(equipos_cat_area)
-            n_prog = len(items_area_all)
-            n_exec = sum(1 for it in items_area_all if it.get("estado") == "Ejecutado")
-            n_pend = max(0, n_prog - n_exec)
-            n_real_area = mat_area.get("prevRealizados", n_exec)
+                equipos_cat_area = cfg["equiposPorArea"].get(area_n, [])
+                max_eq = len(equipos_cat_area)
+                n_prog = len(items_area_all)
+                n_exec = sum(1 for it in items_area_all if it.get("estado") == "Ejecutado")
+                n_pend = max(0, n_prog - n_exec)
+                n_real_area = mat_area.get("prevRealizados", n_exec)
 
-            col_a, col_pp, col_pr, col_cr = st.columns([2.6, 0.85, 0.85, 0.85], vertical_alignment="center")
-            with col_a:
-                lbl_prog = "programado" if n_prog == 1 else "programados"
-                lbl_exec = "ejecutado" if n_exec == 1 else "ejecutados"
-                lbl_pend = "pendiente" if n_pend == 1 else "pendientes"
-                sub_info = (
-                    f"{max_eq} equipos en catálogo • {n_prog} {lbl_prog} ({n_exec} {lbl_exec} • {n_pend} {lbl_pend})"
-                    if n_prog > 0 else f"{max_eq} equipos en catálogo"
-                )
-                st.markdown(
-                    f"**{area_n}**  \n"
-                    f"<span style='font-size:12px;color:#64748b;'>{sub_info}</span>",
-                    unsafe_allow_html=True
-                )
-                partes_filtro = []
-                if filtro_tipo_pm != "Todos":
-                    partes_filtro.append(filtro_tipo_pm)
-                elif not filtro_busq_pm_raw:
-                    partes_filtro.append("Todos")
-                if filtro_busq_pm_raw:
-                    partes_filtro.append(f'"{filtro_busq_pm_raw}"')
-                etiqueta_filtro = " • ".join(partes_filtro)
-                exp_lbl = f"📋 Equipos programados en {mes_plan} — Filtro: {etiqueta_filtro} ({len(items_area_vis)} de {n_prog})"
-                with st.expander(exp_lbl, expanded=(hay_filtro_activo and len(items_area_vis) > 0)):
-                    if not items_area_vis:
-                        st.caption(f"No hay equipos programados para **{area_n}** en **{mes_plan} {anio_plan}**.")
-                    else:
-                        for idx_it, it in enumerate(items_area_vis):
-                            badges_pm = _badge_tipo_pm_html(it.get("tipo_pm"), it.get("codigo_frec"))
-                            es_exec = it.get("estado") == "Ejecutado"
-                            st_pill = (
-                                '<span style="background:#dcfce7; border:1px solid #86efac; color:#166534; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✅ Ejecutado</span>'
-                                if es_exec else
-                                '<span style="background:#fef9c3; border:1px solid #fde047; color:#854d0e; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⏳ Pendiente</span>'
-                            )
-                            orig = it.get("origen", "Archivo")
-                            orig_pill = ""
-                            if orig == "Reprogramado":
-                                orig_pill = '<span style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">🔄 Reprogramado</span>'
-                            elif orig == "Manual":
-                                orig_pill = '<span style="background:#eef2ff; border:1px solid #c7d2fe; color:#4338ca; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✍️ Manual</span>'
+                col_a, col_pp, col_pr, col_cr = st.columns([2.6, 0.85, 0.85, 0.85], vertical_alignment="center")
+                with col_a:
+                    lbl_prog = "programado" if n_prog == 1 else "programados"
+                    lbl_exec = "ejecutado" if n_exec == 1 else "ejecutados"
+                    lbl_pend = "pendiente" if n_pend == 1 else "pendientes"
+                    sub_info = (
+                        f"{max_eq} equipos en catálogo • {n_prog} {lbl_prog} ({n_exec} {lbl_exec} • {n_pend} {lbl_pend})"
+                        if n_prog > 0 else f"{max_eq} equipos en catálogo"
+                    )
+                    st.markdown(
+                        f"**{area_n}**  \n"
+                        f"<span style='font-size:12px;color:#64748b;'>{sub_info}</span>",
+                        unsafe_allow_html=True
+                    )
+                    partes_filtro = []
+                    if filtro_tipo_pm != "Todos":
+                        partes_filtro.append(filtro_tipo_pm)
+                    elif not filtro_busq_pm_raw:
+                        partes_filtro.append("Todos")
+                    if filtro_busq_pm_raw:
+                        partes_filtro.append(f'"{filtro_busq_pm_raw}"')
+                    etiqueta_filtro = " • ".join(partes_filtro)
+                    exp_lbl = f"📋 Equipos programados en {mes_plan} — Filtro: {etiqueta_filtro} ({len(items_area_vis)} de {n_prog})"
+                    with st.expander(exp_lbl, expanded=(hay_filtro_activo and len(items_area_vis) > 0)):
+                        if not items_area_vis:
+                            st.caption(f"No hay equipos programados para **{area_n}** en **{mes_plan} {anio_plan}**.")
+                        else:
+                            for idx_it, it in enumerate(items_area_vis):
+                                badges_pm = _badge_tipo_pm_html(it.get("tipo_pm"), it.get("codigo_frec"))
+                                es_exec = it.get("estado") == "Ejecutado"
+                                st_pill = (
+                                    '<span style="background:#dcfce7; border:1px solid #86efac; color:#166534; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✅ Ejecutado</span>'
+                                    if es_exec else
+                                    '<span style="background:#fef9c3; border:1px solid #fde047; color:#854d0e; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⏳ Pendiente</span>'
+                                )
+                                orig = it.get("origen", "Archivo")
+                                orig_pill = ""
+                                if orig == "Reprogramado":
+                                    orig_pill = '<span style="background:#e0f2fe; border:1px solid #7dd3fc; color:#0369a1; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">🔄 Reprogramado</span>'
+                                elif orig == "Manual":
+                                    orig_pill = '<span style="background:#eef2ff; border:1px solid #c7d2fe; color:#4338ca; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">✍️ Manual</span>'
 
-                            cod_txt = f"<code style='font-size:11.5px; color:#0369a1; background:#f0f9ff; padding:1px 6px; border-radius:5px;'>{html.escape(it['codigo_equipo'])}</code> " if it.get("codigo_equipo") else ""
-                            meta_parts = []
-                            if it.get("sala"):
-                                meta_parts.append(f"📍 {html.escape(it['sala'])}")
-                            if it.get("marca"):
-                                meta_parts.append(f"🏷️ {html.escape(it['marca'])}")
-                            if it.get("observaciones"):
-                                meta_parts.append(f"📝 {html.escape(it['observaciones'])}")
-                            meta_html = f"<div style='font-size:11.5px; color:#64748b; margin-top:4px;'>{' &nbsp;•&nbsp; '.join(meta_parts)}</div>" if meta_parts else ""
+                                cod_txt = f"<code style='font-size:11.5px; color:#0369a1; background:#f0f9ff; padding:1px 6px; border-radius:5px;'>{html.escape(it['codigo_equipo'])}</code> " if it.get("codigo_equipo") else ""
+                                meta_parts = []
+                                if it.get("sala"):
+                                    meta_parts.append(f"📍 {html.escape(it['sala'])}")
+                                if it.get("marca"):
+                                    meta_parts.append(f"🏷️ {html.escape(it['marca'])}")
+                                if it.get("observaciones"):
+                                    meta_parts.append(f"📝 {html.escape(it['observaciones'])}")
+                                meta_html = f"<div style='font-size:11.5px; color:#64748b; margin-top:4px;'>{' &nbsp;•&nbsp; '.join(meta_parts)}</div>" if meta_parts else ""
 
-                            f_prog_it = (it.get("fecha_programada") or "").strip()
-                            h_ini_it = (it.get("hora_inicio") or "").strip()
-                            h_fin_it = (it.get("hora_fin") or "").strip()
-                            tec_it = (it.get("tecnico_slot") or "").strip()
-                            es_fds_it = int(it.get("es_fin_de_semana") or 0) == 1
-                            est_ag_it = (it.get("estado_agenda") or "").strip()
+                                f_prog_it = (it.get("fecha_programada") or "").strip()
+                                h_ini_it = (it.get("hora_inicio") or "").strip()
+                                h_fin_it = (it.get("hora_fin") or "").strip()
+                                tec_it = (it.get("tecnico_slot") or "").strip()
+                                es_fds_it = int(it.get("es_fin_de_semana") or 0) == 1
+                                est_ag_it = (it.get("estado_agenda") or "").strip()
 
-                            if f_prog_it:
-                                f_corta = db.formatear_fecha_corta_es(f_prog_it)
-                                h_txt = f" • {h_ini_it}–{h_fin_it}" if (h_ini_it and h_fin_it) else ""
-                                t_txt = f" • {html.escape(tec_it)}" if tec_it else ""
-                                if es_fds_it:
-                                    agenda_pill = f'<span style="background:#fffbeb; border:1px solid #fcd34d; color:#b45309; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt} (Fin de semana){t_txt}</span>'
-                                else:
-                                    agenda_pill = f'<span style="background:#eff6ff; border:1px solid #93c5fd; color:#1d4ed8; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt}{t_txt}</span>'
-                            elif est_ag_it == "Sin disponibilidad":
-                                agenda_pill = '<span style="background:#fef2f2; border:1px solid #fca5a5; color:#b91c1c; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⚠️ Sin hueco disponible</span>'
-                            else:
-                                agenda_pill = '<span style="background:#f1f5f9; border:1px solid #cbd5e1; color:#64748b; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:600;">🗓️ Sin fecha</span>'
-
-                            borde_estado = "#16a34a" if es_exec else ("#f59e0b" if es_fds_it else "#eab308")
-                            card_item_html = _html_compact(f"""
-                            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid {borde_estado};
-                                        border-radius:10px; padding:10px 13px; margin-bottom:6px;">
-                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-                                    <div style="font-size:13.5px; font-weight:700; color:#0f172a;">
-                                        {cod_txt}{html.escape(it['equipo'])}
-                                    </div>
-                                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
-                                        {badges_pm} {orig_pill} {st_pill}
-                                    </div>
-                                </div>
-                                <div style="margin-top:5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
-                                    {agenda_pill}
-                                    <span style="background:#f0fdf4; border:1px solid #bbf7d0; color:#15803d; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:700;">🤝 {html.escape(it.get('estado_handover') or 'Programado')}</span>
-                                    {(f"<span style='background:#fef3c7; border:1px solid #fde68a; color:#92400e; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>⏱️ Espera Prod.: {it.get('espera_prod_hrs')}h</span>") if float(it.get('espera_prod_hrs') or 0) > 0 else ""}
-                                    {(f"<span style='background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>🔧 Real: {it.get('ejecucion_real_hrs')}h</span>") if float(it.get('ejecucion_real_hrs') or 0) > 0 else ""}
-                                </div>
-                                {meta_html}
-                            </div>
-                            """)
-                            st.markdown(card_item_html, unsafe_allow_html=True)
-
-                            if is_admin:
-                                cb_st, cb_dt, cb_mv, cb_del = st.columns([1.05, 0.85, 1.1, 0.9], gap="small")
-                                if es_exec:
-                                    if cb_st.button(
-                                        "⏳ Pendiente",
-                                        key=f"pm_btn_pend_{it['id']}",
-                                        help="Volver esta actividad a estado Pendiente (descuenta de Prev. Realizados)",
-                                        use_container_width=True
-                                    ):
-                                        db.update_plan_item_estado(it["id"], "Pendiente")
-                                        st.rerun()
-                                else:
-                                    if cb_st.button(
-                                        "✅ Ejecutado",
-                                        key=f"pm_btn_exec_{it['id']}",
-                                        help="Marcar actividad como Ejecutada (suma a Prev. Realizados)",
-                                        use_container_width=True
-                                    ):
-                                        db.update_plan_item_estado(it["id"], "Ejecutado")
-                                        st.rerun()
-
-                                edit_dt_key = f"pm_edit_dt_{it['id']}"
-                                if cb_dt.button(
-                                    "📅 Fecha",
-                                    key=f"pm_btn_fecha_{it['id']}",
-                                    help="Asignar o ajustar manualmente la fecha, horario y técnico",
-                                    use_container_width=True
-                                ):
-                                    st.session_state["pm_edit_fecha_id"] = None if st.session_state.get("pm_edit_fecha_id") == it["id"] else it["id"]
-                                    st.rerun()
-
-                                if cb_mv.button(
-                                    "⏭️ Reprogramar",
-                                    key=f"pm_btn_reprog_{it['id']}",
-                                    help="Mover / Reprogramar al mes siguiente (si no se pudo realizar este mes)",
-                                    use_container_width=True
-                                ):
-                                    ok_mv, msg_mv = db.reprogramar_plan_item_mes_siguiente(it["id"])
-                                    if ok_mv:
-                                        st.session_state["plan_feedback_msg"] = f"⏭️ {msg_mv}"
+                                if f_prog_it:
+                                    f_corta = db.formatear_fecha_corta_es(f_prog_it)
+                                    h_txt = f" • {h_ini_it}–{h_fin_it}" if (h_ini_it and h_fin_it) else ""
+                                    t_txt = f" • {html.escape(tec_it)}" if tec_it else ""
+                                    if es_fds_it:
+                                        agenda_pill = f'<span style="background:#fffbeb; border:1px solid #fcd34d; color:#b45309; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt} (Fin de semana){t_txt}</span>'
                                     else:
-                                        st.session_state["plan_error_msg"] = msg_mv
-                                    st.rerun()
+                                        agenda_pill = f'<span style="background:#eff6ff; border:1px solid #93c5fd; color:#1d4ed8; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">📅 {html.escape(f_corta)}{h_txt}{t_txt}</span>'
+                                elif est_ag_it == "Sin disponibilidad":
+                                    agenda_pill = '<span style="background:#fef2f2; border:1px solid #fca5a5; color:#b91c1c; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:700;">⚠️ Sin hueco disponible</span>'
+                                else:
+                                    agenda_pill = '<span style="background:#f1f5f9; border:1px solid #cbd5e1; color:#64748b; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:600;">🗓️ Sin fecha</span>'
 
-                                if cb_del.button(
-                                    "🗑️ Eliminar",
-                                    key=f"pm_btn_del_{it['id']}",
-                                    help=f"Eliminar de {mes_plan} {anio_plan}",
-                                    use_container_width=True
-                                ):
-                                    db.delete_plan_item(it["id"])
-                                    st.session_state["plan_feedback_msg"] = f"🗑️ '{it['equipo']}' eliminado de {mes_plan} {anio_plan}."
-                                    st.rerun()
+                                borde_estado = "#16a34a" if es_exec else ("#f59e0b" if es_fds_it else "#eab308")
+                                card_item_html = _html_compact(f"""
+                                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid {borde_estado};
+                                            border-radius:10px; padding:10px 13px; margin-bottom:6px;">
+                                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+                                        <div style="font-size:13.5px; font-weight:700; color:#0f172a;">
+                                            {cod_txt}{html.escape(it['equipo'])}
+                                        </div>
+                                        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
+                                            {badges_pm} {orig_pill} {st_pill}
+                                        </div>
+                                    </div>
+                                    <div style="margin-top:5px; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                                        {agenda_pill}
+                                        <span style="background:#f0fdf4; border:1px solid #bbf7d0; color:#15803d; padding:2px 9px; border-radius:999px; font-size:10.5px; font-weight:700;">🤝 {html.escape(it.get('estado_handover') or 'Programado')}</span>
+                                        {(f"<span style='background:#fef3c7; border:1px solid #fde68a; color:#92400e; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>⏱️ Espera Prod.: {it.get('espera_prod_hrs')}h</span>") if float(it.get('espera_prod_hrs') or 0) > 0 else ""}
+                                        {(f"<span style='background:#e0f2fe; border:1px solid #bae6fd; color:#0369a1; padding:2px 8px; border-radius:999px; font-size:10.5px; font-weight:700;'>🔧 Real: {it.get('ejecucion_real_hrs')}h</span>") if float(it.get('ejecucion_real_hrs') or 0) > 0 else ""}
+                                    </div>
+                                    {meta_html}
+                                </div>
+                                """)
+                                st.markdown(card_item_html, unsafe_allow_html=True)
 
-                                # Editor inline de fecha/hora: Fechas Disponibles Sugeridas + Ajuste Manual Libre
-                                if st.session_state.get("pm_edit_fecha_id") == it["id"]:
-                                    anio_i_ed = int(anio_plan)
-                                    mes_i_ed = db.mes_a_numero(mes_plan)
-                                    ult_d_ed = calendar.monthrange(anio_i_ed, mes_i_ed)[1]
-                                    d_min_ed = date(anio_i_ed, mes_i_ed, 1)
-                                    d_max_ed = date(anio_i_ed, mes_i_ed, ult_d_ed)
-                                    try:
-                                        d_def_ed = datetime.strptime(f_prog_it[:10], "%Y-%m-%d").date() if f_prog_it else d_min_ed
-                                        if d_def_ed < d_min_ed or d_def_ed > d_max_ed:
+                                if is_admin:
+                                    cb_st, cb_dt, cb_mv, cb_del = st.columns([1.05, 0.85, 1.1, 0.9], gap="small")
+                                    if es_exec:
+                                        if cb_st.button(
+                                            "⏳ Pendiente",
+                                            key=f"pm_btn_pend_{it['id']}",
+                                            help="Volver esta actividad a estado Pendiente (descuenta de Prev. Realizados)",
+                                            use_container_width=True
+                                        ):
+                                            db.update_plan_item_estado(it["id"], "Pendiente")
+                                            st.rerun()
+                                    else:
+                                        if cb_st.button(
+                                            "✅ Ejecutado",
+                                            key=f"pm_btn_exec_{it['id']}",
+                                            help="Marcar actividad como Ejecutada (suma a Prev. Realizados)",
+                                            use_container_width=True
+                                        ):
+                                            db.update_plan_item_estado(it["id"], "Ejecutado")
+                                            st.rerun()
+
+                                    edit_dt_key = f"pm_edit_dt_{it['id']}"
+                                    if cb_dt.button(
+                                        "📅 Fecha",
+                                        key=f"pm_btn_fecha_{it['id']}",
+                                        help="Asignar o ajustar manualmente la fecha, horario y técnico",
+                                        use_container_width=True
+                                    ):
+                                        st.session_state["pm_edit_fecha_id"] = None if st.session_state.get("pm_edit_fecha_id") == it["id"] else it["id"]
+                                        st.rerun()
+
+                                    if cb_mv.button(
+                                        "⏭️ Reprogramar",
+                                        key=f"pm_btn_reprog_{it['id']}",
+                                        help="Mover / Reprogramar al mes siguiente (si no se pudo realizar este mes)",
+                                        use_container_width=True
+                                    ):
+                                        ok_mv, msg_mv = db.reprogramar_plan_item_mes_siguiente(it["id"])
+                                        if ok_mv:
+                                            st.session_state["plan_feedback_msg"] = f"⏭️ {msg_mv}"
+                                        else:
+                                            st.session_state["plan_error_msg"] = msg_mv
+                                        st.rerun()
+
+                                    if cb_del.button(
+                                        "🗑️ Eliminar",
+                                        key=f"pm_btn_del_{it['id']}",
+                                        help=f"Eliminar de {mes_plan} {anio_plan}",
+                                        use_container_width=True
+                                    ):
+                                        db.delete_plan_item(it["id"])
+                                        st.session_state["plan_feedback_msg"] = f"🗑️ '{it['equipo']}' eliminado de {mes_plan} {anio_plan}."
+                                        st.rerun()
+
+                                    # Editor inline de fecha/hora: Fechas Disponibles Sugeridas + Ajuste Manual Libre
+                                    if st.session_state.get("pm_edit_fecha_id") == it["id"]:
+                                        anio_i_ed = int(anio_plan)
+                                        mes_i_ed = db.mes_a_numero(mes_plan)
+                                        ult_d_ed = calendar.monthrange(anio_i_ed, mes_i_ed)[1]
+                                        d_min_ed = date(anio_i_ed, mes_i_ed, 1)
+                                        d_max_ed = date(anio_i_ed, mes_i_ed, ult_d_ed)
+                                        try:
+                                            d_def_ed = datetime.strptime(f_prog_it[:10], "%Y-%m-%d").date() if f_prog_it else d_min_ed
+                                            if d_def_ed < d_min_ed or d_def_ed > d_max_ed:
+                                                d_def_ed = d_min_ed
+                                        except Exception:
                                             d_def_ed = d_min_ed
-                                    except Exception:
-                                        d_def_ed = d_min_ed
 
-                                    horas_opts_ed = [f"{h:02d}:00" for h in range(8, 18)]
-                                    idx_hi_ed = horas_opts_ed.index(h_ini_it) if h_ini_it in horas_opts_ed else 0
-                                    idx_hf_ed = horas_opts_ed.index(h_fin_it) if h_fin_it in horas_opts_ed else min(len(horas_opts_ed) - 1, idx_hi_ed + 2)
-                                    tecs_opts_ed = [f"Técnico {i}" for i in range(1, max(db.DEFAULT_TECNICOS_SIMULTANEOS, 10) + 1)]
-                                    idx_tc_ed = tecs_opts_ed.index(tec_it) if tec_it in tecs_opts_ed else 0
+                                        horas_opts_ed = [f"{h:02d}:00" for h in range(8, 18)]
+                                        idx_hi_ed = horas_opts_ed.index(h_ini_it) if h_ini_it in horas_opts_ed else 0
+                                        idx_hf_ed = horas_opts_ed.index(h_fin_it) if h_fin_it in horas_opts_ed else min(len(horas_opts_ed) - 1, idx_hi_ed + 2)
+                                        tecs_opts_ed = [f"Técnico {i}" for i in range(1, max(db.DEFAULT_TECNICOS_SIMULTANEOS, 10) + 1)]
+                                        idx_tc_ed = tecs_opts_ed.index(tec_it) if tec_it in tecs_opts_ed else 0
 
-                                    with st.container(border=True):
-                                        st.caption(f"📅 **Reubicación y Programación — {it['equipo']}** (L–V o Sáb/Dom 08:00–17:00)")
-                                        tab_disp_it, tab_man_it = st.tabs([
-                                            "✨ Fechas Disponibles (Mover por Urgencia)",
-                                            "🛠️ Ajuste Manual Libre"
-                                        ])
+                                        with st.container(border=True):
+                                            st.caption(f"📅 **Reubicación y Programación — {it['equipo']}** (L–V o Sáb/Dom 08:00–17:00)")
+                                            tab_disp_it, tab_man_it = st.tabs([
+                                                "✨ Fechas Disponibles (Mover por Urgencia)",
+                                                "🛠️ Ajuste Manual Libre"
+                                            ])
 
-                                        with tab_disp_it:
-                                            st.caption(
-                                                "El sistema muestra solo fechas y horarios **libres de Producción** con **técnico disponible**."
-                                            )
-                                            co1, co2 = st.columns(2)
-                                            excl_card = co1.checkbox(
-                                                "Excluir fecha actual (Producción necesita el equipo)",
-                                                value=bool(f_prog_it),
-                                                disabled=not bool(f_prog_it),
-                                                key=f"card_mov_excl_{it['id']}"
-                                            )
-                                            fds_card = co2.checkbox(
-                                                "Incluir Sáb/Dom (08:00–17:00)",
-                                                value=bool(st.session_state.get("sched_perm_fds", True)),
-                                                key=f"card_mov_fds_{it['id']}"
-                                            )
-
-                                            n_tecs_c = int(st.session_state.get("sched_num_tecs", db.DEFAULT_TECNICOS_SIMULTANEOS))
-                                            resp_alm_c = bool(st.session_state.get("sched_resp_alm", True))
-                                            bloq_sala_c = bool(st.session_state.get("sched_bloq_sala", False))
-
-                                            res_sl_card = db.get_slots_disponibles_plan_item(
-                                                item_id=it["id"],
-                                                num_tecnicos=n_tecs_c,
-                                                permitir_fines_semana=fds_card,
-                                                respetar_almuerzo=resp_alm_c,
-                                                bloquear_por_sala=bloq_sala_c,
-                                                excluir_fecha_actual=excl_card,
-                                            )
-                                            slots_card = res_sl_card.get("slots", [])
-
-                                            if not slots_card:
-                                                st.warning(
-                                                    "⚠️ No hay otras fechas libres este mes con estas reglas. "
-                                                    "Activa Sáb/Dom, usa **🛠️ Ajuste Manual Libre** o **⏭️ Reprogramar** al mes siguiente."
+                                            with tab_disp_it:
+                                                st.caption(
+                                                    "El sistema muestra solo fechas y horarios **libres de Producción** con **técnico disponible**."
                                                 )
-                                                if st.button("Cerrar", use_container_width=True, key=f"card_mov_close_empty_{it['id']}"):
-                                                    st.session_state["pm_edit_fecha_id"] = None
-                                                    st.rerun()
-                                            else:
-                                                mapa_sl_c = {s["label"]: s for s in slots_card}
-                                                sc1, sc2 = st.columns([2.1, 0.9])
-                                                sl_lbl_c = sc1.selectbox(
-                                                    f"Fechas disponibles ({res_sl_card['total_lv']} L–V • {res_sl_card['total_fds']} Sáb/Dom)",
-                                                    list(mapa_sl_c.keys()),
-                                                    key=f"card_mov_sl_{it['id']}"
-                                                )
-                                                sl_pick_c = mapa_sl_c[sl_lbl_c]
-                                                tec_pick_c = sc2.selectbox(
-                                                    "Técnico libre",
-                                                    sl_pick_c["tecnicos_libres"],
-                                                    index=0,
-                                                    key=f"card_mov_tec_{it['id']}"
-                                                )
-                                                motivo_c = st.text_input(
-                                                    "Motivo del cambio",
-                                                    value="Solicitud urgente de cliente (Producción)",
-                                                    key=f"card_mov_mot_{it['id']}"
-                                                )
-                                                bc1, bc2 = st.columns([1.3, 1.1])
-                                                bloq_ant_c = bc1.checkbox(
-                                                    f"📌 Bloquear {db.formatear_fecha_corta_es(f_prog_it)} para Producción" if f_prog_it else "📌 Bloquear fecha anterior",
+                                                co1, co2 = st.columns(2)
+                                                excl_card = co1.checkbox(
+                                                    "Excluir fecha actual (Producción necesita el equipo)",
                                                     value=bool(f_prog_it),
                                                     disabled=not bool(f_prog_it),
-                                                    key=f"card_mov_blq_{it['id']}"
+                                                    key=f"card_mov_excl_{it['id']}"
                                                 )
-                                                alc_blq_c = bc2.selectbox(
-                                                    "Alcance bloqueo",
-                                                    ["Todo el día (08:00–17:00)", "Solo franja anterior"],
-                                                    disabled=not (bloq_ant_c and bool(f_prog_it)),
-                                                    key=f"card_mov_alc_{it['id']}"
+                                                fds_card = co2.checkbox(
+                                                    "Incluir Sáb/Dom (08:00–17:00)",
+                                                    value=bool(st.session_state.get("sched_perm_fds", True)),
+                                                    key=f"card_mov_fds_{it['id']}"
                                                 )
 
-                                                bm1, bm2 = st.columns([1.5, 0.9])
-                                                if bm1.button(
-                                                    f"✅ Mover a {sl_pick_c['fecha_corta']} ({sl_pick_c['hora_inicio']}–{sl_pick_c['hora_fin']})",
-                                                    type="primary",
-                                                    use_container_width=True,
-                                                    key=f"card_mov_ok_{it['id']}"
-                                                ):
-                                                    ok_mc, msg_mc = db.mover_plan_item_a_slot_disponible(
-                                                        item_id=it["id"],
-                                                        nueva_fecha=sl_pick_c["fecha"],
-                                                        nueva_hora_ini=sl_pick_c["hora_inicio"],
-                                                        nueva_hora_fin=sl_pick_c["hora_fin"],
-                                                        nuevo_tecnico_slot=tec_pick_c,
-                                                        motivo=motivo_c,
-                                                        bloquear_fecha_anterior_prod=bool(bloq_ant_c and f_prog_it),
-                                                        bloqueo_dia_completo=(alc_blq_c.startswith("Todo")),
+                                                n_tecs_c = int(st.session_state.get("sched_num_tecs", db.DEFAULT_TECNICOS_SIMULTANEOS))
+                                                resp_alm_c = bool(st.session_state.get("sched_resp_alm", True))
+                                                bloq_sala_c = bool(st.session_state.get("sched_bloq_sala", False))
+
+                                                res_sl_card = db.get_slots_disponibles_plan_item(
+                                                    item_id=it["id"],
+                                                    num_tecnicos=n_tecs_c,
+                                                    permitir_fines_semana=fds_card,
+                                                    respetar_almuerzo=resp_alm_c,
+                                                    bloquear_por_sala=bloq_sala_c,
+                                                    excluir_fecha_actual=excl_card,
+                                                )
+                                                slots_card = res_sl_card.get("slots", [])
+
+                                                if not slots_card:
+                                                    st.warning(
+                                                        "⚠️ No hay otras fechas libres este mes con estas reglas. "
+                                                        "Activa Sáb/Dom, usa **🛠️ Ajuste Manual Libre** o **⏭️ Reprogramar** al mes siguiente."
                                                     )
-                                                    if ok_mc:
+                                                    if st.button("Cerrar", use_container_width=True, key=f"card_mov_close_empty_{it['id']}"):
                                                         st.session_state["pm_edit_fecha_id"] = None
-                                                        st.session_state["plan_feedback_msg"] = f"🔄 {msg_mc}"
+                                                        st.rerun()
+                                                else:
+                                                    mapa_sl_c = {s["label"]: s for s in slots_card}
+                                                    sc1, sc2 = st.columns([2.1, 0.9])
+                                                    sl_lbl_c = sc1.selectbox(
+                                                        f"Fechas disponibles ({res_sl_card['total_lv']} L–V • {res_sl_card['total_fds']} Sáb/Dom)",
+                                                        list(mapa_sl_c.keys()),
+                                                        key=f"card_mov_sl_{it['id']}"
+                                                    )
+                                                    sl_pick_c = mapa_sl_c[sl_lbl_c]
+                                                    tec_pick_c = sc2.selectbox(
+                                                        "Técnico libre",
+                                                        sl_pick_c["tecnicos_libres"],
+                                                        index=0,
+                                                        key=f"card_mov_tec_{it['id']}"
+                                                    )
+                                                    motivo_c = st.text_input(
+                                                        "Motivo del cambio",
+                                                        value="Solicitud urgente de cliente (Producción)",
+                                                        key=f"card_mov_mot_{it['id']}"
+                                                    )
+                                                    bc1, bc2 = st.columns([1.3, 1.1])
+                                                    bloq_ant_c = bc1.checkbox(
+                                                        f"📌 Bloquear {db.formatear_fecha_corta_es(f_prog_it)} para Producción" if f_prog_it else "📌 Bloquear fecha anterior",
+                                                        value=bool(f_prog_it),
+                                                        disabled=not bool(f_prog_it),
+                                                        key=f"card_mov_blq_{it['id']}"
+                                                    )
+                                                    alc_blq_c = bc2.selectbox(
+                                                        "Alcance bloqueo",
+                                                        ["Todo el día (08:00–17:00)", "Solo franja anterior"],
+                                                        disabled=not (bloq_ant_c and bool(f_prog_it)),
+                                                        key=f"card_mov_alc_{it['id']}"
+                                                    )
+
+                                                    bm1, bm2 = st.columns([1.5, 0.9])
+                                                    if bm1.button(
+                                                        f"✅ Mover a {sl_pick_c['fecha_corta']} ({sl_pick_c['hora_inicio']}–{sl_pick_c['hora_fin']})",
+                                                        type="primary",
+                                                        use_container_width=True,
+                                                        key=f"card_mov_ok_{it['id']}"
+                                                    ):
+                                                        ok_mc, msg_mc = db.mover_plan_item_a_slot_disponible(
+                                                            item_id=it["id"],
+                                                            nueva_fecha=sl_pick_c["fecha"],
+                                                            nueva_hora_ini=sl_pick_c["hora_inicio"],
+                                                            nueva_hora_fin=sl_pick_c["hora_fin"],
+                                                            nuevo_tecnico_slot=tec_pick_c,
+                                                            motivo=motivo_c,
+                                                            bloquear_fecha_anterior_prod=bool(bloq_ant_c and f_prog_it),
+                                                            bloqueo_dia_completo=(alc_blq_c.startswith("Todo")),
+                                                        )
+                                                        if ok_mc:
+                                                            st.session_state["pm_edit_fecha_id"] = None
+                                                            st.session_state["plan_feedback_msg"] = f"🔄 {msg_mc}"
+                                                            st.rerun()
+                                                        else:
+                                                            st.error(msg_mc)
+                                                    if bm2.button("Cancelar", use_container_width=True, key=f"card_mov_cn_{it['id']}"):
+                                                        st.session_state["pm_edit_fecha_id"] = None
+                                                        st.rerun()
+
+                                            with tab_man_it:
+                                                ed_c1, ed_c2, ed_c3, ed_c4 = st.columns([1.2, 0.9, 0.9, 1.0])
+                                                f_sel_ed = ed_c1.date_input("Fecha", value=d_def_ed, min_value=d_min_ed, max_value=d_max_ed, key=f"ed_dt_f_{it['id']}")
+                                                hi_sel_ed = ed_c2.selectbox("Inicio", horas_opts_ed[:-1], index=min(idx_hi_ed, len(horas_opts_ed) - 2), key=f"ed_dt_hi_{it['id']}")
+                                                hf_sel_ed = ed_c3.selectbox("Fin", horas_opts_ed[1:], index=max(0, idx_hf_ed - 1), key=f"ed_dt_hf_{it['id']}")
+                                                tc_sel_ed = ed_c4.selectbox("Técnico", tecs_opts_ed, index=idx_tc_ed, key=f"ed_dt_tc_{it['id']}")
+                                                nota_sel_ed = st.text_input("Nota (opcional)", value=it.get("nota_agenda") or "", key=f"ed_dt_nt_{it['id']}")
+
+                                                # Verificación instantánea de choque con Producción
+                                                f_iso_chk = f_sel_ed.strftime("%Y-%m-%d")
+                                                confl = db.verificar_conflicto_produccion(
+                                                    anio_plan, mes_plan, it, f_iso_chk, hi_sel_ed, hf_sel_ed,
+                                                    bloquear_por_sala=False, bloqueos_cache=bloqueos_prod_mes
+                                                )
+                                                if confl:
+                                                    st.warning(f"⚠️ **Choque con Producción detectado:** {' • '.join(confl)}")
+                                                elif f_sel_ed.weekday() >= 5:
+                                                    st.info("🟠 Fecha seleccionada en **Fin de semana (Sábado/Domingo)**.")
+
+                                                bt_s1, bt_s2, bt_s3 = st.columns([1.2, 1.0, 0.9])
+                                                if bt_s1.button("💾 Guardar Fecha", type="primary", use_container_width=True, key=f"ed_dt_sv_{it['id']}"):
+                                                    ok_dt, msg_dt = db.update_plan_item_agenda_manual(
+                                                        it["id"], f_iso_chk, hi_sel_ed, hf_sel_ed, tec_sel_ed, nota_sel_ed
+                                                    )
+                                                    if ok_dt:
+                                                        st.session_state["pm_edit_fecha_id"] = None
+                                                        st.session_state["plan_feedback_msg"] = f"📅 {msg_dt}"
                                                         st.rerun()
                                                     else:
-                                                        st.error(msg_mc)
-                                                if bm2.button("Cancelar", use_container_width=True, key=f"card_mov_cn_{it['id']}"):
+                                                        st.error(msg_dt)
+                                                if bt_s2.button("🧹 Quitar Fecha", use_container_width=True, key=f"ed_dt_clr_{it['id']}"):
+                                                    db.update_plan_item_agenda_manual(it["id"], "", "", "", limpiar=True)
+                                                    st.session_state["pm_edit_fecha_id"] = None
+                                                    st.rerun()
+                                                if bt_s3.button("Cancelar", use_container_width=True, key=f"ed_dt_cn_{it['id']}"):
                                                     st.session_state["pm_edit_fecha_id"] = None
                                                     st.rerun()
 
-                                        with tab_man_it:
-                                            ed_c1, ed_c2, ed_c3, ed_c4 = st.columns([1.2, 0.9, 0.9, 1.0])
-                                            f_sel_ed = ed_c1.date_input("Fecha", value=d_def_ed, min_value=d_min_ed, max_value=d_max_ed, key=f"ed_dt_f_{it['id']}")
-                                            hi_sel_ed = ed_c2.selectbox("Inicio", horas_opts_ed[:-1], index=min(idx_hi_ed, len(horas_opts_ed) - 2), key=f"ed_dt_hi_{it['id']}")
-                                            hf_sel_ed = ed_c3.selectbox("Fin", horas_opts_ed[1:], index=max(0, idx_hf_ed - 1), key=f"ed_dt_hf_{it['id']}")
-                                            tc_sel_ed = ed_c4.selectbox("Técnico", tecs_opts_ed, index=idx_tc_ed, key=f"ed_dt_tc_{it['id']}")
-                                            nota_sel_ed = st.text_input("Nota (opcional)", value=it.get("nota_agenda") or "", key=f"ed_dt_nt_{it['id']}")
+                                # Barra secundaria de Autonomía en tarjeta: Checklist Digital + Handover + Solicitud Cambio (Producción)
+                                au_c1, au_c2, au_c3 = st.columns([1.15, 1.15, 1.15], gap="small")
+                                if can_close_tickets:
+                                    if au_c1.button("📋 Checklist PM", key=f"pm_btn_chk_{it['id']}", help="Abrir checklist digital auditable con firma y descuento de repuestos", use_container_width=True):
+                                        st.session_state["pm_checklist_modal_item"] = it
+                                        st.rerun()
+                                else:
+                                    chks_it = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1) if ver_pm_exp else []
+                                    if chks_it and ver_pm_exp:
+                                        au_c1.download_button(
+                                            "📄 Comprobante PDF",
+                                            data=charts.build_pdf_comprobante_checklist(chks_it[0], it),
+                                            file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
+                                            mime="application/pdf",
+                                            use_container_width=True,
+                                            key=f"dl_chk_usr_{it['id']}"
+                                        )
 
-                                            # Verificación instantánea de choque con Producción
-                                            f_iso_chk = f_sel_ed.strftime("%Y-%m-%d")
-                                            confl = db.verificar_conflicto_produccion(
-                                                anio_plan, mes_plan, it, f_iso_chk, hi_sel_ed, hf_sel_ed,
-                                                bloquear_por_sala=False, bloqueos_cache=bloqueos_prod_mes
-                                            )
-                                            if confl:
-                                                st.warning(f"⚠️ **Choque con Producción detectado:** {' • '.join(confl)}")
-                                            elif f_sel_ed.weekday() >= 5:
-                                                st.info("🟠 Fecha seleccionada en **Fin de semana (Sábado/Domingo)**.")
-
-                                            bt_s1, bt_s2, bt_s3 = st.columns([1.2, 1.0, 0.9])
-                                            if bt_s1.button("💾 Guardar Fecha", type="primary", use_container_width=True, key=f"ed_dt_sv_{it['id']}"):
-                                                ok_dt, msg_dt = db.update_plan_item_agenda_manual(
-                                                    it["id"], f_iso_chk, hi_sel_ed, hf_sel_ed, tec_sel_ed, nota_sel_ed
-                                                )
-                                                if ok_dt:
-                                                    st.session_state["pm_edit_fecha_id"] = None
-                                                    st.session_state["plan_feedback_msg"] = f"📅 {msg_dt}"
-                                                    st.rerun()
-                                                else:
-                                                    st.error(msg_dt)
-                                            if bt_s2.button("🧹 Quitar Fecha", use_container_width=True, key=f"ed_dt_clr_{it['id']}"):
-                                                db.update_plan_item_agenda_manual(it["id"], "", "", "", limpiar=True)
-                                                st.session_state["pm_edit_fecha_id"] = None
-                                                st.rerun()
-                                            if bt_s3.button("Cancelar", use_container_width=True, key=f"ed_dt_cn_{it['id']}"):
-                                                st.session_state["pm_edit_fecha_id"] = None
-                                                st.rerun()
-
-                            # Barra secundaria de Autonomía en tarjeta: Checklist Digital + Handover + Solicitud Cambio (Producción)
-                            au_c1, au_c2, au_c3 = st.columns([1.15, 1.15, 1.15], gap="small")
-                            if can_close_tickets:
-                                if au_c1.button("📋 Checklist PM", key=f"pm_btn_chk_{it['id']}", help="Abrir checklist digital auditable con firma y descuento de repuestos", use_container_width=True):
-                                    st.session_state["pm_checklist_modal_item"] = it
+                                if au_c2.button("🤝 Handover", key=f"pm_btn_ho_{it['id']}", help="Registrar entrega/liberación entre Producción y Mantenimiento", use_container_width=True):
+                                    st.session_state["pm_handover_id"] = None if st.session_state.get("pm_handover_id") == it["id"] else it["id"]
                                     st.rerun()
-                            else:
-                                chks_it = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1)
-                                if chks_it:
-                                    au_c1.download_button(
-                                        "📄 Comprobante PDF",
-                                        data=charts.build_pdf_comprobante_checklist(chks_it[0], it),
-                                        file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
-                                        mime="application/pdf",
-                                        use_container_width=True,
-                                        key=f"dl_chk_usr_{it['id']}"
-                                    )
 
-                            if au_c2.button("🤝 Handover", key=f"pm_btn_ho_{it['id']}", help="Registrar entrega/liberación entre Producción y Mantenimiento", use_container_width=True):
-                                st.session_state["pm_handover_id"] = None if st.session_state.get("pm_handover_id") == it["id"] else it["id"]
-                                st.rerun()
+                                if not es_exec:
+                                    if au_c3.button("📩 Solicitar Cambio", key=f"pm_btn_solc_{it['id']}", help="Producción solicita mover esta fecha por pedido urgente de cliente", use_container_width=True):
+                                        st.session_state["pm_solcambio_id"] = None if st.session_state.get("pm_solcambio_id") == it["id"] else it["id"]
+                                        st.rerun()
+                                else:
+                                    chks_it_ad = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1) if ver_pm_exp else []
+                                    if chks_it_ad and can_close_tickets and ver_pm_exp:
+                                        au_c3.download_button(
+                                            "📄 Comprobante PDF",
+                                            data=charts.build_pdf_comprobante_checklist(chks_it_ad[0], it),
+                                            file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
+                                            mime="application/pdf",
+                                            use_container_width=True,
+                                            key=f"dl_chk_adm_{it['id']}"
+                                        )
 
-                            if not es_exec:
-                                if au_c3.button("📩 Solicitar Cambio", key=f"pm_btn_solc_{it['id']}", help="Producción solicita mover esta fecha por pedido urgente de cliente", use_container_width=True):
-                                    st.session_state["pm_solcambio_id"] = None if st.session_state.get("pm_solcambio_id") == it["id"] else it["id"]
-                                    st.rerun()
-                            else:
-                                chks_it_ad = db.get_checklist_ejecuciones(plan_item_id=it["id"], limite=1)
-                                if chks_it_ad and can_close_tickets:
-                                    au_c3.download_button(
-                                        "📄 Comprobante PDF",
-                                        data=charts.build_pdf_comprobante_checklist(chks_it_ad[0], it),
-                                        file_name=f"Comprobante_PM_{it.get('codigo_equipo') or it['id']}.pdf",
-                                        mime="application/pdf",
-                                        use_container_width=True,
-                                        key=f"dl_chk_adm_{it['id']}"
-                                    )
-
-                            # Panel inline de Handover Digital
-                            if st.session_state.get("pm_handover_id") == it["id"]:
-                                with st.container(border=True):
-                                    est_ho_cur = it.get("estado_handover") or "Programado"
-                                    st.caption(f"🤝 **Flujo Handover Producción ↔ Mantenimiento** — Estado actual: **{est_ho_cur}**")
-                                    ho1, ho2, ho3, ho4 = st.columns(4)
-                                    if ho1.button("📦 Entregado por Prod.", use_container_width=True, key=f"ho_s1_{it['id']}"):
-                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Entregado por Producción", user["name"])
-                                        st.session_state["pm_handover_id"] = None
-                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
-                                        st.rerun()
-                                    if ho2.button("🔒 LOTO / Interv.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s2_{it['id']}"):
-                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "LOTO / En intervención", user["name"])
-                                        st.session_state["pm_handover_id"] = None
-                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
-                                        st.rerun()
-                                    if ho3.button("🔓 Liberado a Prod.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s3_{it['id']}"):
-                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Liberado a Producción", user["name"])
-                                        st.session_state["pm_handover_id"] = None
-                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
-                                        st.rerun()
-                                    if ho4.button("✅ Verificado", use_container_width=True, key=f"ho_s4_{it['id']}"):
-                                        _, m_ho = db.actualizar_handover_plan_item(it["id"], "Verificado", user["name"])
-                                        st.session_state["pm_handover_id"] = None
-                                        st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
-                                        st.rerun()
-
-                            # Panel inline de Solicitud de Cambio de Fecha por Producción
-                            if st.session_state.get("pm_solcambio_id") == it["id"]:
-                                with st.container(border=True):
-                                    st.caption(f"📩 **Solicitar Cambio de Fecha a Mantenimiento — {it['equipo']}**")
-                                    mot_sc = st.text_input(
-                                        "Motivo / Pedido urgente del cliente *",
-                                        placeholder="Ej. Cliente XYZ adelantó entrega de lote prioritario para ese día",
-                                        key=f"inp_solc_{it['id']}"
-                                    )
-                                    scb1, scb2 = st.columns([1.4, 0.8])
-                                    if scb1.button("📨 Enviar Solicitud a Mantenimiento", type="primary", use_container_width=True, key=f"send_solc_{it['id']}"):
-                                        ok_sc, msg_sc = db.crear_solicitud_cambio_pm(it["id"], user["name"], user.get("departamento", ""), mot_sc)
-                                        if ok_sc:
-                                            st.session_state["pm_solcambio_id"] = None
-                                            st.session_state["plan_feedback_msg"] = f"📩 {msg_sc}"
+                                # Panel inline de Handover Digital
+                                if st.session_state.get("pm_handover_id") == it["id"]:
+                                    with st.container(border=True):
+                                        est_ho_cur = it.get("estado_handover") or "Programado"
+                                        st.caption(f"🤝 **Flujo Handover Producción ↔ Mantenimiento** — Estado actual: **{est_ho_cur}**")
+                                        ho1, ho2, ho3, ho4 = st.columns(4)
+                                        if ho1.button("📦 Entregado por Prod.", use_container_width=True, key=f"ho_s1_{it['id']}"):
+                                            _, m_ho = db.actualizar_handover_plan_item(it["id"], "Entregado por Producción", user["name"])
+                                            st.session_state["pm_handover_id"] = None
+                                            st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
                                             st.rerun()
-                                        else:
-                                            st.error(msg_sc)
-                                    if scb2.button("Cancelar", use_container_width=True, key=f"cn_solc_{it['id']}"):
-                                        st.session_state["pm_solcambio_id"] = None
-                                        st.rerun()
+                                        if ho2.button("🔒 LOTO / Interv.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s2_{it['id']}"):
+                                            _, m_ho = db.actualizar_handover_plan_item(it["id"], "LOTO / En intervención", user["name"])
+                                            st.session_state["pm_handover_id"] = None
+                                            st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                            st.rerun()
+                                        if ho3.button("🔓 Liberado a Prod.", disabled=not can_close_tickets, use_container_width=True, key=f"ho_s3_{it['id']}"):
+                                            _, m_ho = db.actualizar_handover_plan_item(it["id"], "Liberado a Producción", user["name"])
+                                            st.session_state["pm_handover_id"] = None
+                                            st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                            st.rerun()
+                                        if ho4.button("✅ Verificado", use_container_width=True, key=f"ho_s4_{it['id']}"):
+                                            _, m_ho = db.actualizar_handover_plan_item(it["id"], "Verificado", user["name"])
+                                            st.session_state["pm_handover_id"] = None
+                                            st.session_state["plan_feedback_msg"] = f"🤝 {m_ho}"
+                                            st.rerun()
 
-                            if idx_it < len(items_area_vis) - 1:
-                                st.markdown('<div style="height:6px; border-bottom:1px dashed #e2e8f0; margin-bottom:10px;"></div>', unsafe_allow_html=True)
+                                # Panel inline de Solicitud de Cambio de Fecha por Producción
+                                if st.session_state.get("pm_solcambio_id") == it["id"]:
+                                    with st.container(border=True):
+                                        st.caption(f"📩 **Solicitar Cambio de Fecha a Mantenimiento — {it['equipo']}**")
+                                        mot_sc = st.text_input(
+                                            "Motivo / Pedido urgente del cliente *",
+                                            placeholder="Ej. Cliente XYZ adelantó entrega de lote prioritario para ese día",
+                                            key=f"inp_solc_{it['id']}"
+                                        )
+                                        scb1, scb2 = st.columns([1.4, 0.8])
+                                        if scb1.button("📨 Enviar Solicitud a Mantenimiento", type="primary", use_container_width=True, key=f"send_solc_{it['id']}"):
+                                            ok_sc, msg_sc = db.crear_solicitud_cambio_pm(it["id"], user["name"], user.get("departamento", ""), mot_sc)
+                                            if ok_sc:
+                                                st.session_state["pm_solcambio_id"] = None
+                                                st.session_state["plan_feedback_msg"] = f"📩 {msg_sc}"
+                                                st.rerun()
+                                            else:
+                                                st.error(msg_sc)
+                                        if scb2.button("Cancelar", use_container_width=True, key=f"cn_solc_{it['id']}"):
+                                            st.session_state["pm_solcambio_id"] = None
+                                            st.rerun()
 
-            col_pp.metric("Prev. Prog.", n_prog)
-            col_pr.metric("Prev. Realizados", n_real_area)
-            col_cr.metric("Corr. Realizados", mat_area.get("corrRealizados", 0))
+                                if idx_it < len(items_area_vis) - 1:
+                                    st.markdown('<div style="height:6px; border-bottom:1px dashed #e2e8f0; margin-bottom:10px;"></div>', unsafe_allow_html=True)
 
-        if hay_filtro_activo and mostradas == 0:
-            st.info(f"No se encontraron equipos con el filtro aplicado en **{mes_plan} {anio_plan}**.")
+                col_pp.metric("Prev. Prog.", n_prog)
+                col_pr.metric("Prev. Realizados", n_real_area)
+                col_cr.metric("Corr. Realizados", mat_area.get("corrRealizados", 0))
+
+            if hay_filtro_activo and mostradas == 0:
+                st.info(f"No se encontraron equipos con el filtro aplicado en **{mes_plan} {anio_plan}**.")
+
 
         if st.session_state.get("pm_checklist_modal_item"):
             modal_checklist_pm(st.session_state["pm_checklist_modal_item"], user)
@@ -9567,15 +9848,17 @@ def render_dashboard():
         anios_pmp = db.get_anios_disponibles(matriz)
         anio_pmp = st.selectbox("Año de Evaluación PMP", anios_pmp, index=_idx_anio_actual(anios_pmp), key="pmp_anio")
 
+        ver_pmp_sal = w_perm.get("pmp_salud_plan", True)
         ver_pmp_g = w_perm.get("pmp_graf_global", True)
         ver_pmp_mc = w_perm.get("pmp_mapa_calor", True)
         ver_pmp_lin = w_perm.get("pmp_graf_lineas", True)
 
-        if not any([ver_pmp_g, ver_pmp_mc, ver_pmp_lin]):
+        if not any([ver_pmp_sal, ver_pmp_g, ver_pmp_mc, ver_pmp_lin]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
         # Bloque 3: Porcentaje del plan anual sin vencer vs vencido
-        _render_bloque_salud_plan_vencimiento(db.get_plan_items(anio_pmp), f"Plan Anual {anio_pmp}")
+        if ver_pmp_sal:
+            _render_bloque_salud_plan_vencimiento(db.get_plan_items(anio_pmp), f"Plan Anual {anio_pmp}")
 
         if ver_pmp_g:
             pmp_rows = []
@@ -9654,7 +9937,9 @@ def render_dashboard():
         ver_r_gest = w_perm.get("res_kpis_gest", True)
         ver_r_don = w_perm.get("res_donut", True)
         ver_r_des = w_perm.get("res_desempeno", True)
-        ver_r_pdf = w_perm.get("res_pdf_ejecutivo", True)
+        ver_r_urg = w_perm.get("res_urgentes", True)
+        ver_r_p7 = w_perm.get("res_prox_7d", True)
+        ver_r_pdf = bool(w_perm.get("res_pdf_ejecutivo", True) and allow_export_global)
 
         if ver_r_pdf:
             rp_b1, rp_b2 = st.columns([2.3, 1.3], vertical_alignment="center")
@@ -9706,7 +9991,7 @@ def render_dashboard():
                     key="dl_pdf_ejecutivo_res"
                 )
 
-        if not any([ver_r_conf, ver_r_gest, ver_r_don, ver_r_des, ver_r_pdf]):
+        if not any([ver_r_conf, ver_r_gest, ver_r_don, ver_r_des, ver_r_urg, ver_r_p7, ver_r_pdf]):
             st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
 
         if ver_r_conf:
@@ -9781,14 +10066,22 @@ def render_dashboard():
             else:
                 _render_res_desempeno()
 
-        st.divider()
-        res_b1, res_b2 = st.columns([1.05, 1.15])
-        with res_b1:
-            _render_bloque_solicitudes_urgentes(
-                anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
-            )
-        with res_b2:
-            _render_bloque_proximos_7_dias()
+        if ver_r_urg or ver_r_p7:
+            st.divider()
+            if ver_r_urg and ver_r_p7:
+                res_b1, res_b2 = st.columns([1.05, 1.15])
+                with res_b1:
+                    _render_bloque_solicitudes_urgentes(
+                        anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
+                    )
+                with res_b2:
+                    _render_bloque_proximos_7_dias()
+            elif ver_r_urg:
+                _render_bloque_solicitudes_urgentes(
+                    anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
+                )
+            else:
+                _render_bloque_proximos_7_dias()
 
     # ==========================================================
     # PESTAÑA 7: MONITORIZACIÓN EN TIEMPO REAL (BALIZA UNIVERSAL REV. 2.1 — DINÁMICA)
@@ -10007,14 +10300,15 @@ def render_dashboard():
                     st.rerun()
 
                 if es_baliza_demo:
-                    lbl_fault = "✅  Restaurar Operación Normal" if st.session_state.scada_falla_activa else "⚠  Simular Falla Crítica"
-                    if c_fault.button(lbl_fault, type="primary", use_container_width=True, key="btn_scada_fault"):
-                        st.session_state.scada_falla_activa = not st.session_state.scada_falla_activa
-                        db.simular_lectura_balizas(
-                            forzar_falla=st.session_state.scada_falla_activa,
-                            baliza_id_objetivo=sel_baliza_id
-                        )
-                        st.rerun()
+                    if w_perm.get("iot_simular", True):
+                        lbl_fault = "✅  Restaurar Operación Normal" if st.session_state.scada_falla_activa else "⚠  Simular Falla Crítica"
+                        if c_fault.button(lbl_fault, type="primary", use_container_width=True, key="btn_scada_fault"):
+                            st.session_state.scada_falla_activa = not st.session_state.scada_falla_activa
+                            db.simular_lectura_balizas(
+                                forzar_falla=st.session_state.scada_falla_activa,
+                                baliza_id_objetivo=sel_baliza_id
+                            )
+                            st.rerun()
                 else:
                     if c_fault.button("🔄  Leer Baliza Real", type="primary", use_container_width=True, key="btn_scada_fault", help="Consulta inmediatamente la última trama enviada por el ESP32-S3 a la base de datos"):
                         st.session_state.setdefault("scada_hist_cache", {}).pop(sel_baliza_id, None)
@@ -10298,7 +10592,7 @@ def render_dashboard():
                     # 9. Gráficas en Vivo adaptadas a los módulos activos
                     df_tel = pd.DataFrame(hist)
 
-                    if mods.get("electrico", True):
+                    if w_perm.get("iot_graficas", True) and mods.get("electrico", True):
                         with st.container(border=True):
                             sub_corr_live = (
                                 "Historial deslizante L1, L2, L3 — modo demo (cada 5 s)"
@@ -10325,7 +10619,7 @@ def render_dashboard():
 
                     tiene_ana = mods.get("analogico", False)
                     tiene_vib = mods.get("vibracion", True)
-                    if tiene_ana or tiene_vib:
+                    if w_perm.get("iot_graficas", True) and (tiene_ana or tiene_vib):
                         ai1_cfg = perfil_cfg["ai"]["ai1"]
                         fig_g2 = charts.plot_proceso_vs_vibracion_scada(df_tel, perfil_cfg)
                         if tiene_ana and tiene_vib:
@@ -10428,7 +10722,7 @@ def render_dashboard():
                             """), unsafe_allow_html=True)
 
                         with d_right:
-                            if st.button("＋  Crear Orden de Trabajo / Solicitud de Mantenimiento", type="primary", use_container_width=True, key="btn_scada_crear_ot"):
+                            if w_perm.get("iot_crear_ot", True) and st.button("＋  Crear Orden de Trabajo / Solicitud de Mantenimiento", type="primary", use_container_width=True, key="btn_scada_crear_ot"):
                                 st.session_state["scada_ot_payload"] = (item, perfil_cfg, mods, modo_hw_act)
                                 st.session_state["scada_ot_modal_open"] = True
                                 st.rerun(scope="app")
@@ -10704,13 +10998,17 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[8]:
         ver_a_rep = w_perm.get("auto_repuestos", True)
+        ver_rep_kits = w_perm.get("rep_kits_faltantes", True)
+        ver_rep_mov = w_perm.get("rep_movimientos_form", True)
+        ver_rep_hist = w_perm.get("rep_historial_movs", True)
+        ver_rep_exp = bool(w_perm.get("rep_exportar", True) and allow_export_global)
 
         if st.session_state.get("auto_feedback_msg"):
             st.success(st.session_state.pop("auto_feedback_msg"))
         if st.session_state.get("auto_error_msg"):
             st.error(st.session_state.pop("auto_error_msg"))
 
-        if not ver_a_rep:
+        if not any([ver_a_rep, ver_rep_kits, ver_rep_mov, ver_rep_hist]):
             st.info("🔒 Esta sección fue ocultada por el Administrador.")
         else:
             st.subheader("📦 Repuestos Críticos, Kits PM y Requisición")
@@ -10784,7 +11082,7 @@ def render_dashboard():
             )
 
             # Requisición Automática de Compra (Excel + PDF)
-            if reps_bajos:
+            if reps_bajos and ver_rep_exp:
                 st.warning(f"⚠️ **{len(reps_bajos)} repuesto(s) en stock mínimo o agotados.** Genera la Requisición Automática de Compra en un clic:")
                 rq1, rq2 = st.columns(2)
                 rq1.download_button(
@@ -10809,14 +11107,14 @@ def render_dashboard():
             cur_y_rep = str(datetime.now().year)
             cur_m_rep = logic.NOMBRES_MESES[datetime.now().month - 1]
             kits_m = db.verificar_kits_pm_proximos(cur_y_rep, cur_m_rep)
-            if kits_m:
+            if ver_rep_kits and kits_m:
                 with st.expander(f"⚠️ Kits PM con Repuestos Faltantes para {cur_m_rep} {cur_y_rep} ({len(kits_m)})", expanded=True):
                     df_km = pd.DataFrame(kits_m)[["fecha_programada", "equipo", "tipo_pm", "repuesto", "stock_actual", "stock_minimo", "estado"]]
                     df_km.columns = ["Fecha PM", "Equipo", "Tipo PM", "Repuesto Asociado", "Actual", "Mínimo", "Estado"]
                     _render_tabla_industrial(df_km, center_cols=["Fecha PM", "Tipo PM", "Actual", "Mínimo", "Estado"], max_height=220)
 
             # Tabla de Inventario
-            if repuestos_all:
+            if ver_a_rep and repuestos_all:
                 df_rep = pd.DataFrame([
                     {
                         "Código": r["codigo"], "Repuesto": r["nombre"], "Categoría": r["categoria"],
@@ -10829,7 +11127,7 @@ def render_dashboard():
                 _render_tabla_industrial(df_rep, center_cols=["Código", "Stock", "Mínimo", "Estado", "Costo ($)"], max_height=340)
 
             # Movimientos rápidos (Ingreso / Consumo)
-            if can_close_tickets and repuestos_all:
+            if ver_rep_mov and can_close_tickets and repuestos_all:
                 with st.expander("🔄 Registrar Ingreso (Compra) o Consumo Rápido", expanded=False):
                     map_r_mv = {f"{r['codigo']} — {r['nombre']} (Stock: {r['stock_actual']:g} {r['unidad']})": r for r in repuestos_all}
                     rm1, rm2, rm3, rm4 = st.columns([2.0, 0.9, 0.8, 1.3])
@@ -10847,7 +11145,7 @@ def render_dashboard():
                         st.rerun()
 
             # Alta de nuevo repuesto (Admin)
-            if is_admin:
+            if ver_rep_mov and is_admin:
                 with st.expander("➕ Agregar Nuevo Repuesto Crítico al Inventario", expanded=False):
                     nr1, nr2, nr3, nr4 = st.columns([1.0, 1.8, 1.1, 0.7])
                     n_cod = nr1.text_input("Código *", placeholder="Ej. REP-ROD-002", key="nr_cod")
@@ -10871,8 +11169,8 @@ def render_dashboard():
                         st.session_state["auto_feedback_msg" if ok_nr else "auto_error_msg"] = msg_nr
                         st.rerun()
 
-            movs_r = db.get_repuestos_movimientos(limite=30)
-            if movs_r:
+            movs_r = db.get_repuestos_movimientos(limite=30) if ver_rep_hist else []
+            if ver_rep_hist and movs_r:
                 with st.expander(f"📜 Historial Reciente de Movimientos ({len(movs_r)})", expanded=False):
                     df_mv = pd.DataFrame([
                         {"Fecha": m["fecha"], "Tipo": m["tipo"], "Código": m["codigo_repuesto"], "Repuesto": m["nombre_repuesto"],
@@ -10885,20 +11183,22 @@ def render_dashboard():
     # PESTAÑA 10: KPIs ÓSMOSIS BWT (kWh/m³, WCF Y FOULING RATE)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[9]:
-        modulo_kpi_osmosis.render_kpi_osmosis_tab(db)
+        with _bloquear_download_buttons_si(not allow_export_global):
+            modulo_kpi_osmosis.render_kpi_osmosis_tab(db)
 
     # ==========================================================
     # PESTAÑA 11: CONTROL QUÍMICO LAZO CERRADO (EC-HYDRO + EC-DOSE)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[10]:
-        modulo_hydro_dose.render_hydro_dose_tab(db)
+        with _bloquear_download_buttons_si(not allow_export_global):
+            modulo_hydro_dose.render_hydro_dose_tab(db)
 
     # ==========================================================
     # PESTAÑA 12: CONTROL DE PERSONAL DE MANTENIMIENTO (TÉCNICOS)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[11]:
         modulo_control_personal.render_control_personal_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, user=user
+            db, logic, charts_module=charts, is_admin=is_admin, user=user, w_perm=w_perm
         )
 
     # ==========================================================
@@ -10906,7 +11206,7 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[12]:
         modulo_control_costos.render_control_costos_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user, w_perm=w_perm
         )
 
     # ==========================================================
@@ -10917,7 +11217,7 @@ def render_dashboard():
             db, logic, charts_module=charts, is_admin=is_admin, is_superadmin=is_superadmin,
             can_edit=can_close_tickets, user=user,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-            show_qr_hv=w_perm.get("auto_qr", True),
+            show_qr_hv=w_perm.get("auto_qr", True), w_perm=w_perm,
         )
 
     # ==========================================================
@@ -10963,8 +11263,21 @@ def render_dashboard():
         mes_corto_h = mes_home[:3]
         areas_sede_home = set(db.get_areas_de_sede(sede_activa_sb, cfg)) if multi_sede_activo else None
 
+        ver_h_beta = w_perm.get("home_beta_strip", True)
+        ver_h_fich = w_perm.get("home_fichaje", True)
+        ver_h_kv = w_perm.get("home_kpis_vivo", True)
+        ver_h_kp = w_perm.get("home_kpis_pmp", True)
+        ver_h_urg = w_perm.get("home_urgentes", True)
+        ver_h_ots = w_perm.get("home_ots_tecnico", True)
+        ver_h_esc = w_perm.get("home_escalamiento", True)
+        ver_h_p7 = w_perm.get("home_prox_7d", True)
+        ver_h_guia = w_perm.get("home_guia", True)
+
+        if not any([ver_h_beta, ver_h_fich, ver_h_kv, ver_h_kp, ver_h_urg, ver_h_ots, ver_h_esc, ver_h_p7, ver_h_guia]):
+            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+
         # Franja interactiva rápida de BETA en Pantalla de Inicio (si está habilitada para este departamento)
-        if tabs_perm.get(SECCIONES_MENU[19], True):
+        if ver_h_beta and tabs_perm.get(SECCIONES_MENU[19], True):
             modulo_beta.render_beta_home_strip(
                 db, logic, cfg=cfg, user=user,
                 areas_filtro=areas_sede_home,
@@ -10972,134 +11285,142 @@ def render_dashboard():
             )
 
         # Cuadro compacto de Fichaje de Taller (RFID USB + PIN) — visible únicamente en sesiones autorizadas
-        modulo_asistencia_extras.render_widget_fichaje_taller(
-            db_module=db,
-            user=user,
-            cfg=cfg,
-            is_admin=is_admin,
-            modo_taller_on=modo_taller_on,
-        )
+        if ver_h_fich:
+            modulo_asistencia_extras.render_widget_fichaje_taller(
+                db_module=db,
+                user=user,
+                cfg=cfg,
+                is_admin=is_admin,
+                modo_taller_on=modo_taller_on,
+            )
 
         # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
-        abiertos_home = db.get_tickets("Abierto")
-        if areas_sede_home is not None:
-            abiertos_home = [t for t in abiertos_home if t.get("area") in areas_sede_home]
+        if ver_h_kv:
+            abiertos_home = db.get_tickets("Abierto")
+            if areas_sede_home is not None:
+                abiertos_home = [t for t in abiertos_home if t.get("area") in areas_sede_home]
 
-        alertas_act_home = db.get_alertas_automaticas_live(solo_activas=True, limite=150)
-        prox_7d_home = db.get_proximos_mantenimientos_semana(dias=7)
-        if areas_sede_home is not None:
-            prox_7d_home = [p for p in prox_7d_home if p.get("Área") in areas_sede_home]
+            alertas_act_home = db.get_alertas_automaticas_live(solo_activas=True, limite=150)
+            prox_7d_home = db.get_proximos_mantenimientos_semana(dias=7)
+            if areas_sede_home is not None:
+                prox_7d_home = [p for p in prox_7d_home if p.get("Área") in areas_sede_home]
 
-        reps_inv_home = db.get_repuestos_inventario()
-        reps_bajos_home = [r for r in reps_inv_home if r["stock_actual"] <= r["stock_minimo"]]
-        try:
-            herr_inv_home = db.get_herramientas_inventario()
-            herr_uso_home = sum(1 for h in herr_inv_home if h.get("estado") == "En Uso")
-        except Exception:
-            herr_uso_home = 0
+            reps_inv_home = db.get_repuestos_inventario()
+            reps_bajos_home = [r for r in reps_inv_home if r["stock_actual"] <= r["stock_minimo"]]
+            try:
+                herr_inv_home = db.get_herramientas_inventario()
+                herr_uso_home = sum(1 for h in herr_inv_home if h.get("estado") == "En Uso")
+            except Exception:
+                herr_uso_home = 0
 
-        hk1, hk2, hk3, hk4 = st.columns(4)
-        hk1.metric("🎫 OTs Abiertas", len(abiertos_home), "Pendientes de cierre")
-        hk2.metric("🚨 Alarmas Activas", len(alertas_act_home), "En Centro de Alarmas")
-        hk3.metric("📅 PMs Próx. 7 Días", len(prox_7d_home), f"Agenda {mes_corto_h} {anio_home}")
-        hk4.metric("📦 Stock Bajo / Taller", f"{len(reps_bajos_home)} rep.", f"{herr_uso_home} herramienta(s) en uso")
+            hk1, hk2, hk3, hk4 = st.columns(4)
+            hk1.metric("🎫 OTs Abiertas", len(abiertos_home), "Pendientes de cierre")
+            hk2.metric("🚨 Alarmas Activas", len(alertas_act_home), "En Centro de Alarmas")
+            hk3.metric("📅 PMs Próx. 7 Días", len(prox_7d_home), f"Agenda {mes_corto_h} {anio_home}")
+            hk4.metric("📦 Stock Bajo / Taller", f"{len(reps_bajos_home)} rep.", f"{herr_uso_home} herramienta(s) en uso")
 
         # --- FILA 1B: 4 TARJETAS DE CUMPLIMIENTO PREVENTIVO DEL MES ---
-        items_plan_h = db.get_plan_items(anio_home, mes=mes_home)
-        if areas_sede_home is not None:
-            items_plan_h = [it for it in items_plan_h if it.get("area") in areas_sede_home]
-        items_mat_h = matriz_home.get(anio_home, {}).get(mes_home, [])
-        if areas_sede_home is not None:
-            items_mat_h = [x for x in items_mat_h if x.get("area") in areas_sede_home]
+        if ver_h_kp:
+            items_plan_h = db.get_plan_items(anio_home, mes=mes_home)
+            if areas_sede_home is not None:
+                items_plan_h = [it for it in items_plan_h if it.get("area") in areas_sede_home]
+            items_mat_h = matriz_home.get(anio_home, {}).get(mes_home, [])
+            if areas_sede_home is not None:
+                items_mat_h = [x for x in items_mat_h if x.get("area") in areas_sede_home]
 
-        tot_pp_h = len(items_plan_h)
-        tot_pr_h = sum(x.get("prevRealizados", 0) for x in items_mat_h)
-        tot_cr_h = sum(x.get("corrRealizados", 0) for x in items_mat_h)
-        pct_mes_h = round((tot_pr_h / tot_pp_h) * 100, 1) if tot_pp_h > 0 else 0.0
+            tot_pp_h = len(items_plan_h)
+            tot_pr_h = sum(x.get("prevRealizados", 0) for x in items_mat_h)
+            tot_cr_h = sum(x.get("corrRealizados", 0) for x in items_mat_h)
+            pct_mes_h = round((tot_pr_h / tot_pp_h) * 100, 1) if tot_pp_h > 0 else 0.0
 
-        pk1, pk2, pk3, pk4 = st.columns(4)
-        pk1.metric("Prev. Programados", tot_pp_h, f"{mes_corto_h} {anio_home}")
-        pk2.metric("Preventivos Realizados", tot_pr_h, f"{mes_corto_h} {anio_home}")
-        pk3.metric("Correctivos Realizados", tot_cr_h, f"{mes_corto_h} {anio_home}")
-        pk4.metric("Cumplimiento del Mes", f"{pct_mes_h}%", "PMP Mensual")
+            pk1, pk2, pk3, pk4 = st.columns(4)
+            pk1.metric("Prev. Programados", tot_pp_h, f"{mes_corto_h} {anio_home}")
+            pk2.metric("Preventivos Realizados", tot_pr_h, f"{mes_corto_h} {anio_home}")
+            pk3.metric("Correctivos Realizados", tot_cr_h, f"{mes_corto_h} {anio_home}")
+            pk4.metric("Cumplimiento del Mes", f"{pct_mes_h}%", "PMP Mensual")
 
         # --- FILA 2: SOLICITUDES MÁS URGENTES + OTs SIN CERRAR POR TÉCNICO (ANCHO COMPLETO, UNO DEBAJO DEL OTRO) ---
-        _render_bloque_solicitudes_urgentes(
-            anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
-        )
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
-            df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
-            if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
-                fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
-                    df_ots_home,
-                    titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
-                )
-                if fig_ots_home is not None:
-                    fig_ots_home.update_layout(
-                        title=dict(y=0.96, yanchor="top"),
-                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
-                        margin=dict(t=64, b=36, l=20, r=95),
+        if ver_h_urg:
+            _render_bloque_solicitudes_urgentes(
+                anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
+            )
+        if ver_h_ots:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
+                df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
+                if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
+                    fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
+                        df_ots_home,
+                        titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
                     )
-                    st.plotly_chart(fig_ots_home, use_container_width=True)
-            else:
-                st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
-                st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
+                    if fig_ots_home is not None:
+                        fig_ots_home.update_layout(
+                            title=dict(y=0.96, yanchor="top"),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
+                            margin=dict(t=64, b=36, l=20, r=95),
+                        )
+                        st.plotly_chart(fig_ots_home, use_container_width=True)
+                else:
+                    st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
+                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
 
         # --- FILA 3: ESCALAMIENTO AUTOMÁTICO MTTR ---
-        meta_g_home = db.get_meta_mttr("GLOBAL")
-        escalados_home = db.detectar_escalamientos_mttr(horas_limite=meta_g_home)
-        if areas_sede_home is not None:
-            escalados_home = [e for e in escalados_home if e.get("area") in areas_sede_home]
+        if ver_h_esc:
+            meta_g_home = db.get_meta_mttr("GLOBAL")
+            escalados_home = db.detectar_escalamientos_mttr(horas_limite=meta_g_home)
+            if areas_sede_home is not None:
+                escalados_home = [e for e in escalados_home if e.get("area") in areas_sede_home]
 
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            st.markdown(f"### ⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_home} hrs)")
-            if escalados_home:
-                st.error(f"⚠️ **{len(escalados_home)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_home} hrs**:")
-                df_esc_home = pd.DataFrame(escalados_home)
-                df_esc_home.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
-                _render_tabla_industrial(df_esc_home, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
-                if is_admin:
-                    notif_cfg_h = cfg.get("notificaciones_cfg") or {}
-                    txt_esc_h = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
-                        f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
-                        for e in escalados_home
-                    )
-                    eh1, eh2 = st.columns(2)
-                    eh1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_h)}", use_container_width=True)
-                    if eh2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_home_tab"):
-                        ok_eh, msg_eh = db.enviar_correo_smtp(
-                            notif_cfg_h, notif_cfg_h.get("correo_supervision", ""),
-                            f"ESCALAMIENTO MTTR ({len(escalados_home)} tickets vencidos)", txt_esc_h
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                st.markdown(f"### ⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_home} hrs)")
+                if escalados_home:
+                    st.error(f"⚠️ **{len(escalados_home)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_home} hrs**:")
+                    df_esc_home = pd.DataFrame(escalados_home)
+                    df_esc_home.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
+                    _render_tabla_industrial(df_esc_home, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
+                    if is_admin:
+                        notif_cfg_h = cfg.get("notificaciones_cfg") or {}
+                        txt_esc_h = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
+                            f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
+                            for e in escalados_home
                         )
-                        if ok_eh:
-                            st.success(msg_eh)
-                        else:
-                            st.error(msg_eh)
-            else:
-                st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_home} hrs**.")
+                        eh1, eh2 = st.columns(2)
+                        eh1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_h)}", use_container_width=True)
+                        if eh2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_home_tab"):
+                            ok_eh, msg_eh = db.enviar_correo_smtp(
+                                notif_cfg_h, notif_cfg_h.get("correo_supervision", ""),
+                                f"ESCALAMIENTO MTTR ({len(escalados_home)} tickets vencidos)", txt_esc_h
+                            )
+                            if ok_eh:
+                                st.success(msg_eh)
+                            else:
+                                st.error(msg_eh)
+                else:
+                    st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_home} hrs**.")
 
         # --- FILA 4: PRÓXIMOS MANTENIMIENTOS — SIGUIENTES 7 DÍAS ---
-        _render_bloque_proximos_7_dias()
+        if ver_h_p7:
+            _render_bloque_proximos_7_dias()
 
         # --- FILA 5: GUÍA RÁPIDA COLAPSADA AL FINAL ---
-        with st.expander("📖 Guía rápida del portal por rol", expanded=False):
-            try:
-                modulo_guia_herramientas.render_empieza_aqui_tab(
-                    db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
-                    tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-                )
-            except Exception:
-                st.caption("Usa el menú lateral para registrar solicitudes, ejecutar inspecciones digitales, consultar el plan preventivo o revisar alarmas activas.")
+        if ver_h_guia:
+            with st.expander("📖 Guía rápida del portal por rol", expanded=False):
+                try:
+                    modulo_guia_herramientas.render_empieza_aqui_tab(
+                        db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
+                        tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+                    )
+                except Exception:
+                    st.caption("Usa el menú lateral para registrar solicitudes, ejecutar inspecciones digitales, consultar el plan preventivo o revisar alarmas activas.")
 
     # ==========================================================
     # PESTAÑA 16: CONTROL DE HERRAMIENTAS E INSTRUMENTOS
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[15]:
         modulo_guia_herramientas.render_control_herramientas_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user,
+            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets, user=user, w_perm=w_perm,
         )
 
     # ==========================================================
@@ -11107,17 +11428,19 @@ def render_dashboard():
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[16]:
         modulo_guia_herramientas.render_control_por_sede_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, user=user,
+            db, logic, charts_module=charts, is_admin=is_admin, user=user, w_perm=w_perm,
         )
 
     # ==========================================================
     # PESTAÑA 18: INSPECCIÓN DE EQUIPOS Y CHECKLISTS DIGITALES
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[17]:
-        modulo_inspeccion_equipos.render_inspeccion_equipos_tab(
-            db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets,
-            user=user, w_perm=w_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-        )
+        bloquear_pdf_insp = not bool(w_perm.get("insp_exportar_pdf", True) and allow_export_global)
+        with _bloquear_download_buttons_si(bloquear_pdf_insp):
+            modulo_inspeccion_equipos.render_inspeccion_equipos_tab(
+                db, logic, charts_module=charts, is_admin=is_admin, can_edit=can_close_tickets,
+                user=user, w_perm=w_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            )
 
     # ==========================================================
     # PESTAÑA 19: ALERTAS POR VOZ (POR DEPARTAMENTO Y CRÍTICOS)
@@ -11135,6 +11458,7 @@ def render_dashboard():
         modulo_beta.render_beta_tab(
             db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
             user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            w_perm=w_perm,
         )
 
 

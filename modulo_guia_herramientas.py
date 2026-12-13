@@ -207,7 +207,7 @@ def _estado_caja_badge(estado: str) -> str:
     return mapa.get(estado, estado)
 
 
-def _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act):
+def _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act, allow_export: bool = True):
     # Calcular estado de calibración por herramienta
     cal_venc = 0
     cal_prox = 0
@@ -348,7 +348,7 @@ def _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edi
                 for h in herr_filt
             ])
             st.dataframe(df_h, use_container_width=True, hide_index=True)
-            if charts_module is not None:
+            if allow_export and charts_module is not None:
                 st.download_button(
                     "📥 Exportar Inventario de Almacén a Excel (.xlsx)",
                     data=charts_module.build_excel_buffer(list(df_h.columns), df_h.values.tolist(), "Herramientas"),
@@ -456,7 +456,7 @@ def _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edi
             st.caption("Aún no se han registrado préstamos ni devoluciones de herramientas.")
 
 
-def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim):
+def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim, allow_export: bool = True):
     tecs_all = db_module.get_tecnicos_planta(solo_activos=False)
     if not tecs_all:
         st.info("Primero registra al menos un técnico en **👷 Control de Personal** o **➕ Activo/Área → 👷 Técnicos**.")
@@ -580,7 +580,7 @@ def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, use
             ])
             st.dataframe(df_c, use_container_width=True, hide_index=True)
 
-            if charts_module is not None:
+            if allow_export and charts_module is not None:
                 st.download_button(
                     f"📥 Exportar Caja de {tec_sel['nombre']} a Excel (.xlsx)",
                     data=charts_module.build_excel_buffer(list(df_c.columns), df_c.values.tolist(), "Caja_Fija"),
@@ -682,7 +682,9 @@ def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, use
                 "Descarga el listado completo con cláusula de custodia y bloques de firma. "
                 "Una vez firmada por el técnico y el supervisor, súbela en el paso 2."
             )
-            if items_caja and charts_module is not None:
+            if not allow_export:
+                st.caption("🔒 La exportación de Actas PDF está desactivada para tu departamento.")
+            elif items_caja and charts_module is not None:
                 pdf_acta_bytes = charts_module.build_pdf_acta_resguardo_herramientas(
                     tecnico_info=tec_sel,
                     items_caja=items_caja,
@@ -759,14 +761,15 @@ def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, use
                     f"• {acta_top_full['total_items']} herr. ({moneda_sim}{float(acta_top_full['valor_total']):,.2f})"
                     + (f"  \n_{acta_top_full['notas']}_" if acta_top_full.get("notas") else "")
                 )
-                vc2.download_button(
-                    f"⬇️ Descargar Firmada (v{acta_top_full['version_num']})",
-                    data=raw_bytes,
-                    file_name=acta_top_full["nombre_archivo"],
-                    mime=acta_top_full.get("mime_type") or "application/pdf",
-                    use_container_width=True,
-                    key=f"dl_signed_top_{acta_top_full['id']}",
-                )
+                if allow_export:
+                    vc2.download_button(
+                        f"⬇️ Descargar Firmada (v{acta_top_full['version_num']})",
+                        data=raw_bytes,
+                        file_name=acta_top_full["nombre_archivo"],
+                        mime=acta_top_full.get("mime_type") or "application/pdf",
+                        use_container_width=True,
+                        key=f"dl_signed_top_{acta_top_full['id']}",
+                    )
                 if str(acta_top_full.get("mime_type") or "").startswith("image/"):
                     with st.expander("🖼️ Ver vista previa del documento firmado", expanded=False):
                         st.image(raw_bytes, caption=f"Acta firmada v{acta_top_full['version_num']} — {tec_sel['nombre']}", use_container_width=True)
@@ -780,7 +783,7 @@ def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, use
                             f"• **v{ac_old['version_num']}** — `{ac_old['nombre_archivo']}` ({ac_old['fecha_subida']}) "
                             f"• {ac_old['total_items']} herr. • {moneda_sim}{ac_old['valor_total']:,.2f}"
                         )
-                        if ac_full and ac_full.get("contenido_b64"):
+                        if allow_export and ac_full and ac_full.get("contenido_b64"):
                             oc2.download_button(
                                 "⬇️ Descargar",
                                 data=base64.b64decode(ac_full["contenido_b64"]),
@@ -794,7 +797,7 @@ def _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, use
                             st.rerun()
 
 
-def _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim):
+def _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim, allow_export: bool = True):
     tecs_all = db_module.get_tecnicos_planta(solo_activos=False)
     if not tecs_all:
         st.info("No hay técnicos registrados todavía.")
@@ -917,7 +920,7 @@ def _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, h
             ])
             st.dataframe(df_aq, use_container_width=True, hide_index=True)
 
-            if charts_module is not None:
+            if allow_export and charts_module is not None:
                 st.download_button(
                     "📥 Exportar Historial de Arqueos a Excel (.xlsx)",
                     data=charts_module.build_excel_buffer(list(df_aq.columns), df_aq.values.tolist(), "Arqueos_Herramientas"),
@@ -949,7 +952,7 @@ def _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, h
                             for d in a_rec["detalle"]
                         ])
                         st.dataframe(df_det, use_container_width=True, hide_index=True)
-                    if charts_module is not None:
+                    if allow_export and charts_module is not None:
                         pdf_aq = charts_module.build_pdf_arqueo_herramientas(
                             a_rec,
                             tecnico_info=tecs_map.get(int(a_rec["tecnico_id"])),
@@ -974,13 +977,30 @@ def render_control_herramientas_tab(
     is_admin: bool = False,
     can_edit: bool = False,
     user: dict | None = None,
+    w_perm: dict | None = None,
 ) -> None:
     st.subheader("🧰 Control de Herramientas e Instrumentos de Taller")
+    wp = w_perm or {}
+    ver_ch_alm = wp.get("ch_almacen", True)
+    ver_ch_caj = wp.get("ch_cajas", True)
+    ver_ch_arq = wp.get("ch_arqueos", True)
+    ver_ch_exp = wp.get("ch_exportar", True) and wp.get("_allow_export_global", True)
 
     if st.session_state.get("ch_feedback_msg"):
         st.success(st.session_state.pop("ch_feedback_msg"))
     if st.session_state.get("ch_error_msg"):
         st.error(st.session_state.pop("ch_error_msg"))
+
+    ch_defs = []
+    if ver_ch_alm:
+        ch_defs.append(("alm", "🏬 Almacén y Préstamos Temporales"))
+    if ver_ch_caj:
+        ch_defs.append(("cajas", "🧰 Cajas Fijas por Técnico y Actas"))
+    if ver_ch_arq:
+        ch_defs.append(("arq", "📋 Arqueos Periódicos (Auditoría)"))
+    if not ch_defs:
+        st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        return
 
     hoy = date.today()
     herr_all = db_module.get_herramientas_inventario()
@@ -988,20 +1008,20 @@ def render_control_herramientas_tab(
     pres_cur = db_module.get_presupuesto_anio(str(hoy.year))
     moneda_sim = pres_cur.get("simbolo") or "$"
 
-    tab_alm, tab_cajas, tab_arq = st.tabs([
-        "🏬 Almacén y Préstamos Temporales",
-        "🧰 Cajas Fijas por Técnico y Actas",
-        "📋 Arqueos Periódicos (Auditoría)",
-    ])
+    ch_objs = st.tabs([lbl for _, lbl in ch_defs])
+    ch_tmap = {k: obj for (k, _), obj in zip(ch_defs, ch_objs)}
 
-    with tab_alm:
-        _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act)
+    if "alm" in ch_tmap:
+        with ch_tmap["alm"]:
+            _render_subtab_almacen_prestamos(db_module, charts_module, is_admin, can_edit, user, hoy, herr_all, tecs_act, allow_export=ver_ch_exp)
 
-    with tab_cajas:
-        _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim)
+    if "cajas" in ch_tmap:
+        with ch_tmap["cajas"]:
+            _render_subtab_cajas_fijas(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim, allow_export=ver_ch_exp)
 
-    with tab_arq:
-        _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim)
+    if "arq" in ch_tmap:
+        with ch_tmap["arq"]:
+            _render_subtab_arqueos(db_module, charts_module, is_admin, can_edit, user, hoy, moneda_sim, allow_export=ver_ch_exp)
 
 
 # ==============================================================================
@@ -1014,8 +1034,16 @@ def render_control_por_sede_tab(
     charts_module=None,
     is_admin: bool = False,
     user: dict | None = None,
+    w_perm: dict | None = None,
 ) -> None:
     st.subheader("🏢 Control por Sede — Panel Ejecutivo Multi-Planta")
+    wp = w_perm or {}
+    ver_cs_kg = wp.get("cs_kpis_graficas", True)
+    ver_cs_tbl = wp.get("cs_tabla_areas", True)
+    ver_cs_exp = wp.get("cs_exportar", True) and wp.get("_allow_export_global", True)
+    if not any([ver_cs_kg, ver_cs_tbl]):
+        st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
+        return
 
     cfg = db_module.get_config()
     sedes, sede_por_area = db_module.get_sedes_config(cfg)
@@ -1088,144 +1116,147 @@ def render_control_por_sede_tab(
             "_areas_list": areas_s,
         })
 
-    # KPIs Consolidados Multi-Sede
-    tot_eq_all = sum(x["Equipos"] for x in filas_sede)
-    prom_disp = round(sum(x["Disponibilidad (%)"] for x in filas_sede) / len(filas_sede), 2) if filas_sede else 100.0
-    prom_pmp = round(sum(x["Cumplimiento PMP (%)"] for x in filas_sede) / len(filas_sede), 1) if filas_sede else 100.0
-    tot_costo = sum(x[f"Costo ({sim})"] for x in filas_sede)
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("🏢 Sedes Activas", len(filas_sede), f"{tot_eq_all} equipos totales")
-    k2.metric("🟢 Disponibilidad Prom.", f"{prom_disp:.2f}%", f"{sel_mes} {sel_anio}")
-    k3.metric("✅ Cumplimiento PMP Prom.", f"{prom_pmp:.1f}%", "Consolidado")
-    k4.metric(f"💰 Costo Total Multi-Sede", f"{sim}{tot_costo:,.2f}", f"{sel_mes} {sel_anio}")
-
-    # Gráficos comparativos
     df_s = pd.DataFrame(filas_sede)
-    n_sedes_g = len(df_s)
-    w_sede_bar = 0.28 if n_sedes_g == 1 else (0.36 if n_sedes_g == 2 else None)
+    if ver_cs_kg:
+        # KPIs Consolidados Multi-Sede
+        tot_eq_all = sum(x["Equipos"] for x in filas_sede)
+        prom_disp = round(sum(x["Disponibilidad (%)"] for x in filas_sede) / len(filas_sede), 2) if filas_sede else 100.0
+        prom_pmp = round(sum(x["Cumplimiento PMP (%)"] for x in filas_sede) / len(filas_sede), 1) if filas_sede else 100.0
+        tot_costo = sum(x[f"Costo ({sim})"] for x in filas_sede)
 
-    cg1, cg2 = st.columns(2)
-    with cg1:
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("🏢 Sedes Activas", len(filas_sede), f"{tot_eq_all} equipos totales")
+        k2.metric("🟢 Disponibilidad Prom.", f"{prom_disp:.2f}%", f"{sel_mes} {sel_anio}")
+        k3.metric("✅ Cumplimiento PMP Prom.", f"{prom_pmp:.1f}%", "Consolidado")
+        k4.metric(f"💰 Costo Total Multi-Sede", f"{sim}{tot_costo:,.2f}", f"{sel_mes} {sel_anio}")
+
+        # Gráficos comparativos
+        n_sedes_g = len(df_s)
+        w_sede_bar = 0.28 if n_sedes_g == 1 else (0.36 if n_sedes_g == 2 else None)
+
+        cg1, cg2 = st.columns(2)
+        with cg1:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                fig_s1 = go.Figure()
+                bar_kw_1 = dict(width=w_sede_bar) if w_sede_bar else {}
+                fig_s1.add_trace(go.Bar(
+                    name="Disponibilidad (%)",
+                    x=df_s["Sede"],
+                    y=df_s["Disponibilidad (%)"],
+                    marker=dict(color="#10b981", line=dict(color="#059669", width=1)),
+                    text=[f"<b>{v:.1f}%</b>" for v in df_s["Disponibilidad (%)"]],
+                    textposition="outside",
+                    textfont=dict(size=11, color="#065f46"),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{x}</b><br>Disponibilidad: %{y:.1f}%<extra></extra>",
+                    **bar_kw_1,
+                ))
+                fig_s1.add_trace(go.Bar(
+                    name="Cumplimiento PMP (%)",
+                    x=df_s["Sede"],
+                    y=df_s["Cumplimiento PMP (%)"],
+                    marker=dict(color="#0284c7", line=dict(color="#0369a1", width=1)),
+                    text=[f"<b>{v:.1f}%</b>" for v in df_s["Cumplimiento PMP (%)"]],
+                    textposition="outside",
+                    textfont=dict(size=11, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{x}</b><br>Cumplimiento PMP: %{y:.1f}%<extra></extra>",
+                    **bar_kw_1,
+                ))
+                fig_s1.update_layout(
+                    title=dict(text="<b>Disponibilidad vs. Cumplimiento PMP por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
+                    barmode="group",
+                    bargap=0.28,
+                    bargroupgap=0.12,
+                    barcornerradius=7,
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="#f8fafc",
+                    height=335,
+                    margin=dict(l=40, r=24, t=72, b=36),
+                    xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
+                    yaxis=dict(range=[0, 122], ticksuffix="%", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
+                )
+                st.plotly_chart(fig_s1, use_container_width=True)
+
+        with cg2:
+            with st.container(border=True):
+                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
+                cost_col = f"Costo ({sim})"
+                cost_vals = [float(v or 0.0) for v in df_s[cost_col]]
+                hrs_vals = [float(v or 0.0) for v in df_s["Horas Parada"]]
+                max_c_s = max([1.0] + cost_vals)
+                max_h_s = max([1.0] + hrs_vals)
+                bar_kw_2 = dict(width=0.35 if n_sedes_g == 1 else (0.45 if n_sedes_g == 2 else None))
+                if bar_kw_2["width"] is None:
+                    bar_kw_2 = {}
+
+                fig_s2 = go.Figure()
+                fig_s2.add_trace(go.Bar(
+                    name=f"Costo ({sim})",
+                    x=df_s["Sede"],
+                    y=cost_vals,
+                    marker=dict(color="#0284c7", line=dict(color="#0f294a", width=1)),
+                    text=[f"<b>{sim}{v:,.0f}</b>" if v > 0 else f"{sim}0" for v in cost_vals],
+                    textposition="outside",
+                    textfont=dict(size=11, color="#0f294a"),
+                    cliponaxis=False,
+                    hovertemplate=f"<b>%{{x}}</b><br>Costo: {sim}%{{y:,.2f}}<extra></extra>",
+                    **bar_kw_2,
+                ))
+                fig_s2.add_trace(go.Scatter(
+                    name="Horas Parada",
+                    x=df_s["Sede"],
+                    y=hrs_vals,
+                    mode="lines+markers+text",
+                    yaxis="y2",
+                    line=dict(color="#ef4444", width=2.8, shape="spline", smoothing=0.35),
+                    marker=dict(size=8.5, color="#ef4444", line=dict(color="#ffffff", width=1.8)),
+                    text=[f"{v:.1f}h" for v in hrs_vals],
+                    textposition="top center",
+                    textfont=dict(size=10.5, color="#b91c1c"),
+                    cliponaxis=False,
+                    hovertemplate="<b>%{x}</b><br>Horas Parada: %{y:.2f} h<extra></extra>",
+                ))
+                fig_s2.update_layout(
+                    title=dict(text="<b>Costo de Mantenimiento y Horas de Parada por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
+                    barcornerradius=7,
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="#f8fafc",
+                    height=335,
+                    margin=dict(l=48, r=50, t=72, b=36),
+                    xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
+                    yaxis=dict(title=f"Costo ({sim})", range=[0, max_c_s * 1.26], gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
+                    yaxis2=dict(title="Horas Parada", range=[0, max_h_s * 1.28], overlaying="y", side="right", showgrid=False),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
+                )
+                st.plotly_chart(fig_s2, use_container_width=True)
+
+
+    if ver_cs_tbl:
+        # Tabla comparativa + distribución de áreas
         with st.container(border=True):
             st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            fig_s1 = go.Figure()
-            bar_kw_1 = dict(width=w_sede_bar) if w_sede_bar else {}
-            fig_s1.add_trace(go.Bar(
-                name="Disponibilidad (%)",
-                x=df_s["Sede"],
-                y=df_s["Disponibilidad (%)"],
-                marker=dict(color="#10b981", line=dict(color="#059669", width=1)),
-                text=[f"<b>{v:.1f}%</b>" for v in df_s["Disponibilidad (%)"]],
-                textposition="outside",
-                textfont=dict(size=11, color="#065f46"),
-                cliponaxis=False,
-                hovertemplate="<b>%{x}</b><br>Disponibilidad: %{y:.1f}%<extra></extra>",
-                **bar_kw_1,
-            ))
-            fig_s1.add_trace(go.Bar(
-                name="Cumplimiento PMP (%)",
-                x=df_s["Sede"],
-                y=df_s["Cumplimiento PMP (%)"],
-                marker=dict(color="#0284c7", line=dict(color="#0369a1", width=1)),
-                text=[f"<b>{v:.1f}%</b>" for v in df_s["Cumplimiento PMP (%)"]],
-                textposition="outside",
-                textfont=dict(size=11, color="#0f294a"),
-                cliponaxis=False,
-                hovertemplate="<b>%{x}</b><br>Cumplimiento PMP: %{y:.1f}%<extra></extra>",
-                **bar_kw_1,
-            ))
-            fig_s1.update_layout(
-                title=dict(text="<b>Disponibilidad vs. Cumplimiento PMP por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
-                barmode="group",
-                bargap=0.28,
-                bargroupgap=0.12,
-                barcornerradius=7,
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="#f8fafc",
-                height=335,
-                margin=dict(l=40, r=24, t=72, b=36),
-                xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
-                yaxis=dict(range=[0, 122], ticksuffix="%", gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
-            )
-            st.plotly_chart(fig_s1, use_container_width=True)
+            st.markdown("**📊 Tabla Comparativa Ejecutiva por Sede**")
+            cols_vis = [c for c in df_s.columns if not c.startswith("_")]
+            st.dataframe(df_s[cols_vis], use_container_width=True, hide_index=True)
+            if ver_cs_exp and charts_module is not None:
+                st.download_button(
+                    f"📥 Exportar Comparativa Multi-Sede ({sel_mes} {sel_anio}) a Excel (.xlsx)",
+                    data=charts_module.build_excel_buffer(cols_vis, df_s[cols_vis].values.tolist(), "Control_por_Sede"),
+                    file_name=f"Control_por_Sede_{sel_mes}_{sel_anio}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="cs_dl_xlsx",
+                )
 
-    with cg2:
-        with st.container(border=True):
-            st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-            cost_col = f"Costo ({sim})"
-            cost_vals = [float(v or 0.0) for v in df_s[cost_col]]
-            hrs_vals = [float(v or 0.0) for v in df_s["Horas Parada"]]
-            max_c_s = max([1.0] + cost_vals)
-            max_h_s = max([1.0] + hrs_vals)
-            bar_kw_2 = dict(width=0.35 if n_sedes_g == 1 else (0.45 if n_sedes_g == 2 else None))
-            if bar_kw_2["width"] is None:
-                bar_kw_2 = {}
-
-            fig_s2 = go.Figure()
-            fig_s2.add_trace(go.Bar(
-                name=f"Costo ({sim})",
-                x=df_s["Sede"],
-                y=cost_vals,
-                marker=dict(color="#0284c7", line=dict(color="#0f294a", width=1)),
-                text=[f"<b>{sim}{v:,.0f}</b>" if v > 0 else f"{sim}0" for v in cost_vals],
-                textposition="outside",
-                textfont=dict(size=11, color="#0f294a"),
-                cliponaxis=False,
-                hovertemplate=f"<b>%{{x}}</b><br>Costo: {sim}%{{y:,.2f}}<extra></extra>",
-                **bar_kw_2,
-            ))
-            fig_s2.add_trace(go.Scatter(
-                name="Horas Parada",
-                x=df_s["Sede"],
-                y=hrs_vals,
-                mode="lines+markers+text",
-                yaxis="y2",
-                line=dict(color="#ef4444", width=2.8, shape="spline", smoothing=0.35),
-                marker=dict(size=8.5, color="#ef4444", line=dict(color="#ffffff", width=1.8)),
-                text=[f"{v:.1f}h" for v in hrs_vals],
-                textposition="top center",
-                textfont=dict(size=10.5, color="#b91c1c"),
-                cliponaxis=False,
-                hovertemplate="<b>%{x}</b><br>Horas Parada: %{y:.2f} h<extra></extra>",
-            ))
-            fig_s2.update_layout(
-                title=dict(text="<b>Costo de Mantenimiento y Horas de Parada por Sede</b>", x=0.5, xanchor="center", font=dict(color="#0f294a", size=14)),
-                barcornerradius=7,
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="#f8fafc",
-                height=335,
-                margin=dict(l=48, r=50, t=72, b=36),
-                xaxis=dict(showgrid=False, showline=True, linecolor="#cbd5e1", tickfont=dict(size=11.5, color="#334155")),
-                yaxis=dict(title=f"Costo ({sim})", range=[0, max_c_s * 1.26], gridcolor="#e2e8f0", zerolinecolor="#cbd5e1"),
-                yaxis2=dict(title="Horas Parada", range=[0, max_h_s * 1.28], overlaying="y", side="right", showgrid=False),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="center", x=0.5, font=dict(size=11.5)),
-            )
-            st.plotly_chart(fig_s2, use_container_width=True)
-
-    # Tabla comparativa + distribución de áreas
-    with st.container(border=True):
-        st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-        st.markdown("**📊 Tabla Comparativa Ejecutiva por Sede**")
-        cols_vis = [c for c in df_s.columns if not c.startswith("_")]
-        st.dataframe(df_s[cols_vis], use_container_width=True, hide_index=True)
-        if charts_module is not None:
-            st.download_button(
-                f"📥 Exportar Comparativa Multi-Sede ({sel_mes} {sel_anio}) a Excel (.xlsx)",
-                data=charts_module.build_excel_buffer(cols_vis, df_s[cols_vis].values.tolist(), "Control_por_Sede"),
-                file_name=f"Control_por_Sede_{sel_mes}_{sel_anio}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key="cs_dl_xlsx",
-            )
-
-    with st.expander("📍 Distribución de Áreas asignadas a cada Sede", expanded=False):
-        for fs in filas_sede:
-            areas_txt = ", ".join(fs["_areas_list"]) if fs["_areas_list"] else "Sin áreas asignadas"
-            st.markdown(f"• **🏢 {fs['Sede']}** ({fs['Ciudad']}): _{areas_txt}_")
-        if is_admin:
-            if st.button("➕ Gestionar Sedes y Asignación de Áreas", key="btn_cs_open_maestros"):
-                st.session_state["tab_modal_activos"] = "🏢 Sedes"
-                st.session_state["modal_activos_abierto"] = True
-                st.rerun()
+        with st.expander("📍 Distribución de Áreas asignadas a cada Sede", expanded=False):
+            for fs in filas_sede:
+                areas_txt = ", ".join(fs["_areas_list"]) if fs["_areas_list"] else "Sin áreas asignadas"
+                st.markdown(f"• **🏢 {fs['Sede']}** ({fs['Ciudad']}): _{areas_txt}_")
+            if is_admin:
+                if st.button("➕ Gestionar Sedes y Asignación de Áreas", key="btn_cs_open_maestros"):
+                    st.session_state["tab_modal_activos"] = "🏢 Sedes"
+                    st.session_state["modal_activos_abierto"] = True
+                    st.rerun()
