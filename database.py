@@ -1329,8 +1329,12 @@ def _migrar_columnas_plan(c, db_type):
             )
 
 
+_USERS_COLS_VERIFIED = False
+
+
 def _migrar_columnas_users(c, db_type):
-    """Agrega la columna 'role' a la tabla users y garantiza que 'admin' sea 'superadmin'."""
+    """Agrega las columnas 'role' y 'codigo_empleado' a users y garantiza que 'admin' sea 'superadmin'."""
+    global _USERS_COLS_VERIFIED
     if db_type == "postgres":
         c.execute("""
             SELECT column_name FROM information_schema.columns
@@ -1343,9 +1347,50 @@ def _migrar_columnas_users(c, db_type):
 
     if "role" not in existentes:
         c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'usuario'")
+    if "codigo_empleado" not in existentes:
+        c.execute("ALTER TABLE users ADD COLUMN codigo_empleado TEXT DEFAULT ''")
 
     c.execute("UPDATE users SET role = 'superadmin' WHERE LOWER(username) = 'admin'")
     c.execute("UPDATE users SET role = 'usuario' WHERE role IS NULL OR TRIM(role) = ''")
+    c.execute("UPDATE users SET codigo_empleado = '' WHERE codigo_empleado IS NULL")
+    _USERS_COLS_VERIFIED = True
+
+
+def _ensure_users_cols(conn, c, db_type):
+    """Garantiza una vez por proceso que users tenga la columna codigo_empleado incluso sin reiniciar cache_resource."""
+    global _USERS_COLS_VERIFIED
+    if _USERS_COLS_VERIFIED:
+        return
+    try:
+        _migrar_columnas_users(c, db_type)
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+
+
+def _resolver_codigo_empleado_usuario(c, db_type, username, cod_raw=""):
+    """Retorna el codigo_empleado guardado en users, o como respaldo el del técnico vinculado en tecnicos_planta."""
+    cod = (cod_raw or "").strip()
+    if cod:
+        return cod
+    u_clean = (username or "").strip()
+    if not u_clean:
+        return ""
+    try:
+        ph = _ph(db_type)
+        c.execute(
+            f"SELECT codigo_empleado FROM tecnicos_planta WHERE LOWER(usuario_vinculado) = LOWER({ph}) AND TRIM(COALESCE(codigo_empleado, '')) <> '' LIMIT 1",
+            (u_clean,)
+        )
+        row_t = c.fetchone()
+        if row_t and row_t[0]:
+            return str(row_t[0]).strip()
+    except Exception:
+        pass
+    return ""
 
 
 def _migrar_columnas_balizas(c, db_type):
@@ -1517,7 +1562,8 @@ def init_db():
             password TEXT NOT NULL,
             name TEXT NOT NULL,
             departamento TEXT NOT NULL,
-            role TEXT DEFAULT 'usuario'
+            role TEXT DEFAULT 'usuario',
+            codigo_empleado TEXT DEFAULT ''
         )
     """)
     _migrar_columnas_users(c, db_type)
@@ -2432,20 +2478,24 @@ def verificar_token_sesion_persistente(token):
 
     conn, db_type = get_connection()
     c = conn.cursor()
+    _ensure_users_cols(conn, c, db_type)
     ph = _ph(db_type)
     c.execute(
-        f"SELECT username, name, departamento, role FROM users WHERE LOWER(username) = LOWER({ph})",
+        f"SELECT username, name, departamento, role, COALESCE(codigo_empleado, '') FROM users WHERE LOWER(username) = LOWER({ph})",
         (u_clean,)
     )
     row = c.fetchone()
-    conn.close()
     if not row:
+        conn.close()
         return None
+    cod_emp = _resolver_codigo_empleado_usuario(c, db_type, row[0], row[4])
+    conn.close()
     return {
         "username": row[0],
         "name": row[1],
         "departamento": row[2],
         "role": _normalizar_role(row[0], row[3]),
+        "codigo_empleado": cod_emp,
     }
 
 
@@ -2563,35 +2613,50 @@ def _normalizar_role(username, raw_role):
 def authenticate_user(username, password):
     conn, db_type = get_connection()
     c = conn.cursor()
+    _ensure_users_cols(conn, c, db_type)
     ph = _ph(db_type)
     c.execute(
-        f"SELECT username, password, name, departamento, role FROM users WHERE LOWER(username) = LOWER({ph})",
+        f"SELECT username, password, name, departamento, role, COALESCE(codigo_empleado, '') FROM users WHERE LOWER(username) = LOWER({ph})",
         (username.strip(),)
     )
     row = c.fetchone()
-    conn.close()
     if row and row[1] == password:
+        cod_emp = _resolver_codigo_empleado_usuario(c, db_type, row[0], row[5])
+        conn.close()
         return {
             "username": row[0],
             "name": row[2],
             "departamento": row[3],
             "role": _normalizar_role(row[0], row[4]),
+            "codigo_empleado": cod_emp,
         }
+    conn.close()
     return None
 
 
-def register_user(username, password, name, departamento, role="usuario"):
+def register_user(username, password, name, departamento, role="usuario", codigo_empleado=""):
     role_clean = role if role in ("usuario", "admin_interno") else "usuario"
+    cod_clean = (codigo_empleado or "").strip().upper()
     conn, db_type = get_connection()
     c = conn.cursor()
+    _ensure_users_cols(conn, c, db_type)
     ph = _ph(db_type)
     c.execute(f"SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER({ph})", (username.strip(),))
     if c.fetchone()[0] > 0:
         conn.close()
         return False, "El nombre de usuario ya existe. Elige otro."
+    if cod_clean:
+        c.execute(
+            f"SELECT username FROM users WHERE LOWER(TRIM(COALESCE(codigo_empleado, ''))) = LOWER({ph}) LIMIT 1",
+            (cod_clean,)
+        )
+        dup_c = c.fetchone()
+        if dup_c:
+            conn.close()
+            return False, f"El Código de Empleado '{cod_clean}' ya está registrado en la cuenta '@{dup_c[0]}'."
     c.execute(
-        f"INSERT INTO users (username, password, name, departamento, role) VALUES ({ph}, {ph}, {ph}, {ph}, {ph})",
-        (username.strip(), password, name.strip(), departamento, role_clean)
+        f"INSERT INTO users (username, password, name, departamento, role, codigo_empleado) VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})",
+        (username.strip(), password, name.strip(), departamento, role_clean, cod_clean)
     )
     conn.commit()
     conn.close()
@@ -2600,12 +2665,13 @@ def register_user(username, password, name, departamento, role="usuario"):
     return True, "¡Usuario registrado exitosamente! Ahora puedes iniciar sesión."
 
 
-def create_admin_interno(username, password, name, departamento="Mantenimiento"):
+def create_admin_interno(username, password, name, departamento="Mantenimiento", codigo_empleado=""):
     """Crea un Administrador Interno de planta (solo invocable por el Administrador Principal)."""
     u_clean = (username or "").strip()
     p_clean = (password or "").strip()
     n_clean = (name or "").strip()
     d_clean = (departamento or "Mantenimiento").strip() or "Mantenimiento"
+    cod_clean = (codigo_empleado or "").strip().upper()
 
     if not n_clean:
         return False, "Ingresa el nombre completo del Administrador Interno."
@@ -2616,7 +2682,40 @@ def create_admin_interno(username, password, name, departamento="Mantenimiento")
     if len(p_clean) < 4:
         return False, "La contraseña/PIN debe tener al menos 4 caracteres."
 
-    return register_user(u_clean, p_clean, n_clean, d_clean, role="admin_interno")
+    return register_user(u_clean, p_clean, n_clean, d_clean, role="admin_interno", codigo_empleado=cod_clean)
+
+
+def update_user_codigo_empleado(username, codigo_empleado):
+    """Permite asignar o actualizar el Código de Empleado de un usuario ya registrado."""
+    u_clean = (username or "").strip()
+    cod_clean = (codigo_empleado or "").strip().upper()
+    if not u_clean:
+        return False, "Usuario inválido."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    _ensure_users_cols(conn, c, db_type)
+    ph = _ph(db_type)
+    if cod_clean:
+        c.execute(
+            f"SELECT username FROM users WHERE LOWER(TRIM(COALESCE(codigo_empleado, ''))) = LOWER({ph}) AND LOWER(username) <> LOWER({ph}) LIMIT 1",
+            (cod_clean, u_clean)
+        )
+        dup_c = c.fetchone()
+        if dup_c:
+            conn.close()
+            return False, f"El Código de Empleado '{cod_clean}' ya está asignado a '@{dup_c[0]}'."
+    c.execute(
+        f"UPDATE users SET codigo_empleado = {ph} WHERE LOWER(username) = LOWER({ph})",
+        (cod_clean, u_clean)
+    )
+    upd = c.rowcount or 0
+    conn.commit()
+    conn.close()
+    if upd == 0:
+        return False, "Usuario no encontrado."
+    if cod_clean:
+        return True, f"Código de Empleado de '@{u_clean}' actualizado a '{cod_clean}'."
+    return True, f"Código de Empleado de '@{u_clean}' limpiado."
 
 
 def update_user_role(username, new_role):
@@ -5903,9 +6002,10 @@ def save_equipos_plan(anio, mes, area, lista_equipos):
 
 
 def get_all_users():
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    c.execute("SELECT username, name, departamento, role FROM users ORDER BY username ASC")
+    _ensure_users_cols(conn, c, db_type)
+    c.execute("SELECT username, name, departamento, role, COALESCE(codigo_empleado, '') FROM users ORDER BY username ASC")
     rows = c.fetchall()
     conn.close()
     orden_rol = {"superadmin": 0, "admin_interno": 1, "usuario": 2}
@@ -5915,6 +6015,7 @@ def get_all_users():
             "name": r[1],
             "departamento": r[2],
             "role": _normalizar_role(r[0], r[3]),
+            "codigo_empleado": (r[4] or "").strip(),
         }
         for r in rows
     ]
@@ -15048,7 +15149,7 @@ _READ_CACHE_TTL = {
 }
 
 _WRITE_FUNCS_INVALIDATE = (
-    "save_config", "register_user", "create_admin_interno", "update_user_role",
+    "save_config", "register_user", "create_admin_interno", "update_user_role", "update_user_codigo_empleado",
     "reset_user_password", "delete_user", "log_login",
     "create_ticket", "close_ticket", "update_ticket_asignacion", "update_prev_programados", "add_area_to_matriz", "set_meta_mttr",
     "save_perfil_config", "delete_perfil_config", "restaurar_perfiles_base",

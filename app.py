@@ -1083,6 +1083,8 @@ def render_auth_screen():
                             st.session_state.pop("beta_login_greeting_done_sig", None)
                             st.session_state.pop("beta_login_greeting_card", None)
                             st.session_state.pop("beta_global_response", None)
+                            for _rk in ("reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen"):
+                                st.session_state.pop(_rk, None)
                             pol_u = db.resolver_politica_sesion_usuario(user_match)
                             st.session_state["modo_pantalla_taller"] = bool(pol_u.get("modo_taller_auto", False))
                             try:
@@ -1102,6 +1104,7 @@ def render_auth_screen():
 
             if st.session_state.pop("limpiar_registro_user", False):
                 st.session_state["reg_u_nombre"] = ""
+                st.session_state["reg_u_cod_emp"] = ""
                 st.session_state["reg_u_depto"] = ""
                 st.session_state["reg_u_user"] = ""
                 st.session_state["reg_u_pin"] = ""
@@ -1115,11 +1118,18 @@ def render_auth_screen():
                 placeholder="Ej. Juan Pérez",
                 key="reg_u_nombre"
             )
-            r_depto = st.selectbox(
+            rc_d1, rc_d2 = st.columns(2)
+            r_depto = rc_d1.selectbox(
                 "Departamento *",
                 [""] + departamentos,
                 format_func=lambda x: "Seleccione departamento..." if x == "" else x,
                 key="reg_u_depto"
+            )
+            r_cod_emp = rc_d2.text_input(
+                "Código de Empleado *",
+                placeholder="Ej. EMP-123",
+                help="Se guardará en tu perfil para autocompletar automáticamente tus solicitudes de tickets.",
+                key="reg_u_cod_emp"
             )
 
             usuario_generado = generar_usuario_auto(r_nombre)
@@ -1150,13 +1160,21 @@ def render_auth_screen():
                     st.error("Ingresa al menos un Nombre y un Apellido (ej. Juan Pérez) para generar el usuario.")
                 elif not r_depto:
                     st.error("Selecciona un departamento.")
+                elif not r_cod_emp.strip():
+                    st.error("Ingresa tu Código de Empleado (ej. EMP-123).")
                 elif len(r_pin) != 4 or not r_pin.isdigit():
                     st.error("El PIN debe contener exactamente 4 dígitos numéricos.")
                 else:
-                    ok, msg = db.register_user(usuario_generado, r_pin, r_nombre.strip(), r_depto)
+                    ok, msg = db.register_user(
+                        usuario_generado,
+                        r_pin,
+                        r_nombre.strip(),
+                        r_depto,
+                        codigo_empleado=r_cod_emp.strip().upper(),
+                    )
                     if ok:
                         st.session_state["limpiar_registro_user"] = True
-                        st.session_state["reg_user_msg"] = f"¡Usuario '{usuario_generado}' registrado exitosamente! Ahora puedes iniciar sesión."
+                        st.session_state["reg_user_msg"] = f"¡Usuario '{usuario_generado}' (Cód. {r_cod_emp.strip().upper()}) registrado exitosamente! Ahora puedes iniciar sesión."
                         st.rerun()
                     else:
                         st.error(msg)
@@ -2948,6 +2966,7 @@ def _cerrar_modal_accesos():
     st.session_state["modal_accesos_abierto"] = False
     st.session_state.pop("admin_confirm_limpiar_txt", None)
     st.session_state.pop("admin_modal_open_sec", None)
+    st.session_state.pop("edit_user_cod_target", None)
     for k_mod in list(st.session_state.keys()):
         if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "mod_exp_", "mod_fine_", "mod_draft", "new_ai_")):
             st.session_state.pop(k_mod, None)
@@ -2963,7 +2982,7 @@ def modal_historial_accesos():
     if st.session_state.pop("admin_reset_confirm_limpiar", False):
         st.session_state["admin_confirm_limpiar_txt"] = ""
     if st.session_state.pop("admin_reset_new_ai", False):
-        for k_ai in ("new_ai_nombre", "new_ai_user", "new_ai_pass", "new_ai_depto"):
+        for k_ai in ("new_ai_nombre", "new_ai_user", "new_ai_pass", "new_ai_depto", "new_ai_cod_emp"):
             st.session_state.pop(k_ai, None)
 
     purge_msg = st.session_state.pop("admin_purge_msg", None)
@@ -3331,21 +3350,28 @@ def modal_historial_accesos():
             if sug_u_ai and not st.session_state.get("new_ai_user"):
                 st.session_state["new_ai_user"] = sug_u_ai
 
-            ai_c3, ai_c4 = st.columns(2)
+            ai_c3, ai_c4, ai_c5 = st.columns(3)
             ai_user = ai_c3.text_input(
                 "Usuario de Acceso *",
                 placeholder="Ej. C.Lopez",
                 key="new_ai_user"
             )
-            ai_pass = ai_c4.text_input(
-                "Contraseña / PIN (mín. 4 caracteres) *",
+            ai_cod_emp = ai_c4.text_input(
+                "Código de Empleado",
+                placeholder="Ej. EMP-002",
+                key="new_ai_cod_emp"
+            )
+            ai_pass = ai_c5.text_input(
+                "Contraseña / PIN (mín. 4 car.) *",
                 type="password",
                 placeholder="••••",
                 key="new_ai_pass"
             )
 
             if st.button("➕ Crear Administrador Interno", type="primary", use_container_width=True, key="btn_crear_admin_interno"):
-                ok_ai, msg_ai = db.create_admin_interno(ai_user, ai_pass, ai_nombre, ai_depto)
+                ok_ai, msg_ai = db.create_admin_interno(
+                    ai_user, ai_pass, ai_nombre, ai_depto, codigo_empleado=ai_cod_emp.strip().upper()
+                )
                 if ok_ai:
                     st.session_state["admin_reset_new_ai"] = True
                     st.session_state["admin_ai_msg"] = f"✅ {msg_ai}"
@@ -3732,8 +3758,16 @@ def modal_historial_accesos():
 
     # --- C. USUARIOS REGISTRADOS ---
     usuarios = db.get_all_users()
+    usr_cod_msg = st.session_state.pop("admin_usr_cod_msg", None)
+    usr_cod_err = st.session_state.pop("admin_usr_cod_err", None)
+    if usr_cod_msg or usr_cod_err:
+        st.session_state["admin_modal_open_sec"] = "usuarios"
     with st.expander("👥 Usuarios Registrados", expanded=(st.session_state.get("admin_modal_open_sec") == "usuarios")):
-        st.caption(f"📌 **Total registrados:** `{len(usuarios)}` usuario(s)")
+        if usr_cod_msg:
+            st.success(usr_cod_msg)
+        if usr_cod_err:
+            st.error(usr_cod_err)
+        st.caption(f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para asignar o editar el Código de Empleado de cualquier cuenta existente.")
         for u in usuarios:
             u_role = u.get("role", "usuario")
             if u_role == "superadmin":
@@ -3744,12 +3778,21 @@ def modal_historial_accesos():
                 rol_badge = "👤 Usuario"
 
             u_depto_lbl = "Acceso Global (Sin depto.)" if u_role == "superadmin" else (u.get("departamento") or "-")
+            u_cod_val = (u.get("codigo_empleado") or "").strip()
+            u_cod_lbl = f"`{u_cod_val}`" if u_cod_val else "_Sin cód._"
+            puede_editar_cod = es_superadmin or (u_role == "usuario") or (u["username"].lower() == (cur_u.get("username") or "").lower())
+
             if es_superadmin:
-                cu1, cu2, cu3, cu4, cu5, cu6 = st.columns([1.2, 1.5, 1.1, 0.95, 0.65, 0.55], vertical_alignment="center")
+                cu1, cu2, cu_cod, cu3, cu4, cu_ec, cu5, cu6 = st.columns([1.05, 1.35, 0.85, 1.0, 0.85, 0.5, 0.5, 0.5], vertical_alignment="center")
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
+                cu_cod.markdown(u_cod_lbl)
                 cu3.caption(u_depto_lbl)
                 cu4.caption(rol_badge)
+                if cu_ec.button("🪪", key=f"ed_cod_u_{u['username']}", help=f"Asignar/editar Código de Empleado de {u['username']}"):
+                    st.session_state["edit_user_cod_target"] = None if st.session_state.get("edit_user_cod_target") == u["username"] else u["username"]
+                    st.session_state["admin_modal_open_sec"] = "usuarios"
+                    st.rerun()
                 if u_role == "superadmin":
                     cu5.caption("🔒")
                     cu6.write("")
@@ -3771,12 +3814,20 @@ def modal_historial_accesos():
                         st.success(f"Usuario '{u['username']}' eliminado.")
                         st.rerun()
             else:
-                # Administrador Interno solo puede eliminar usuarios estándar
-                cu1, cu2, cu3, cu4, cu5 = st.columns([1.2, 1.6, 1.2, 1.0, 0.65], vertical_alignment="center")
+                # Administrador Interno solo puede eliminar usuarios estándar y editar su código o el de usuarios estándar
+                cu1, cu2, cu_cod, cu3, cu4, cu_ec, cu5 = st.columns([1.05, 1.4, 0.9, 1.05, 0.9, 0.55, 0.55], vertical_alignment="center")
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
+                cu_cod.markdown(u_cod_lbl)
                 cu3.caption(u_depto_lbl)
                 cu4.caption(rol_badge)
+                if puede_editar_cod:
+                    if cu_ec.button("🪪", key=f"ed_cod_u_{u['username']}", help=f"Asignar/editar Código de Empleado de {u['username']}"):
+                        st.session_state["edit_user_cod_target"] = None if st.session_state.get("edit_user_cod_target") == u["username"] else u["username"]
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
+                else:
+                    cu_ec.write("")
                 if u_role == "usuario":
                     if cu5.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
                         db.delete_user(u["username"], requester_role="admin_interno")
@@ -3785,6 +3836,32 @@ def modal_historial_accesos():
                         st.rerun()
                 else:
                     cu5.caption("🔒")
+
+            if puede_editar_cod and st.session_state.get("edit_user_cod_target") == u["username"]:
+                with st.container(border=True):
+                    ec_u1, ec_u2, ec_u3 = st.columns([2.0, 0.9, 0.7], vertical_alignment="bottom")
+                    nuevo_cod_u = ec_u1.text_input(
+                        f"🪪 Código de Empleado para @{u['username']} ({u['name']})",
+                        value=u_cod_val,
+                        placeholder="Ej. EMP-123",
+                        key=f"inp_cod_emp_u_{u['username']}",
+                    )
+                    if ec_u2.button("💾 Guardar", type="primary", use_container_width=True, key=f"sv_cod_u_{u['username']}"):
+                        ok_cu, msg_cu = db.update_user_codigo_empleado(u["username"], nuevo_cod_u)
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        if ok_cu:
+                            if (cur_u.get("username") or "").lower() == u["username"].lower():
+                                st.session_state.current_user["codigo_empleado"] = nuevo_cod_u.strip().upper()
+                                st.session_state.pop("reg_prefill_sig", None)
+                            st.session_state["edit_user_cod_target"] = None
+                            st.session_state["admin_usr_cod_msg"] = f"✅ {msg_cu}"
+                        else:
+                            st.session_state["admin_usr_cod_err"] = f"⚠️ {msg_cu}"
+                        st.rerun()
+                    if ec_u3.button("✖️", use_container_width=True, key=f"cn_cod_u_{u['username']}", help="Cancelar"):
+                        st.session_state["edit_user_cod_target"] = None
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
 
     # --- D. MANTENIMIENTO DE ESPACIO Y LIMPIEZA (SOLO ADMINISTRADOR PRINCIPAL) ---
     if es_superadmin:
@@ -5131,8 +5208,8 @@ def modal_exportar_excel():
         r_doc = [[d.get("id", ""), d.get("fecha_carga", ""), d.get("area", ""), d.get("codigo_equipo", ""), d.get("equipo", ""), d.get("tipo_doc", ""), d.get("titulo", ""), d.get("url_referencia", ""), d.get("notas", "")] for d in docs_all]
 
         users_all = db.get_all_users()
-        h_usr = ["Usuario", "Nombre Completo", "Departamento", "Rol"]
-        r_usr = [[u["username"], u["name"], u["departamento"], u.get("role", "usuario")] for u in users_all]
+        h_usr = ["Usuario", "Nombre Completo", "Cód. Empleado", "Departamento", "Rol"]
+        r_usr = [[u["username"], u["name"], u.get("codigo_empleado", ""), u["departamento"], u.get("role", "usuario")] for u in users_all]
 
         logs_all = [
             l for l in db.get_login_history()
@@ -7256,7 +7333,9 @@ def render_dashboard():
 
     u_name_esc = html.escape(str(user.get("name", "")))
     u_user_esc = html.escape(str(user.get("username", "")))
-    u_depto_esc = html.escape("Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", "")))
+    u_cod_emp_sb = (user.get("codigo_empleado") or "").strip()
+    u_depto_base = "Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", ""))
+    u_depto_esc = html.escape(f"{u_depto_base} • 🪪 {u_cod_emp_sb}" if u_cod_emp_sb else u_depto_base)
     rol_pill_html = (
         '<span style="display:inline-block; margin-top:6px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👑 Admin Principal</span>'
         if is_superadmin else (
@@ -7484,6 +7563,7 @@ def render_dashboard():
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
                 "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+                "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
             ):
                 st.session_state.pop(_bk, None)
             try:
@@ -7563,6 +7643,7 @@ def render_dashboard():
                     "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                     "beta_login_greeting_card", "beta_login_speak_nonce",
                     "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+                    "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
                 ):
                     st.session_state.pop(_bk, None)
                 st.session_state["auth_timeout_msg"] = f"⏱️ Sesión cerrada automáticamente tras {pol_ses['timeout_min']} minutos de inactividad."
@@ -7860,19 +7941,31 @@ def render_dashboard():
             hora_visual = now.strftime("%I:%M %p").lstrip("0")
             next_code = db.get_next_ticket_code()
 
+            u_cod_emp_def = (user.get("codigo_empleado") or "").strip()
+            u_nombre_def = (user.get("name") or "").strip()
+            u_depto_def = (user.get("departamento") or "").strip()
+            u_origen_def = u_depto_def if u_depto_def in departamentos else ""
+            u_prefill_sig = f"{user.get('username', '')}|{u_cod_emp_def}|{u_nombre_def}|{u_origen_def}"
+
             if st.session_state.pop("limpiar_registro_pendiente", False):
                 st.session_state["reg_area"] = ""
                 st.session_state["reg_sala"] = ""
                 st.session_state["reg_equipo"] = ""
                 st.session_state["reg_cod_eq"] = ""
-                st.session_state["reg_cod_emp"] = ""
-                st.session_state["reg_solicitante"] = ""
-                st.session_state["reg_origen"] = ""
+                st.session_state["reg_cod_emp"] = u_cod_emp_def
+                st.session_state["reg_solicitante"] = u_nombre_def
+                st.session_state["reg_origen"] = u_origen_def
+                st.session_state["reg_prefill_sig"] = u_prefill_sig
                 st.session_state["reg_tipo_tarea"] = ""
                 st.session_state["reg_prioridad"] = "Media"
                 st.session_state.pop("reg_tec_asig", None)
                 st.session_state.pop("reg_tec_auto_sig", None)
                 st.session_state["reg_desc"] = ""
+            elif st.session_state.get("reg_prefill_sig") != u_prefill_sig:
+                st.session_state["reg_cod_emp"] = u_cod_emp_def
+                st.session_state["reg_solicitante"] = u_nombre_def
+                st.session_state["reg_origen"] = u_origen_def
+                st.session_state["reg_prefill_sig"] = u_prefill_sig
 
             if st.session_state.get("registro_ticket_msg"):
                 st.success(st.session_state.pop("registro_ticket_msg"))
@@ -7926,6 +8019,10 @@ def render_dashboard():
                 format_func=lambda x: "Seleccione..." if x == "" else ("Mejora de Proceso" if x == "Mejora" else x),
                 key="reg_tipo_tarea"
             )
+            if u_cod_emp_def:
+                st.caption(f"✨ **Datos autocompletados con tu sesión activa:** `@{user.get('username', '')}` • 🪪 `{u_cod_emp_def}` (editables si registras a nombre de otra persona).")
+            else:
+                st.caption("ℹ️ Tu cuenta aún no tiene un **Código de Empleado** asignado; puedes escribirlo aquí o pedir al Administrador que lo agregue en **🛡️ Panel Admin → 👥 Usuarios Registrados**.")
 
             # Prioridad + Técnico Asignado según rol (solo Administradores pueden elegir; demás usuarios = Automático)
             if is_admin:
