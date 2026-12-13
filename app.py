@@ -2823,6 +2823,127 @@ def modal_gestion_activos():
             st.rerun()
 
 
+def _ensure_mod_draft(cfg=None):
+    """Garantiza que st.session_state['mod_draft'] exista y contenga todas las claves válidas."""
+    draft = st.session_state.get("mod_draft")
+    if not isinstance(draft, dict):
+        perm_cur = get_permisos_portal(cfg)
+        draft = {
+            "modo_bloqueo": perm_cur["modo_bloqueo"],
+            "ocultar_iot_en_maestros": bool(perm_cur["ocultar_iot_en_maestros"]),
+            "habilitar_ec_air": bool(perm_cur["habilitar_ec_air"]),
+            "habilitar_ec_hydro": bool(perm_cur["habilitar_ec_hydro"]),
+            "habilitar_ec_dose": bool(perm_cur["habilitar_ec_dose"]),
+            "habilitar_ec_diff": bool(perm_cur["habilitar_ec_diff"]),
+            "habilitar_control_sede": bool(perm_cur["habilitar_control_sede"]),
+            "permitir_exportaciones": {
+                "mantenimiento": bool(perm_cur["permitir_exportaciones"]["mantenimiento"]),
+                "otros": bool(perm_cur["permitir_exportaciones"]["otros"]),
+            },
+            "tabs": {
+                sec_n: {
+                    "mantenimiento": bool(perm_cur["tabs"][sec_n]["mantenimiento"]),
+                    "otros": bool(perm_cur["tabs"][sec_n]["otros"]),
+                }
+                for sec_n in SECCIONES_MENU
+            },
+            "widgets": {
+                wk: {
+                    "mantenimiento": bool(perm_cur["widgets"][wk]["mantenimiento"]),
+                    "otros": bool(perm_cur["widgets"][wk]["otros"]),
+                }
+                for _, items_w in WIDGETS_POR_PESTANA
+                for wk, _ in items_w
+            },
+        }
+        st.session_state["mod_draft"] = draft
+
+    draft.setdefault("modo_bloqueo", "ocultar")
+    draft.setdefault("ocultar_iot_en_maestros", True)
+    draft.setdefault("habilitar_ec_air", True)
+    draft.setdefault("habilitar_ec_hydro", True)
+    draft.setdefault("habilitar_ec_dose", True)
+    draft.setdefault("habilitar_ec_diff", True)
+    draft.setdefault("habilitar_control_sede", False)
+    if not isinstance(draft.get("permitir_exportaciones"), dict):
+        draft["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+    if not isinstance(draft.get("tabs"), dict):
+        draft["tabs"] = {}
+    if not isinstance(draft.get("widgets"), dict):
+        draft["widgets"] = {}
+    for sec_n in SECCIONES_MENU:
+        draft["tabs"].setdefault(sec_n, {"mantenimiento": True, "otros": True})
+    for _, items_w in WIDGETS_POR_PESTANA:
+        for wk, _ in items_w:
+            def_o_w = False if wk in EXPORT_WIDGET_KEYS else True
+            draft["widgets"].setdefault(wk, {"mantenimiento": True, "otros": def_o_w})
+    return draft
+
+
+def _cb_mod_field(field_name, wkey):
+    if wkey not in st.session_state:
+        return
+    if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
+        return
+    draft = _ensure_mod_draft()
+    val = st.session_state.get(wkey)
+    if field_name == "modo_bloqueo":
+        if val in ("ocultar", "bloquear"):
+            draft["modo_bloqueo"] = val
+    else:
+        draft[field_name] = bool(val)
+    st.session_state["admin_modal_open_sec"] = "modulos"
+
+
+def _cb_mod_tab(sec_key, grp_key, wkey):
+    if wkey not in st.session_state:
+        return
+    if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
+        return
+    draft = _ensure_mod_draft()
+    draft["tabs"].setdefault(sec_key, {"mantenimiento": True, "otros": True})
+    draft["tabs"][sec_key][grp_key] = bool(st.session_state.get(wkey, True))
+    st.session_state["admin_modal_open_sec"] = "modulos"
+
+
+def _cb_mod_exp_glb(grp_key, wkey):
+    if wkey not in st.session_state:
+        return
+    if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
+        return
+    draft = _ensure_mod_draft()
+    val_e = bool(st.session_state.get(wkey, True))
+    draft["permitir_exportaciones"][grp_key] = val_e
+    if not val_e:
+        for ek in EXPORT_WIDGET_KEYS:
+            draft["widgets"].setdefault(ek, {"mantenimiento": True, "otros": False})
+            draft["widgets"][ek][grp_key] = False
+    st.session_state["mod_draft_rev"] = int(st.session_state.get("mod_draft_rev", 0)) + 1
+    st.session_state["admin_modal_open_sec"] = "modulos"
+
+
+def _cb_mod_widget(wk_key, grp_key, wkey):
+    if wkey not in st.session_state:
+        return
+    if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
+        return
+    draft = _ensure_mod_draft()
+    def_o_w = False if wk_key in EXPORT_WIDGET_KEYS else True
+    draft["widgets"].setdefault(wk_key, {"mantenimiento": True, "otros": def_o_w})
+    draft["widgets"][wk_key][grp_key] = bool(st.session_state.get(wkey, False))
+    st.session_state["admin_modal_open_sec"] = "modulos"
+
+
+def _cb_mod_fine_sel(wkey):
+    if wkey not in st.session_state:
+        return
+    try:
+        st.session_state["mod_fine_tab_idx"] = int(st.session_state.get(wkey, 0))
+    except Exception:
+        st.session_state["mod_fine_tab_idx"] = 0
+    st.session_state["admin_modal_open_sec"] = "modulos"
+
+
 def _cerrar_modal_accesos():
     st.session_state["modal_accesos_abierto"] = False
     st.session_state.pop("admin_confirm_limpiar_txt", None)
@@ -3256,79 +3377,14 @@ def modal_historial_accesos():
         st.divider()
 
         # --- B. CONTROL DE MÓDULOS, PESTAÑAS Y GRÁFICOS POR CONDICIÓN DE DEPARTAMENTO ---
-        perm_cur = get_permisos_portal(cfg)
         mod_msg = st.session_state.pop("admin_modulos_msg", None)
         if mod_msg:
             st.session_state["admin_modal_open_sec"] = "modulos"
 
-        # Borrador persistente en session_state (clave NO asociada a ningún widget: Streamlit jamás lo borra al cambiar de pestaña)
-        if "mod_draft" not in st.session_state:
-            st.session_state["mod_draft"] = {
-                "modo_bloqueo": perm_cur["modo_bloqueo"],
-                "ocultar_iot_en_maestros": bool(perm_cur["ocultar_iot_en_maestros"]),
-                "habilitar_ec_air": bool(perm_cur["habilitar_ec_air"]),
-                "habilitar_ec_hydro": bool(perm_cur["habilitar_ec_hydro"]),
-                "habilitar_ec_dose": bool(perm_cur["habilitar_ec_dose"]),
-                "habilitar_ec_diff": bool(perm_cur["habilitar_ec_diff"]),
-                "habilitar_control_sede": bool(perm_cur["habilitar_control_sede"]),
-                "permitir_exportaciones": {
-                    "mantenimiento": bool(perm_cur["permitir_exportaciones"]["mantenimiento"]),
-                    "otros": bool(perm_cur["permitir_exportaciones"]["otros"]),
-                },
-                "tabs": {
-                    sec_n: {
-                        "mantenimiento": bool(perm_cur["tabs"][sec_n]["mantenimiento"]),
-                        "otros": bool(perm_cur["tabs"][sec_n]["otros"]),
-                    }
-                    for sec_n in SECCIONES_MENU
-                },
-                "widgets": {
-                    wk: {
-                        "mantenimiento": bool(perm_cur["widgets"][wk]["mantenimiento"]),
-                        "otros": bool(perm_cur["widgets"][wk]["otros"]),
-                    }
-                    for _, items_w in WIDGETS_POR_PESTANA
-                    for wk, _ in items_w
-                },
-            }
+        draft_mod = _ensure_mod_draft(cfg)
         st.session_state.setdefault("mod_draft_rev", 0)
         st.session_state.setdefault("mod_fine_tab_idx", 0)
-
-        draft_mod = st.session_state["mod_draft"]
-        # Asegurar todas las claves si se añadió alguna nueva
-        for sec_n in SECCIONES_MENU:
-            draft_mod["tabs"].setdefault(sec_n, {"mantenimiento": True, "otros": True})
-        for _, items_w in WIDGETS_POR_PESTANA:
-            for wk, _ in items_w:
-                def_o_w = False if wk in EXPORT_WIDGET_KEYS else True
-                draft_mod["widgets"].setdefault(wk, {"mantenimiento": True, "otros": def_o_w})
-
         draft_rev = int(st.session_state.get("mod_draft_rev", 0))
-
-        def _cb_mod_field(field_name, wkey):
-            st.session_state["mod_draft"][field_name] = st.session_state.get(wkey)
-            st.session_state["admin_modal_open_sec"] = "modulos"
-
-        def _cb_mod_tab(sec_key, grp_key, wkey):
-            st.session_state["mod_draft"]["tabs"][sec_key][grp_key] = bool(st.session_state.get(wkey, True))
-            st.session_state["admin_modal_open_sec"] = "modulos"
-
-        def _cb_mod_exp_glb(grp_key, wkey):
-            val_e = bool(st.session_state.get(wkey, True))
-            st.session_state["mod_draft"]["permitir_exportaciones"][grp_key] = val_e
-            if not val_e:
-                for ek in EXPORT_WIDGET_KEYS:
-                    st.session_state["mod_draft"]["widgets"][ek][grp_key] = False
-            st.session_state["mod_draft_rev"] = int(st.session_state.get("mod_draft_rev", 0)) + 1
-            st.session_state["admin_modal_open_sec"] = "modulos"
-
-        def _cb_mod_widget(wk_key, grp_key, wkey):
-            st.session_state["mod_draft"]["widgets"][wk_key][grp_key] = bool(st.session_state.get(wkey, False))
-            st.session_state["admin_modal_open_sec"] = "modulos"
-
-        def _cb_mod_fine_sel(wkey):
-            st.session_state["mod_fine_tab_idx"] = int(st.session_state.get(wkey, 0))
-            st.session_state["admin_modal_open_sec"] = "modulos"
 
         n_tabs_m = sum(1 for v in draft_mod["tabs"].values() if v["mantenimiento"])
         n_tabs_o = sum(1 for v in draft_mod["tabs"].values() if v["otros"])
