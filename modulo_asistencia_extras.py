@@ -325,16 +325,28 @@ def render_bloque_regimen_y_horas_extras(
 
     c_e1, c_e2 = st.columns(2)
 
-    # --- DESPLEGABLE 1: REGISTRO ÚNICO DE HORAS EXTRAS ---
+    # --- DESPLEGABLE 1: REGISTRO ÚNICO DE HORAS EXTRAS (MULTI-DEPTO / ÁREA / SALA / EQUIPO + BLOQUES) ---
     with c_e1:
-        with st.expander(f"⏰ Registro Único de Horas Extras ({len(extras_per)} reg. • +{tot_hx:g} h en {sel_mes} {sel_anio})", expanded=False):
+        cola_hx = st.session_state.setdefault("hx_bloques_cola", [])
+        with st.expander(
+            f"⏰ Registro Único de Horas Extras ({len(extras_per)} reg. • +{tot_hx:g} h en {sel_mes} {sel_anio})",
+            expanded=bool(cola_hx),
+        ):
             st.caption(
-                "Registra jornadas fuera de turno (L–V post-turno, fines de semana o feriados) solicitadas por Producción u otro departamento. "
-                "Suma automáticamente a **Horas Totales Programadas** (KPIs), **Control de Personal** y **Control de Costos**."
+                "Registra jornadas fuera de turno (L–V post-turno, fines de semana o feriados). "
+                "Puedes añadir **varios departamentos, áreas, salas, equipos y técnicos** en un mismo registro, "
+                "o sumar varios bloques si ese día tienen horarios distintos."
             )
             if is_admin:
+                # Limpiar campos tras añadir/guardar antes de instanciar widgets
+                if st.session_state.pop("hx_reset_fields", False):
+                    st.session_state["hx_f_salas"] = []
+                    st.session_state["hx_f_eqs"] = []
+                    st.session_state["hx_f_tecs"] = []
+                    st.session_state["hx_f_mot"] = ""
+
                 deptos_opts = list(cfg.get("departamentos") or db_module.DEFAULT_DEPARTAMENTOS)
-                def_dep_idx = deptos_opts.index("Producción") if "Producción" in deptos_opts else 0
+                def_deptos = ["Producción"] if "Producción" in deptos_opts else (deptos_opts[:1] if deptos_opts else [])
                 tecs_act = [t["nombre"] for t in db_module.get_tecnicos_planta(solo_activos=True)]
 
                 x1, x2 = st.columns(2)
@@ -342,44 +354,176 @@ def render_bloque_regimen_y_horas_extras(
                 hx_tipo = x2.selectbox("Tipo de Jornada *", db_module.TIPOS_HORAS_EXTRAS, key="hx_f_tipo")
 
                 x3, x4 = st.columns(2)
-                hx_depto = x3.selectbox("Departamento Solicitante", deptos_opts, index=def_dep_idx, key="hx_f_depto")
-                hx_area = x4.selectbox("Área *", base_areas, key="hx_f_area")
+                hx_deptos = x3.multiselect(
+                    "Departamento(s) Solicitante(s) *",
+                    deptos_opts,
+                    default=def_deptos,
+                    placeholder="Añade uno o varios departamentos...",
+                    key="hx_f_deptos",
+                )
+                def_areas = [base_areas[0]] if base_areas else []
+                hx_areas = x4.multiselect(
+                    "Área(s) *",
+                    base_areas,
+                    default=def_areas,
+                    placeholder="Añade una o varias áreas...",
+                    key="hx_f_areas",
+                )
 
-                salas_a = list((cfg.get("salasPorArea") or {}).get(hx_area, []))
-                eqs_a = [e["nombre"] for e in (cfg.get("equiposPorArea") or {}).get(hx_area, [])]
+                # Construir catálogo dinámico de Salas y Equipos a partir de TODAS las áreas elegidas
+                multi_area = len(hx_areas) > 1
+                salas_opts: list[str] = []
+                salas_meta: dict[str, tuple[str, str]] = {}  # label -> (area, sala)
+                for a_s in hx_areas:
+                    for s_nom in (cfg.get("salasPorArea") or {}).get(a_s, []):
+                        lbl_s = f"{a_s} › {s_nom}" if multi_area else s_nom
+                        if lbl_s not in salas_meta:
+                            salas_opts.append(lbl_s)
+                            salas_meta[lbl_s] = (a_s, s_nom)
+
+                # Mantener solo selecciones válidas si el usuario quitó un área
+                if "hx_f_salas" in st.session_state:
+                    st.session_state["hx_f_salas"] = [s for s in st.session_state["hx_f_salas"] if s in salas_opts]
+
                 x5, x6 = st.columns(2)
-                hx_sala = x5.selectbox("Sala / Ubicación", ["Toda el área"] + salas_a, key="hx_f_sala")
-                hx_eqs = x6.multiselect("Equipo(s) (con o sin IoT)", eqs_a, placeholder="Opcional (vacío = toda el área)", key="hx_f_eqs")
+                hx_salas = x5.multiselect(
+                    "Sala(s) / Ubicación(es)",
+                    salas_opts,
+                    placeholder="Opcional (vacío = toda el área)",
+                    key="hx_f_salas",
+                )
+
+                salas_sel_pairs = {salas_meta[s] for s in hx_salas if s in salas_meta}
+                areas_con_sala_filtrada = {pair[0] for pair in salas_sel_pairs}
+
+                eqs_opts: list[str] = []
+                eqs_seen: set[str] = set()
+                for a_s in hx_areas:
+                    for e_obj in (cfg.get("equiposPorArea") or {}).get(a_s, []):
+                        e_nom = (e_obj.get("nombre") or "").strip()
+                        if not e_nom:
+                            continue
+                        e_sala = (e_obj.get("sala") or "").strip()
+                        # Si se eligieron salas en esta área, priorizar equipos de esas salas (o sin sala definida)
+                        if a_s in areas_con_sala_filtrada and e_sala and (a_s, e_sala) not in salas_sel_pairs:
+                            continue
+                        e_cod = (e_obj.get("codigo") or "").strip()
+                        base_lbl = f"{e_nom} ({e_cod})" if e_cod else e_nom
+                        lbl_e = f"{a_s} › {base_lbl}" if multi_area else base_lbl
+                        if lbl_e not in eqs_seen:
+                            eqs_seen.add(lbl_e)
+                            eqs_opts.append(lbl_e)
+
+                if "hx_f_eqs" in st.session_state:
+                    st.session_state["hx_f_eqs"] = [e for e in st.session_state["hx_f_eqs"] if e in eqs_opts]
+
+                hx_eqs = x6.multiselect(
+                    "Equipo(s) (con o sin IoT)",
+                    eqs_opts,
+                    placeholder="Opcional (vacío = toda el área/sala)",
+                    key="hx_f_eqs",
+                )
 
                 x7, x8, x9 = st.columns(3)
                 hx_hini = x7.text_input("Hora Inicio", value="17:00", placeholder="17:00", key="hx_f_hini")
                 hx_hfin = x8.text_input("Hora Fin", value="20:00", placeholder="20:00", key="hx_f_hfin")
-                hrs_auto_x = db_module._calcular_horas_entre_hhmm(hx_hini, hx_hfin) or 2.0
-                hx_hrs = x9.number_input("Horas Extras *", min_value=0.5, max_value=24.0, step=0.5, value=float(hrs_auto_x), key="hx_f_hrs")
+                sig_hor = f"{hx_hini.strip()}|{hx_hfin.strip()}"
+                if st.session_state.get("_hx_last_hor_sig") != sig_hor:
+                    st.session_state["_hx_last_hor_sig"] = sig_hor
+                    calc_h = db_module._calcular_horas_entre_hhmm(hx_hini, hx_hfin)
+                    if calc_h > 0:
+                        st.session_state["hx_f_hrs"] = float(min(24.0, max(0.5, calc_h)))
+                hx_hrs = x9.number_input("Horas Extras *", min_value=0.5, max_value=24.0, step=0.5, value=float(st.session_state.get("hx_f_hrs", 3.0)), key="hx_f_hrs")
 
                 hx_tecs = st.multiselect("👷 Técnico(s) que asistieron", tecs_act, placeholder="Selecciona uno o varios técnicos...", key="hx_f_tecs")
                 hx_mot = st.text_input("Motivo / Lote / Referencia", placeholder="Ej. Adelanto lote 26-108 solicitado por Producción", key="hx_f_mot")
 
-                if st.button("💾 Guardar Registro de Horas Extras", type="primary", use_container_width=True, key="btn_hx_save"):
-                    ok_x, msg_x = db_module.add_horas_extras({
+                def _payload_hx_actual() -> dict:
+                    return {
                         "fecha": hx_fecha.strftime("%Y-%m-%d"),
                         "tipo_extra": hx_tipo,
-                        "departamento_solicitante": hx_depto,
-                        "area": hx_area,
-                        "sala": "" if hx_sala == "Toda el área" else hx_sala,
+                        "departamentos": hx_deptos or ["Producción"],
+                        "areas": hx_areas,
+                        "salas": hx_salas,
                         "equipos": hx_eqs,
-                        "hora_inicio": hx_hini,
-                        "hora_fin": hx_hfin,
-                        "horas_extra": hx_hrs,
+                        "hora_inicio": hx_hini.strip(),
+                        "hora_fin": hx_hfin.strip(),
+                        "horas_extra": float(hx_hrs),
                         "tecnicos": hx_tecs,
-                        "motivo": hx_mot,
+                        "motivo": hx_mot.strip(),
                         "registrado_por": (user or {}).get("name", "Admin"),
-                    })
-                    if ok_x:
-                        st.session_state["hx_feedback_msg"] = f"✅ {msg_x}"
+                    }
+
+                # Botones de acción: añadir bloque (para distintos horarios/equipos en el mismo día) o guardar directo
+                bx1, bx2 = st.columns([1.05, 1.35])
+                if bx1.button(
+                    "➕ Añadir otro bloque del día",
+                    use_container_width=True,
+                    help="Úsalo si otro departamento o área se queda en un horario distinto o con otros técnicos el mismo día.",
+                    key="btn_hx_add_queue",
+                ):
+                    if not hx_areas:
+                        st.error("Selecciona al menos un Área antes de añadir el bloque.")
+                    elif not hx_deptos:
+                        st.error("Selecciona al menos un Departamento Solicitante.")
+                    else:
+                        st.session_state["hx_bloques_cola"].append(_payload_hx_actual())
+                        st.session_state["hx_reset_fields"] = True
+                        st.rerun()
+
+                lbl_btn_save = (
+                    f"💾 Guardar {len(cola_hx)} bloque(s) en cola"
+                    if cola_hx else
+                    "💾 Guardar Registro de Horas Extras"
+                )
+                if bx2.button(lbl_btn_save, type="primary", use_container_width=True, key="btn_hx_save"):
+                    if cola_hx:
+                        guardados = 0
+                        errores_g = []
+                        for blk in list(cola_hx):
+                            ok_b, msg_b = db_module.add_horas_extras(blk)
+                            if ok_b:
+                                guardados += 1
+                            else:
+                                errores_g.append(msg_b)
+                        st.session_state["hx_bloques_cola"] = []
+                        if guardados:
+                            st.session_state["hx_feedback_msg"] = f"✅ Se registraron {guardados} bloque(s) de horas extras correctamente."
+                        if errores_g:
+                            st.session_state["hx_error_msg"] = " | ".join(errores_g)
                         st.rerun()
                     else:
-                        st.error(msg_x)
+                        if not hx_areas:
+                            st.error("Selecciona al menos un Área.")
+                        elif not hx_deptos:
+                            st.error("Selecciona al menos un Departamento Solicitante.")
+                        else:
+                            ok_x, msg_x = db_module.add_horas_extras(_payload_hx_actual())
+                            if ok_x:
+                                st.session_state["hx_reset_fields"] = True
+                                st.session_state["hx_feedback_msg"] = f"✅ {msg_x}"
+                                st.rerun()
+                            else:
+                                st.error(msg_x)
+
+                # Mostrar lista temporal de bloques solo si el admin añadió bloques con "➕ Añadir otro bloque"
+                if cola_hx:
+                    st.markdown(f"**🧾 Bloques pendientes por guardar ({len(cola_hx)}):**")
+                    for idx_q, blk in enumerate(list(cola_hx)):
+                        qc1, qc2 = st.columns([4.4, 0.6], vertical_alignment="center")
+                        dep_t = ", ".join(blk.get("departamentos") or [])
+                        ar_t = ", ".join(blk.get("areas") or [])
+                        sl_t = ", ".join(blk.get("salas") or []) or "Toda el área"
+                        eq_t = f" • Eq: {', '.join(blk['equipos'][:2])}" + (f" (+{len(blk['equipos'])-2})" if len(blk["equipos"]) > 2 else "") if blk.get("equipos") else ""
+                        tc_t = f" • 👷 {', '.join(blk['tecnicos'])}" if blk.get("tecnicos") else ""
+                        qc1.caption(
+                            f"**{idx_q + 1}.** `{blk['fecha']}` ({blk['hora_inicio']}–{blk['hora_fin']} • **+{blk['horas_extra']:g}h**) — "
+                            f"**{ar_t}** ({sl_t}){eq_t} • Depto: {dep_t}{tc_t}"
+                        )
+                        if qc2.button("✖️", key=f"hx_rm_q_{idx_q}", help="Quitar bloque"):
+                            st.session_state["hx_bloques_cola"].pop(idx_q)
+                            st.rerun()
+                    st.caption("Puedes seguir añadiendo bloques arriba o pulsar **💾 Guardar bloque(s) en cola** para registrarlos todos.")
             else:
                 st.caption("🔒 Solo el Administrador Interno o Principal puede registrar horas extras.")
 
@@ -390,11 +534,15 @@ def render_bloque_regimen_y_horas_extras(
                         "ID": f"HE-{x['id']}",
                         "Fecha": x["fecha"],
                         "Tipo": x["tipo_extra"],
-                        "Área": x["area"],
-                        "Sala / Equipos": (", ".join(x["equipos"]) if x["equipos"] else (x["sala"] or "Toda el área")),
-                        "Horas": f"+{x['horas_extra']:g} h",
+                        "Solicitó": ", ".join(x.get("departamentos") or [x.get("departamento_solicitante", "")]),
+                        "Área(s)": ", ".join(x.get("areas") or [x.get("area", "")]),
+                        "Sala(s)": (", ".join(x.get("salas") or []) or "Toda el área"),
+                        "Equipo(s)": (", ".join(x.get("equipos") or []) or "Todos"),
+                        "Horario / Horas": (
+                            f"{x['hora_inicio']}–{x['hora_fin']} (+{x['horas_extra']:g}h)"
+                            if (x.get("hora_inicio") and x.get("hora_fin")) else f"+{x['horas_extra']:g} h"
+                        ),
                         "Técnicos": ", ".join(x["tecnicos"]) if x["tecnicos"] else "-",
-                        "Solicitó": x["departamento_solicitante"],
                     }
                     for x in extras_per
                 ])

@@ -12068,17 +12068,23 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
                     etq_x = f"Fin de semana +{pct_r:g}%"
             if monto_x <= 0:
                 continue
-            libro.append({
-                "Fecha": hx.get("fecha", ""),
-                "Mes": hx.get("mes") or "Ene",
-                "Área": hx.get("area") or "General",
-                "Equipo": eq_lbl_x,
-                "Categoría": "Mano de Obra Interna",
-                "Tipo": "Preventivo" if "prevent" in (hx.get("motivo") or "").lower() else "Correctivo",
-                "Referencia": f"HE-{hx.get('id', '')}",
-                "Detalle": f"{nom_tx} — {tipo_x} ({hrs_x:.1f} h × {pres['simbolo']}{tar_x:.2f}/h • {etq_x})",
-                "Monto": monto_x,
-            })
+            areas_x = hx.get("areas") or [hx.get("area") or "General"]
+            n_ax = max(1, len(areas_x))
+            monto_base_a = round(monto_x / n_ax, 2)
+            for idx_ax, area_it in enumerate(areas_x):
+                monto_it = round(monto_x - monto_base_a * (n_ax - 1), 2) if idx_ax == n_ax - 1 else monto_base_a
+                pror_tag = f" • 1/{n_ax} áreas" if n_ax > 1 else ""
+                libro.append({
+                    "Fecha": hx.get("fecha", ""),
+                    "Mes": hx.get("mes") or "Ene",
+                    "Área": area_it or "General",
+                    "Equipo": eq_lbl_x,
+                    "Categoría": "Mano de Obra Interna",
+                    "Tipo": "Preventivo" if "prevent" in (hx.get("motivo") or "").lower() else "Correctivo",
+                    "Referencia": f"HE-{hx.get('id', '')}",
+                    "Detalle": f"{nom_tx} — {tipo_x} ({hrs_x:.1f} h × {pres['simbolo']}{tar_x:.2f}/h • {etq_x}{pror_tag})",
+                    "Monto": monto_it,
+                })
 
     # 2. Repuestos / Piezas consumidos
     movs = get_repuestos_movimientos(limite=2000)
@@ -14208,9 +14214,28 @@ def _ensure_asistencia_extras_tables(c, db_type):
             tecnicos_json TEXT DEFAULT '[]',
             motivo TEXT DEFAULT '',
             registrado_por TEXT DEFAULT '',
-            fecha_registro TEXT NOT NULL
+            fecha_registro TEXT NOT NULL,
+            departamentos_json TEXT DEFAULT '[]',
+            areas_json TEXT DEFAULT '[]',
+            salas_json TEXT DEFAULT '[]'
         )
     """)
+    try:
+        if db_type == "postgres":
+            c.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'horas_extras_registro'")
+            ex_hx = {r[0].lower() for r in c.fetchall()}
+        else:
+            c.execute("PRAGMA table_info(horas_extras_registro)")
+            ex_hx = {r[1].lower() for r in c.fetchall()}
+        for col_n, col_t, col_d in [
+            ("departamentos_json", "TEXT", "'[]'"),
+            ("areas_json", "TEXT", "'[]'"),
+            ("salas_json", "TEXT", "'[]'"),
+        ]:
+            if col_n not in ex_hx:
+                c.execute(f"ALTER TABLE horas_extras_registro ADD COLUMN {col_n} {col_t} DEFAULT {col_d}")
+    except Exception:
+        pass
 
 
 def get_fichaje_config(cfg=None):
@@ -14679,8 +14704,22 @@ def save_regimen_operativo_config(regimen_dict):
     return True, "Régimen operativo de turnos y feriados guardado correctamente."
 
 
+def _dedup_lista_txt(items_raw):
+    out = []
+    seen = set()
+    for it in (items_raw or []):
+        s = str(it or "").strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
 def add_horas_extras(data):
-    """Registra un bloque único de Horas Extras (solicitado por Producción/depto., registrado por Admin Interno)."""
+    """
+    Registra un bloque de Horas Extras (soporta múltiples departamentos solicitantes,
+    múltiples áreas, múltiples salas, múltiples equipos y múltiples técnicos).
+    """
     f_str = str(data.get("fecha") or date.today().strftime("%Y-%m-%d"))[:10]
     try:
         dt_f = datetime.strptime(f_str, "%Y-%m-%d")
@@ -14689,9 +14728,27 @@ def add_horas_extras(data):
     except Exception:
         return False, "Fecha inválida."
 
-    area = str(data.get("area") or "").strip()
-    if not area:
-        return False, "Selecciona un Área."
+    areas_in = data.get("areas")
+    if isinstance(areas_in, list):
+        areas = _dedup_lista_txt(areas_in)
+    else:
+        areas = _dedup_lista_txt([data.get("area")])
+    if not areas:
+        return False, "Selecciona al menos un Área."
+
+    deptos_in = data.get("departamentos")
+    if isinstance(deptos_in, list):
+        departamentos = _dedup_lista_txt(deptos_in)
+    else:
+        departamentos = _dedup_lista_txt([data.get("departamento_solicitante")])
+    if not departamentos:
+        departamentos = ["Producción"]
+
+    salas_in = data.get("salas")
+    if isinstance(salas_in, list):
+        salas = _dedup_lista_txt(salas_in)
+    else:
+        salas = _dedup_lista_txt([data.get("sala")])
 
     hrs = float(data.get("horas_extra") or 0.0)
     if hrs <= 0:
@@ -14703,8 +14760,12 @@ def add_horas_extras(data):
     if tipo_e not in TIPOS_HORAS_EXTRAS:
         tipo_e = "Post-turno L–V"
 
-    equipos = [str(x).strip() for x in (data.get("equipos") or []) if str(x).strip()]
-    tecnicos = [str(x).strip() for x in (data.get("tecnicos") or []) if str(x).strip()]
+    equipos = _dedup_lista_txt(data.get("equipos") or [])
+    tecnicos = _dedup_lista_txt(data.get("tecnicos") or [])
+
+    depto_lbl = ", ".join(departamentos)
+    area_lbl = ", ".join(areas)
+    sala_lbl = ", ".join(salas)
 
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -14714,13 +14775,14 @@ def add_horas_extras(data):
         INSERT INTO horas_extras_registro (
             fecha, anio, mes, tipo_extra, departamento_solicitante, area, sala,
             equipos_json, hora_inicio, hora_fin, horas_extra, tecnicos_json,
-            motivo, registrado_por, fecha_registro
-        ) VALUES ({', '.join([ph]*15)})
+            motivo, registrado_por, fecha_registro,
+            departamentos_json, areas_json, salas_json
+        ) VALUES ({', '.join([ph]*18)})
     """, (
         f_str, anio_s, mes_s, tipo_e,
-        str(data.get("departamento_solicitante") or "Producción").strip(),
-        area,
-        str(data.get("sala") or "").strip(),
+        depto_lbl,
+        area_lbl,
+        sala_lbl,
         json.dumps(equipos, ensure_ascii=False),
         str(data.get("hora_inicio") or "").strip(),
         str(data.get("hora_fin") or "").strip(),
@@ -14729,10 +14791,13 @@ def add_horas_extras(data):
         str(data.get("motivo") or "").strip(),
         str(data.get("registrado_por") or "").strip(),
         datetime.now().strftime("%Y-%m-%d %H:%M"),
+        json.dumps(departamentos, ensure_ascii=False),
+        json.dumps(areas, ensure_ascii=False),
+        json.dumps(salas, ensure_ascii=False),
     ))
     conn.commit()
     conn.close()
-    return True, f"Horas extras registradas: +{hrs:.1f} h en {area} ({f_str} • {tipo_e})."
+    return True, f"Horas extras registradas: +{hrs:.1f} h en {area_lbl} ({f_str} • {tipo_e})."
 
 
 def get_horas_extras(anio=None, mes=None, area=None, limite=500):
@@ -14745,42 +14810,64 @@ def get_horas_extras(anio=None, mes=None, area=None, limite=500):
         conds.append(f"anio = {ph}"); params.append(str(anio))
     if mes and mes != "Todos":
         conds.append(f"mes = {ph}"); params.append(mes)
-    if area and area != "Todas":
-        conds.append(f"area = {ph}"); params.append(area)
     where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    lim_sql = max(int(limite), 2000) if (area and area != "Todas") else int(limite)
     c.execute(
-        f"SELECT id, fecha, anio, mes, tipo_extra, departamento_solicitante, area, sala, equipos_json, hora_inicio, hora_fin, horas_extra, tecnicos_json, motivo, registrado_por, fecha_registro "
+        f"SELECT id, fecha, anio, mes, tipo_extra, departamento_solicitante, area, sala, equipos_json, "
+        f"hora_inicio, hora_fin, horas_extra, tecnicos_json, motivo, registrado_por, fecha_registro, "
+        f"departamentos_json, areas_json, salas_json "
         f"FROM horas_extras_registro {where} ORDER BY fecha DESC, id DESC LIMIT {ph}",
-        tuple(params + [int(limite)])
+        tuple(params + [lim_sql])
     )
     rows = []
+    area_target_l = str(area or "").strip().lower()
+    filtrar_area = bool(area and area not in ("Todas", "GLOBAL", "Global"))
+
     for r in c.fetchall():
-        try:
-            eqs = json.loads(r[8] or "[]")
-        except Exception:
-            eqs = []
-        try:
-            tecs = json.loads(r[12] or "[]")
-        except Exception:
-            tecs = []
+        def _parse_jl(raw_j, fallback_str=""):
+            try:
+                lst = json.loads(raw_j or "[]")
+            except Exception:
+                lst = []
+            if isinstance(lst, list) and lst:
+                return _dedup_lista_txt(lst)
+            if fallback_str and str(fallback_str).strip():
+                return _dedup_lista_txt([p.strip() for p in str(fallback_str).split(",") if p.strip()])
+            return []
+
+        eqs = _parse_jl(r[8], "")
+        tecs = _parse_jl(r[12], "")
+        deptos = _parse_jl(r[16], r[5]) or ["Producción"]
+        areas_l = _parse_jl(r[17], r[6])
+        salas_l = _parse_jl(r[18], r[7])
+
+        if filtrar_area:
+            if not any(a_it.lower() == area_target_l for a_it in areas_l):
+                continue
+
         rows.append({
             "id": r[0],
             "fecha": r[1],
             "anio": r[2],
             "mes": r[3],
             "tipo_extra": r[4],
-            "departamento_solicitante": r[5],
-            "area": r[6],
-            "sala": r[7],
-            "equipos": eqs if isinstance(eqs, list) else [],
+            "departamento_solicitante": ", ".join(deptos),
+            "departamentos": deptos,
+            "area": ", ".join(areas_l) if areas_l else (r[6] or ""),
+            "areas": areas_l if areas_l else ([r[6]] if r[6] else []),
+            "sala": ", ".join(salas_l),
+            "salas": salas_l,
+            "equipos": eqs,
             "hora_inicio": r[9],
             "hora_fin": r[10],
             "horas_extra": float(r[11] or 0.0),
-            "tecnicos": tecs if isinstance(tecs, list) else [],
+            "tecnicos": tecs,
             "motivo": r[13],
             "registrado_por": r[14],
             "fecha_registro": r[15],
         })
+        if len(rows) >= int(limite):
+            break
     conn.close()
     return rows
 
@@ -14794,6 +14881,47 @@ def delete_horas_extras(extra_id):
     conn.commit()
     conn.close()
     return True
+
+
+def _sumar_horas_extras_sin_solape(extras_list):
+    """
+    Calcula el tiempo operativo extra neto por fecha uniendo intervalos solapados
+    (ej. si dos áreas/bloques corren 17:00-20:00 y 17:00-21:00 el mismo día, el total
+    global del día es 4.0h; si corren 08:00-12:00 y 13:00-17:00, el total es 8.0h).
+    """
+    por_fecha = {}
+    for x in (extras_list or []):
+        f_x = str(x.get("fecha") or "")[:10]
+        por_fecha.setdefault(f_x, []).append(x)
+
+    total_hrs = 0.0
+    for f_x, lista in por_fecha.items():
+        intervalos = []
+        sin_hora_max = 0.0
+        for it in lista:
+            h1 = _hora_str_a_float(it.get("hora_inicio"), None)
+            h2 = _hora_str_a_float(it.get("hora_fin"), None)
+            hrs_decl = float(it.get("horas_extra") or 0.0)
+            if h1 is not None and h2 is not None and hrs_decl > 0:
+                if h2 <= h1:
+                    h2 = h1 + hrs_decl
+                intervalos.append((h1, min(h1 + hrs_decl, h2) if abs((h2 - h1) - hrs_decl) > 0.25 else h2))
+            else:
+                sin_hora_max = max(sin_hora_max, hrs_decl)
+
+        hrs_dia = 0.0
+        if intervalos:
+            intervalos.sort()
+            merged = [intervalos[0]]
+            for s, e in intervalos[1:]:
+                ps, pe = merged[-1]
+                if s <= pe:
+                    merged[-1] = (ps, max(pe, e))
+                else:
+                    merged.append((s, e))
+            hrs_dia = sum(max(0.0, e - s) for s, e in merged)
+        total_hrs += max(hrs_dia, sin_hora_max)
+    return round(total_hrs, 1)
 
 
 def calcular_horas_operativas_programadas(mes_str, anio_str, area=None, cfg=None):
@@ -14846,15 +14974,7 @@ def calcular_horas_operativas_programadas(mes_str, anio_str, area=None, cfg=None
     except Exception:
         extras_list = []
 
-    if area and area not in ("Todas", "GLOBAL", "Global"):
-        horas_extras = round(sum(float(x.get("horas_extra") or 0.0) for x in extras_list), 1)
-    else:
-        # A nivel Global de planta, sumar el máximo de horas extras por fecha (evita multiplicar si 2 áreas coincidieron el mismo día)
-        por_fecha = {}
-        for x in extras_list:
-            f_x = x.get("fecha", "")
-            por_fecha[f_x] = max(por_fecha.get(f_x, 0.0), float(x.get("horas_extra") or 0.0))
-        horas_extras = round(sum(por_fecha.values()), 1)
+    horas_extras = _sumar_horas_extras_sin_solape(extras_list)
 
     if es_24_7:
         horas_extras_ef = 0.0
