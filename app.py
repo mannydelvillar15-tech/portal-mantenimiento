@@ -1126,9 +1126,9 @@ def render_auth_screen():
                 key="reg_u_depto"
             )
             r_cod_emp = rc_d2.text_input(
-                "Código de Empleado *",
-                placeholder="Ej. EMP-123",
-                help="Se guardará en tu perfil para autocompletar automáticamente tus solicitudes de tickets.",
+                "Código de Empleado (Opcional)",
+                placeholder="Ej. EMP-123 (opcional)",
+                help="Si lo ingresas, se completará automáticamente en las secciones donde se requiera. Déjalo vacío para cuentas compartidas (ej. Taller).",
                 key="reg_u_cod_emp"
             )
 
@@ -1160,21 +1160,21 @@ def render_auth_screen():
                     st.error("Ingresa al menos un Nombre y un Apellido (ej. Juan Pérez) para generar el usuario.")
                 elif not r_depto:
                     st.error("Selecciona un departamento.")
-                elif not r_cod_emp.strip():
-                    st.error("Ingresa tu Código de Empleado (ej. EMP-123).")
                 elif len(r_pin) != 4 or not r_pin.isdigit():
                     st.error("El PIN debe contener exactamente 4 dígitos numéricos.")
                 else:
+                    cod_emp_clean = r_cod_emp.strip().upper()
                     ok, msg = db.register_user(
                         usuario_generado,
                         r_pin,
                         r_nombre.strip(),
                         r_depto,
-                        codigo_empleado=r_cod_emp.strip().upper(),
+                        codigo_empleado=cod_emp_clean,
                     )
                     if ok:
                         st.session_state["limpiar_registro_user"] = True
-                        st.session_state["reg_user_msg"] = f"¡Usuario '{usuario_generado}' (Cód. {r_cod_emp.strip().upper()}) registrado exitosamente! Ahora puedes iniciar sesión."
+                        tag_cod_ok = f" (Cód. {cod_emp_clean})" if cod_emp_clean else ""
+                        st.session_state["reg_user_msg"] = f"¡Usuario '{usuario_generado}'{tag_cod_ok} registrado exitosamente! Ahora puedes iniciar sesión."
                         st.rerun()
                     else:
                         st.error(msg)
@@ -3357,7 +3357,7 @@ def modal_historial_accesos():
                 key="new_ai_user"
             )
             ai_cod_emp = ai_c4.text_input(
-                "Código de Empleado",
+                "Código de Empleado (Opcional)",
                 placeholder="Ej. EMP-002",
                 key="new_ai_cod_emp"
             )
@@ -8022,7 +8022,7 @@ def render_dashboard():
             if u_cod_emp_def:
                 st.caption(f"✨ **Datos autocompletados con tu sesión activa:** `@{user.get('username', '')}` • 🪪 `{u_cod_emp_def}` (editables si registras a nombre de otra persona).")
             else:
-                st.caption("ℹ️ Tu cuenta aún no tiene un **Código de Empleado** asignado; puedes escribirlo aquí o pedir al Administrador que lo agregue en **🛡️ Panel Admin → 👥 Usuarios Registrados**.")
+                st.caption("ℹ️ Esta cuenta no tiene **Código de Empleado** registrado (ej. cuenta compartida de taller); complétalo manualmente para registrar la solicitud.")
 
             # Prioridad + Técnico Asignado según rol (solo Administradores pueden elegir; demás usuarios = Automático)
             if is_admin:
