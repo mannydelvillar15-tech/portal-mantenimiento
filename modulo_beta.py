@@ -934,6 +934,24 @@ def _build_tool_declarations(puede_ver_costos: bool, puede_acciones: bool = True
             },
         })
 
+    decls.append({
+        "name": "confirmar_fichaje_taller",
+        "description": (
+            "Confirma o cancela un marcaje de fichaje RFID/PIN pendiente en la Pantalla de Inicio del taller "
+            "cuando el técnico dice por voz 'confirmar entrada', 'es entrada', 'confirmar salida', 'es salida' o 'cancelar fichaje'."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "accion": {
+                    "type": "STRING",
+                    "description": "Acción solicitada por el técnico: 'entrada', 'salida' o 'cancelar'.",
+                },
+            },
+            "required": ["accion"],
+        },
+    })
+
     return decls
 
 
@@ -2738,6 +2756,17 @@ def _ejecutar_herramienta(
                 "instruccion": "Informa al usuario que el Acta de Relevo ya está lista debajo con texto listo para copiar a WhatsApp y botón de descarga PDF.",
             }
 
+        if fn_name == "confirmar_fichaje_taller":
+            import modulo_asistencia_extras as _mae
+            acc_f = str(args.get("accion") or "").strip().lower()
+            ok_f, msg_f = _mae.ejecutar_confirmacion_fichaje(db, acc_f, origen_lbl="Voz BETA")
+            return {
+                "ok": ok_f,
+                "accion": acc_f,
+                "mensaje": msg_f,
+                "instruccion": "Confirma brevemente en voz alta el resultado del fichaje al técnico.",
+            }
+
         return {"error": f"Herramienta '{fn_name}' no reconocida."}
     except Exception as exc:
         return {"error": f"No se pudo consultar {fn_name}: {exc}"}
@@ -2835,6 +2864,28 @@ def ejecutar_turno_beta(
     Ejecuta un turno completo de conversación con BETA usando Gemini + Function Calling.
     Retorna {'ok': bool, 'texto': str, 'modelo': str, 'tools_usadas': list[str], 'error': str}.
     """
+    # Intercepción instantánea por voz/texto si hay un fichaje RFID/PIN esperando confirmación Entrada/Salida
+    if st.session_state.get("fichaje_pendiente") and prompt_texto and not audio_bytes:
+        _pt_low = " ".join(str(prompt_texto).strip().lower().split())
+        _acc_det = None
+        if any(p in _pt_low for p in ("cancelar", "anular", "no fui", "no soy", "descartar")):
+            _acc_det = "cancelar"
+        elif any(p in _pt_low for p in ("confirmar salida", "confirma salida", "es salida", "registrar salida", "marcar salida", "voy saliendo")) or _pt_low in ("salida", "salir", "voy de salida"):
+            _acc_det = "salida"
+        elif any(p in _pt_low for p in ("confirmar entrada", "confirma entrada", "es entrada", "registrar entrada", "marcar entrada", "estoy entrando")) or _pt_low in ("entrada", "entrar", "llegue", "llegué"):
+            _acc_det = "entrada"
+        if _acc_det:
+            import modulo_asistencia_extras as _mae
+            _ok_fi, _msg_fi = _mae.ejecutar_confirmacion_fichaje(db, _acc_det, origen_lbl="Voz BETA")
+            return {
+                "ok": True,
+                "texto": f"{'✅' if _ok_fi else '⚠️'} {_msg_fi}",
+                "modelo": "fichaje-directo",
+                "tools_usadas": ["confirmar_fichaje_taller"],
+                "pending_actions": {},
+                "error": "",
+            }
+
     api_key = _get_gemini_api_key()
     if not api_key:
         return {

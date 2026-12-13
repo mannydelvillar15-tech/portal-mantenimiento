@@ -1386,6 +1386,7 @@ def _migrar_columnas_tecnicos(c, db_type):
         ("tarifa_hora", "REAL", "0.0"),
         ("usuario_vinculado", "TEXT", "''"),
         ("pin_firma", "TEXT", "''"),
+        ("codigo_rfid", "TEXT", "''"),
     ]
     if db_type == "postgres":
         c.execute("""
@@ -2204,6 +2205,7 @@ def init_db():
     """)
 
     _ensure_cajas_herramientas_tables(c, db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
 
     # Sincronizar prev_programados y prev_realizados de cualquier año ya cargado en plan_mantenimiento_items
     c.execute("SELECT DISTINCT anio FROM plan_mantenimiento_items")
@@ -2238,6 +2240,9 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_caja_herr_tec ON herramientas_caja_tecnico (tecnico_id, activa)",
         "CREATE INDEX IF NOT EXISTS idx_actas_caja_tec ON herramientas_actas_caja (tecnico_id, version_num DESC)",
         "CREATE INDEX IF NOT EXISTS idx_arqueos_caja_tec ON herramientas_arqueos_caja (tecnico_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_asist_tec_fecha ON asistencia_tecnicos (tecnico_id, fecha DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_asist_estado ON asistencia_tecnicos (estado, fecha DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_hextras_anio_mes ON horas_extras_registro (anio, mes, area)",
     ]
     for idx_q in indices_sql:
         try:
@@ -8002,13 +8007,18 @@ def mover_plan_item_a_slot_disponible(
 # ==============================================================================
 
 def get_tecnicos_planta(solo_activos=False):
-    conn, _ = get_connection()
+    conn, db_type = get_connection()
     c = conn.cursor()
-    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma"
-    if solo_activos:
-        c.execute(f"SELECT {cols_q} FROM tecnicos_planta WHERE activo = 1 ORDER BY id ASC")
-    else:
-        c.execute(f"SELECT {cols_q} FROM tecnicos_planta ORDER BY activo DESC, id ASC")
+    cols_q = "id, nombre, especialidad, turno, activo, ausencias_json, codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma, codigo_rfid"
+    sql_q = f"SELECT {cols_q} FROM tecnicos_planta {'WHERE activo = 1 ' if solo_activos else ''}ORDER BY {'id ASC' if solo_activos else 'activo DESC, id ASC'}"
+    try:
+        c.execute(sql_q)
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
+        _migrar_columnas_tecnicos(c, db_type)
+        conn.commit()
+        c.execute(sql_q)
     rows = []
     for r in c.fetchall():
         try:
@@ -8034,6 +8044,7 @@ def get_tecnicos_planta(solo_activos=False):
             "tarifa_hora": float(r[11] or 0.0),
             "usuario_vinculado": (r[12] or "").strip(),
             "pin_firma": (r[13] or "").strip(),
+            "codigo_rfid": (r[14] or "").strip().upper(),
         })
     conn.close()
     return rows
@@ -8054,6 +8065,7 @@ def save_tecnico_planta(
     tarifa_hora=None,
     usuario_vinculado=None,
     pin_firma=None,
+    codigo_rfid=None,
 ):
     nom = (nombre or "").strip()
     if not nom:
@@ -8063,8 +8075,14 @@ def save_tecnico_planta(
     conn, db_type = get_connection()
     c = conn.cursor()
     ph = _ph(db_type)
+    try:
+        _migrar_columnas_tecnicos(c, db_type)
+    except Exception:
+        if db_type == "postgres":
+            conn.rollback()
 
     cod_chk = (str(codigo_empleado).strip() if codigo_empleado is not None else "")
+    rfid_chk = (str(codigo_rfid).strip().upper() if codigo_rfid is not None else "")
     if tecnico_id is None:
         if cod_chk:
             c.execute(
@@ -8075,6 +8093,15 @@ def save_tecnico_planta(
             if dup_c:
                 conn.close()
                 return False, f"Ese técnico ya existe: el código de empleado '{cod_chk}' ya está asignado a '{dup_c[0]}'."
+        if rfid_chk:
+            c.execute(
+                f"SELECT nombre FROM tecnicos_planta WHERE UPPER(TRIM(COALESCE(codigo_rfid, ''))) = UPPER({ph})",
+                (rfid_chk,),
+            )
+            dup_r = c.fetchone()
+            if dup_r:
+                conn.close()
+                return False, f"El llavero/tarjeta RFID '{rfid_chk}' ya está asignado a '{dup_r[0]}'."
     else:
         if cod_chk:
             c.execute(
@@ -8085,14 +8112,23 @@ def save_tecnico_planta(
             if dup_c:
                 conn.close()
                 return False, f"Ese técnico ya existe: el código de empleado '{cod_chk}' ya está asignado a '{dup_c[0]}'."
+        if rfid_chk:
+            c.execute(
+                f"SELECT nombre FROM tecnicos_planta WHERE UPPER(TRIM(COALESCE(codigo_rfid, ''))) = UPPER({ph}) AND id != {ph}",
+                (rfid_chk, int(tecnico_id)),
+            )
+            dup_r = c.fetchone()
+            if dup_r:
+                conn.close()
+                return False, f"El llavero/tarjeta RFID '{rfid_chk}' ya está asignado a '{dup_r[0]}'."
 
     if tecnico_id is not None:
         # Preservar ficha ampliada existente si no se pasan explícitamente
         c.execute(
-            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma FROM tecnicos_planta WHERE id = {ph}",
+            f"SELECT codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora, usuario_vinculado, pin_firma, codigo_rfid FROM tecnicos_planta WHERE id = {ph}",
             (int(tecnico_id),)
         )
-        prev = c.fetchone() or ("", "", "", "", "[]", 0.0, "", "")
+        prev = c.fetchone() or ("", "", "", "", "[]", 0.0, "", "", "")
         cod_v = prev[0] if codigo_empleado is None else str(codigo_empleado).strip()
         tel_v = prev[1] if telefono is None else str(telefono).strip()
         mail_v = prev[2] if email is None else str(email).strip()
@@ -8101,13 +8137,14 @@ def save_tecnico_planta(
         tar_v = float(prev[5] or 0.0) if tarifa_hora is None else max(0.0, float(tarifa_hora or 0.0))
         usr_v = (prev[6] or "").strip() if usuario_vinculado is None else str(usuario_vinculado).strip()
         pin_v = (prev[7] or "").strip() if pin_firma is None else str(pin_firma).strip()
+        rfid_v = (prev[8] or "").strip().upper() if codigo_rfid is None else rfid_chk
         c.execute(f"""
             UPDATE tecnicos_planta
             SET nombre = {ph}, especialidad = {ph}, turno = {ph}, activo = {ph}, ausencias_json = {ph},
                 codigo_empleado = {ph}, telefono = {ph}, email = {ph}, fecha_ingreso = {ph}, certificaciones_json = {ph},
-                tarifa_hora = {ph}, usuario_vinculado = {ph}, pin_firma = {ph}
+                tarifa_hora = {ph}, usuario_vinculado = {ph}, pin_firma = {ph}, codigo_rfid = {ph}
             WHERE id = {ph}
-        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, tar_v, usr_v, pin_v, int(tecnico_id)))
+        """, (nom, esp, turno, int(activo), aus_json, cod_v, tel_v, mail_v, fing_v, cert_json, tar_v, usr_v, pin_v, rfid_v, int(tecnico_id)))
         msg = f"Técnico '{nom}' actualizado correctamente."
     else:
         cert_json = json.dumps(certificaciones or [], ensure_ascii=False)
@@ -8118,8 +8155,8 @@ def save_tecnico_planta(
             INSERT INTO tecnicos_planta (
                 nombre, especialidad, turno, activo, ausencias_json,
                 codigo_empleado, telefono, email, fecha_ingreso, certificaciones_json, tarifa_hora,
-                usuario_vinculado, pin_firma
-            ) VALUES ({', '.join([ph]*13)})
+                usuario_vinculado, pin_firma, codigo_rfid
+            ) VALUES ({', '.join([ph]*14)})
         """, (
             nom, esp, turno, int(activo), aus_json,
             str(codigo_empleado or "").strip(),
@@ -8130,6 +8167,7 @@ def save_tecnico_planta(
             tar_v,
             usr_v,
             pin_v,
+            rfid_chk,
         ))
         msg = f"Técnico '{nom}' ({esp}) agregado al equipo."
     conn.commit()
@@ -11694,6 +11732,7 @@ def get_presupuesto_anio(anio):
             "sabado_pm_pct": float((rec_raw or {}).get("sabado_pm_pct", 100.0)),
             "domingo_pct": float((rec_raw or {}).get("domingo_pct", 100.0)),
             "extra_lv_pct": float((rec_raw or {}).get("extra_lv_pct", 35.0)),
+            "feriado_pct": float((rec_raw or {}).get("feriado_pct", 100.0)),
         }
         return {
             "anio": row[0],
@@ -11719,6 +11758,7 @@ def get_presupuesto_anio(anio):
             "sabado_pm_pct": 100.0,
             "domingo_pct": 100.0,
             "extra_lv_pct": 35.0,
+            "feriado_pct": 100.0,
         },
     }
 
@@ -11994,6 +12034,51 @@ def calcular_resumen_costos(anio, mes="Todos", area="Todas"):
             "Detalle": f"{ck.get('tecnico') or 'Técnico'} ({hrs:.1f} h × {pres['simbolo']}{tar:.2f}/h{tag_rec})",
             "Monto": monto,
         })
+
+    # 1c. Mano de Obra Interna — Horas Extras Registradas por Administración (Post-turno, Fin de semana, Feriado)
+    try:
+        extras_reg_y = get_horas_extras(anio=anio_s, limite=2000)
+    except Exception:
+        extras_reg_y = []
+    for hx in extras_reg_y:
+        hrs_x = float(hx.get("horas_extra") or 0.0)
+        tecs_x = hx.get("tecnicos") or []
+        if hrs_x <= 0 or not tecs_x:
+            continue
+        tipo_x = (hx.get("tipo_extra") or "Post-turno L–V").strip()
+        eqs_x = hx.get("equipos") or []
+        eq_lbl_x = ", ".join(eqs_x[:2]) + (f" (+{len(eqs_x)-2})" if len(eqs_x) > 2 else "") if eqs_x else (hx.get("sala") or "General")
+        for nom_tx in tecs_x:
+            tar_x = _tarifa_tecnico(nom_tx)
+            if "feriado" in tipo_x.lower():
+                pct_r = float(recargos_cfg.get("feriado_pct", 100.0))
+                monto_x = round(hrs_x * tar_x * (1.0 + pct_r / 100.0), 2)
+                etq_x = f"Feriado +{pct_r:g}%"
+            elif "post-turno" in tipo_x.lower() or "l–v" in tipo_x.lower() or "l-v" in tipo_x.lower():
+                pct_r = float(recargos_cfg.get("extra_lv_pct", 35.0))
+                monto_x = round(hrs_x * tar_x * (1.0 + pct_r / 100.0), 2)
+                etq_x = f"Extra L–V +{pct_r:g}%"
+            else:
+                monto_x, etq_x = _calcular_costo_mano_obra_con_recargos(
+                    hrs_x, tar_x, hx.get("fecha", ""), hx.get("hora_inicio", ""), hx.get("hora_fin", ""), recargos_cfg
+                )
+                if not etq_x:
+                    pct_r = float(recargos_cfg.get("domingo_pct", 100.0))
+                    monto_x = round(hrs_x * tar_x * (1.0 + pct_r / 100.0), 2)
+                    etq_x = f"Fin de semana +{pct_r:g}%"
+            if monto_x <= 0:
+                continue
+            libro.append({
+                "Fecha": hx.get("fecha", ""),
+                "Mes": hx.get("mes") or "Ene",
+                "Área": hx.get("area") or "General",
+                "Equipo": eq_lbl_x,
+                "Categoría": "Mano de Obra Interna",
+                "Tipo": "Preventivo" if "prevent" in (hx.get("motivo") or "").lower() else "Correctivo",
+                "Referencia": f"HE-{hx.get('id', '')}",
+                "Detalle": f"{nom_tx} — {tipo_x} ({hrs_x:.1f} h × {pres['simbolo']}{tar_x:.2f}/h • {etq_x})",
+                "Monto": monto_x,
+            })
 
     # 2. Repuestos / Piezas consumidos
     movs = get_repuestos_movimientos(limite=2000)
@@ -14057,6 +14142,742 @@ def notificar_ntfy_equipos_criticos(alertas_crit=None, cfg=None, voz_cfg=None, a
     res["omitidos"] = max(0, len(lista) - len(para_enviar))
     return res
 
+# ==============================================================================
+# CONTROL DE ASISTENCIA DE TÉCNICOS (RFID USB + PIN), ESTACIÓN DE TALLER,
+# RÉGIMEN OPERATIVO DE TURNOS Y REGISTRO ÚNICO DE HORAS EXTRAS
+# ==============================================================================
+
+TIPOS_HORAS_EXTRAS = [
+    "Post-turno L–V",
+    "Fin de semana",
+    "Feriado",
+]
+
+DEFAULT_FICHAJE_CFG = {
+    "habilitado": True,
+    "usuarios_autorizados": ["admin", "Mantenimiento"],
+    "requerir_modo_taller": False,
+    "max_horas_sin_salida": 12.0,
+    "antirebote_seg": 30,
+    "confirmacion_explicita": True,
+}
+
+DEFAULT_REGIMEN_OPERATIVO = {
+    "global": {"horas_dia": 8.0, "dias_semana": 5},
+    "por_area": {
+        "Servicios Industriales": {"horas_dia": 24.0, "dias_semana": 7},
+    },
+    "feriados": [],
+}
+
+
+def _ensure_asistencia_extras_tables(c, db_type):
+    pk_auto = "SERIAL PRIMARY KEY" if db_type == "postgres" else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS asistencia_tecnicos (
+            id {pk_auto},
+            tecnico_id INTEGER NOT NULL,
+            tecnico_nombre TEXT NOT NULL,
+            fecha TEXT NOT NULL,
+            hora_entrada TEXT NOT NULL,
+            hora_salida TEXT DEFAULT '',
+            horas_trabajadas REAL DEFAULT 0.0,
+            estado TEXT DEFAULT 'En turno',
+            metodo_entrada TEXT DEFAULT 'RFID',
+            metodo_salida TEXT DEFAULT '',
+            estacion TEXT DEFAULT '',
+            nota TEXT DEFAULT '',
+            creado_en TEXT NOT NULL,
+            actualizado_en TEXT NOT NULL
+        )
+    """)
+    c.execute(f"""
+        CREATE TABLE IF NOT EXISTS horas_extras_registro (
+            id {pk_auto},
+            fecha TEXT NOT NULL,
+            anio TEXT NOT NULL,
+            mes TEXT NOT NULL,
+            tipo_extra TEXT NOT NULL DEFAULT 'Post-turno L–V',
+            departamento_solicitante TEXT DEFAULT 'Producción',
+            area TEXT NOT NULL,
+            sala TEXT DEFAULT '',
+            equipos_json TEXT DEFAULT '[]',
+            hora_inicio TEXT DEFAULT '',
+            hora_fin TEXT DEFAULT '',
+            horas_extra REAL NOT NULL DEFAULT 0.0,
+            tecnicos_json TEXT DEFAULT '[]',
+            motivo TEXT DEFAULT '',
+            registrado_por TEXT DEFAULT '',
+            fecha_registro TEXT NOT NULL
+        )
+    """)
+
+
+def get_fichaje_config(cfg=None):
+    """Retorna configuración normalizada de la estación de fichaje RFID/PIN."""
+    if cfg is None:
+        cfg = get_config()
+    raw = cfg.get("fichaje_cfg") if isinstance(cfg.get("fichaje_cfg"), dict) else {}
+    u_auth = raw.get("usuarios_autorizados")
+    if not isinstance(u_auth, list):
+        u_auth = list(DEFAULT_FICHAJE_CFG["usuarios_autorizados"])
+    u_clean = []
+    seen = set()
+    for u in u_auth:
+        us = str(u or "").strip()
+        if us and us.lower() not in seen:
+            seen.add(us.lower())
+            u_clean.append(us)
+    try:
+        max_h = max(4.0, min(24.0, float(raw.get("max_horas_sin_salida", 12.0))))
+    except Exception:
+        max_h = 12.0
+    try:
+        deb_s = max(5, min(300, int(raw.get("antirebote_seg", 30))))
+    except Exception:
+        deb_s = 30
+    return {
+        "habilitado": bool(raw.get("habilitado", True)),
+        "usuarios_autorizados": u_clean,
+        "requerir_modo_taller": bool(raw.get("requerir_modo_taller", False)),
+        "max_horas_sin_salida": round(max_h, 1),
+        "antirebote_seg": deb_s,
+        "confirmacion_explicita": bool(raw.get("confirmacion_explicita", True)),
+    }
+
+
+def save_fichaje_config(fichaje_dict):
+    cfg = get_config()
+    norm = get_fichaje_config({"fichaje_cfg": fichaje_dict})
+    cfg["fichaje_cfg"] = norm
+    save_config(cfg)
+    return True, "Configuración de Estación de Fichaje (RFID + PIN) guardada correctamente."
+
+
+def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
+    """
+    Determina si la sesión actualmente abierta está autorizada como estación de fichaje
+    (evitando fichajes remotos desde casa o dispositivos no autorizados).
+    """
+    fcfg = get_fichaje_config(cfg)
+    if not fcfg["habilitado"]:
+        return False
+    uname = str((user or {}).get("username") or "").strip().lower()
+    if not uname:
+        return False
+    permitidos = {u.lower() for u in fcfg["usuarios_autorizados"]}
+    if uname not in permitidos:
+        return False
+    if fcfg["requerir_modo_taller"] and not modo_taller_on:
+        return False
+    return True
+
+
+def buscar_tecnico_por_rfid(codigo_rfid):
+    """Busca un técnico activo por el UID de su tarjeta/llavero RFID."""
+    uid = str(codigo_rfid or "").strip().upper()
+    if not uid:
+        return None
+    for t in get_tecnicos_planta(solo_activos=True):
+        if (t.get("codigo_rfid") or "").strip().upper() == uid:
+            return t
+    return None
+
+
+def _calcular_horas_entre_hhmm(h_ini, h_fin):
+    h1 = _hora_str_a_float(h_ini, None)
+    h2 = _hora_str_a_float(h_fin, None)
+    if h1 is None or h2 is None:
+        return 0.0
+    diff = h2 - h1
+    if diff < 0:
+        diff += 24.0
+    return round(max(0.0, diff), 2)
+
+
+def revisar_olvidos_salida_asistencia(max_horas=None):
+    """
+    Regla anti-errores por olvido de salida:
+    Si un marcaje 'En turno' pertenece a un día anterior o supera `max_horas_sin_salida`,
+    lo cambia automáticamente a 'Salida sin registrar' (horas=0.0 hasta corrección manual)
+    y registra una alerta para el Administrador Interno.
+    """
+    fcfg = get_fichaje_config()
+    lim_h = float(max_horas if max_horas is not None else fcfg["max_horas_sin_salida"])
+    now = datetime.now()
+    hoy_iso = now.strftime("%Y-%m-%d")
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    try:
+        _ensure_asistencia_extras_tables(c, db_type)
+        c.execute(
+            "SELECT id, tecnico_id, tecnico_nombre, fecha, hora_entrada, creado_en FROM asistencia_tecnicos WHERE estado = 'En turno'"
+        )
+        abiertos = c.fetchall()
+    except Exception:
+        conn.close()
+        return 0
+
+    marcados = []
+    for aid, tid, tnom, f_reg, h_ent, creado_en in abiertos:
+        excedido = False
+        motivo_txt = ""
+        if str(f_reg)[:10] < hoy_iso:
+            excedido = True
+            motivo_txt = f"Turno del {f_reg} sin salida registrada al cambiar de día."
+        else:
+            try:
+                dt_ini = datetime.strptime(f"{str(f_reg)[:10]} {str(h_ent)[:5]}", "%Y-%m-%d %H:%M")
+                trans_h = (now - dt_ini).total_seconds() / 3600.0
+                if trans_h >= lim_h:
+                    excedido = True
+                    motivo_txt = f"Superó {lim_h:g} h sin registrar salida (entrada {h_ent})."
+            except Exception:
+                pass
+        if excedido:
+            now_s = now.strftime("%Y-%m-%d %H:%M:%S")
+            c.execute(
+                f"UPDATE asistencia_tecnicos SET estado = 'Salida sin registrar', horas_trabajadas = 0.0, nota = {ph}, actualizado_en = {ph} WHERE id = {ph}",
+                (motivo_txt, now_s, int(aid))
+            )
+            marcados.append((aid, tnom, f_reg, h_ent, motivo_txt))
+
+    if marcados:
+        conn.commit()
+    conn.close()
+
+    for aid, tnom, f_reg, h_ent, motivo_txt in marcados:
+        try:
+            registrar_alerta_automatica(
+                tipo="Asistencia",
+                severidad="Media",
+                titulo=f"⚠️ Salida sin registrar: {tnom} ({f_reg})",
+                detalle=f"{motivo_txt} Cierra la hora real en Control de Personal → Asistencia.",
+                referencia=f"ASIST-{aid}",
+            )
+        except Exception:
+            pass
+    return len(marcados)
+
+
+def get_estado_fichaje_actual_tecnico(tecnico_id, fecha_iso=None):
+    """Retorna el turno abierto del técnico (si existe) y su último marcaje del día."""
+    f_hoy = str(fecha_iso or date.today().strftime("%Y-%m-%d"))[:10]
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    try:
+        _ensure_asistencia_extras_tables(c, db_type)
+        c.execute(
+            f"SELECT id, tecnico_id, tecnico_nombre, fecha, hora_entrada, hora_salida, horas_trabajadas, estado, metodo_entrada, metodo_salida, estacion, nota, creado_en, actualizado_en "
+            f"FROM asistencia_tecnicos WHERE tecnico_id = {ph} AND estado = 'En turno' ORDER BY id DESC LIMIT 1",
+            (int(tecnico_id),)
+        )
+        r_ab = c.fetchone()
+        c.execute(
+            f"SELECT id, tecnico_id, tecnico_nombre, fecha, hora_entrada, hora_salida, horas_trabajadas, estado, metodo_entrada, metodo_salida, estacion, nota, creado_en, actualizado_en "
+            f"FROM asistencia_tecnicos WHERE tecnico_id = {ph} AND fecha = {ph} ORDER BY id DESC LIMIT 1",
+            (int(tecnico_id), f_hoy)
+        )
+        r_ult = c.fetchone()
+    finally:
+        conn.close()
+
+    cols = ["id", "tecnico_id", "tecnico_nombre", "fecha", "hora_entrada", "hora_salida", "horas_trabajadas", "estado", "metodo_entrada", "metodo_salida", "estacion", "nota", "creado_en", "actualizado_en"]
+    return {
+        "turno_abierto": dict(zip(cols, r_ab)) if r_ab else None,
+        "ultimo_hoy": dict(zip(cols, r_ult)) if r_ult else None,
+    }
+
+
+def registrar_fichaje_tecnico(tecnico_id, accion, metodo="RFID", estacion="", nota="", forzar=False):
+    """
+    Registra Entrada o Salida de un técnico en asistencia_tecnicos.
+    Incluye:
+      - Revisión previa de olvidos de salida.
+      - Protección anti-rebote (antirebote_seg) para evitar dobles pasadas accidentales de RFID.
+      - Cálculo automático de horas trabajadas al cerrar salida.
+    """
+    revisar_olvidos_salida_asistencia()
+    fcfg = get_fichaje_config()
+    deb_seg = int(fcfg.get("antirebote_seg", 30))
+
+    tecs = get_tecnicos_planta(solo_activos=False)
+    t_obj = next((t for t in tecs if int(t["id"]) == int(tecnico_id)), None)
+    if not t_obj:
+        return False, "Técnico no encontrado.", None
+
+    acc = str(accion or "").strip().lower()
+    if acc not in ("entrada", "salida"):
+        return False, "Acción inválida (usa 'entrada' o 'salida').", None
+
+    now = datetime.now()
+    f_hoy = now.strftime("%Y-%m-%d")
+    hhmm = now.strftime("%H:%M")
+    now_iso = now.strftime("%Y-%m-%d %H:%M:%S")
+
+    est_act = get_estado_fichaje_actual_tecnico(tecnico_id, fecha_iso=f_hoy)
+    abierto = est_act["turno_abierto"]
+    ult = est_act["ultimo_hoy"]
+
+    # Protección anti-rebote ante doble lectura en menos de deb_seg segundos
+    if not forzar and ult and ult.get("actualizado_en"):
+        try:
+            dt_ult = datetime.strptime(str(ult["actualizado_en"])[:19], "%Y-%m-%d %H:%M:%S")
+            diff_s = (now - dt_ult).total_seconds()
+            if 0 <= diff_s < deb_seg:
+                return (
+                    False,
+                    f"Marcaje repetido ignorado ({t_obj['nombre']} ya fichó hace {int(diff_s)} s). Espera {max(1, int(deb_seg - diff_s))} s si deseas realizar otra acción.",
+                    {"duplicado": True, "segundos": int(diff_s)},
+                )
+        except Exception:
+            pass
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+
+    if acc == "entrada":
+        if abierto:
+            conn.close()
+            return (
+                False,
+                f"{t_obj['nombre']} ya tiene una entrada abierta hoy desde las {abierto['hora_entrada']}. Si vas a salir, selecciona Salida.",
+                {"ya_en_turno": True, "registro": abierto},
+            )
+        c.execute(f"""
+            INSERT INTO asistencia_tecnicos (
+                tecnico_id, tecnico_nombre, fecha, hora_entrada, hora_salida,
+                horas_trabajadas, estado, metodo_entrada, metodo_salida, estacion, nota, creado_en, actualizado_en
+            ) VALUES ({', '.join([ph]*13)})
+        """, (
+            int(t_obj["id"]), t_obj["nombre"], f_hoy, hhmm, "",
+            0.0, "En turno", str(metodo or "RFID"), "", str(estacion or "").strip(),
+            str(nota or "").strip(), now_iso, now_iso
+        ))
+        conn.commit()
+        conn.close()
+        return True, f"Entrada registrada para {t_obj['nombre']} a las {hhmm} ({metodo}).", {"accion": "entrada", "hora": hhmm, "tecnico": t_obj["nombre"]}
+
+    # acc == "salida"
+    if not abierto:
+        conn.close()
+        return (
+            False,
+            f"{t_obj['nombre']} no tiene una entrada abierta para cerrar. Si estás iniciando turno, selecciona Entrada.",
+            {"sin_entrada": True},
+        )
+    hrs_calc = _calcular_horas_entre_hhmm(abierto["hora_entrada"], hhmm)
+    nota_f = str(nota or "").strip() or abierto.get("nota", "")
+    c.execute(f"""
+        UPDATE asistencia_tecnicos
+        SET hora_salida = {ph}, horas_trabajadas = {ph}, estado = 'Completado',
+            metodo_salida = {ph}, nota = {ph}, actualizado_en = {ph}
+        WHERE id = {ph}
+    """, (hhmm, hrs_calc, str(metodo or "RFID"), nota_f, now_iso, int(abierto["id"])))
+    conn.commit()
+    conn.close()
+    return (
+        True,
+        f"Salida registrada para {t_obj['nombre']} a las {hhmm} — Jornada acumulada: {hrs_calc:.2f} h ({metodo}).",
+        {"accion": "salida", "hora": hhmm, "horas": hrs_calc, "tecnico": t_obj["nombre"]},
+    )
+
+
+def corregir_salida_asistencia(asistencia_id, hora_salida_str, corregido_por="", nota=""):
+    """Permite al Administrador Interno cerrar un turno olvidado ('Salida sin registrar') con la hora real."""
+    h_out = _hora_str_a_float(hora_salida_str, None)
+    if h_out is None:
+        return False, "Hora de salida inválida (usa formato HH:MM, ej. 17:00)."
+    hhmm_out = _float_a_hora_str(h_out)
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+    c.execute(f"SELECT id, tecnico_nombre, fecha, hora_entrada FROM asistencia_tecnicos WHERE id = {ph}", (int(asistencia_id),))
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Registro de asistencia no encontrado."
+
+    hrs_real = _calcular_horas_entre_hhmm(row[3], hhmm_out)
+    nota_c = (str(nota or "").strip() or "Salida regularizada") + (f" [por {corregido_por}]" if corregido_por else "")
+    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    c.execute(f"""
+        UPDATE asistencia_tecnicos
+        SET hora_salida = {ph}, horas_trabajadas = {ph}, estado = 'Corregido',
+            metodo_salida = 'Admin', nota = {ph}, actualizado_en = {ph}
+        WHERE id = {ph}
+    """, (hhmm_out, hrs_real, nota_c, now_iso, int(asistencia_id)))
+    # Cerrar alerta asociada si existe
+    c.execute(
+        f"UPDATE alertas_automaticas SET estado = 'Atendida' WHERE referencia = {ph} AND estado = 'Activa'",
+        (f"ASIST-{int(asistencia_id)}",)
+    )
+    conn.commit()
+    conn.close()
+    return True, f"Jornada de {row[1]} ({row[2]}) cerrada a las {hhmm_out} ({hrs_real:.2f} h)."
+
+
+def get_asistencia_tecnicos(fecha_desde=None, fecha_hasta=None, tecnico_id=None, estado=None, limite=500):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+    conds, params = [], []
+    if fecha_desde:
+        conds.append(f"fecha >= {ph}"); params.append(str(fecha_desde)[:10])
+    if fecha_hasta:
+        conds.append(f"fecha <= {ph}"); params.append(str(fecha_hasta)[:10])
+    if tecnico_id is not None:
+        conds.append(f"tecnico_id = {ph}"); params.append(int(tecnico_id))
+    if estado and estado != "Todos":
+        conds.append(f"estado = {ph}"); params.append(estado)
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(
+        f"SELECT id, tecnico_id, tecnico_nombre, fecha, hora_entrada, hora_salida, horas_trabajadas, estado, metodo_entrada, metodo_salida, estacion, nota, creado_en, actualizado_en "
+        f"FROM asistencia_tecnicos {where} ORDER BY fecha DESC, id DESC LIMIT {ph}",
+        tuple(params + [int(limite)])
+    )
+    cols = ["id", "tecnico_id", "tecnico_nombre", "fecha", "hora_entrada", "hora_salida", "horas_trabajadas", "estado", "metodo_entrada", "metodo_salida", "estacion", "nota", "creado_en", "actualizado_en"]
+    rows = [dict(zip(cols, r)) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_resumen_asistencia_dia(fecha_iso=None):
+    """
+    Cruza los técnicos activos con sus fichajes del día y sus ausencias programadas
+    para detectar en tiempo real quién está En Planta, Completado, Salida sin registrar,
+    Ausencia Justificada o Sin Marcaje / Ausente.
+    """
+    revisar_olvidos_salida_asistencia()
+    f_iso = str(fecha_iso or date.today().strftime("%Y-%m-%d"))[:10]
+    tecs = get_tecnicos_planta(solo_activos=True)
+    regs_dia = get_asistencia_tecnicos(fecha_desde=f_iso, fecha_hasta=f_iso, limite=500)
+    por_tid = {}
+    for r in regs_dia:
+        por_tid.setdefault(int(r["tecnico_id"]), []).append(r)
+
+    try:
+        es_fds = datetime.strptime(f_iso, "%Y-%m-%d").weekday() >= 5
+    except Exception:
+        es_fds = False
+
+    resumen = []
+    for t in tecs:
+        tid = int(t["id"])
+        regs_t = por_tid.get(tid, [])
+        aus_prog = _tecnico_esta_ausente(t, f_iso)
+        en_turno = next((r for r in regs_t if r["estado"] == "En turno"), None)
+        olvido = next((r for r in regs_t if r["estado"] == "Salida sin registrar"), None)
+        hrs_dia = round(sum(float(r.get("horas_trabajadas") or 0.0) for r in regs_t), 2)
+
+        if en_turno:
+            est_c = "En planta"
+            badge = f"🟢 En planta (desde {en_turno['hora_entrada']})"
+            h_ent, h_sal = en_turno["hora_entrada"], "En curso"
+            met = en_turno.get("metodo_entrada", "RFID")
+        elif olvido:
+            est_c = "Salida sin registrar"
+            badge = f"⚠️ Salida sin registrar (ent. {olvido['hora_entrada']})"
+            h_ent, h_sal = olvido["hora_entrada"], "Pendiente"
+            met = olvido.get("metodo_entrada", "RFID")
+        elif regs_t:
+            ult = regs_t[0]
+            est_c = "Completado"
+            badge = f"✅ Turno completado ({hrs_dia:.2f} h)"
+            h_ent, h_sal = ult["hora_entrada"], ult["hora_salida"] or "-"
+            met = f"{ult.get('metodo_entrada', '')}/{ult.get('metodo_salida', '')}".strip("/")
+        elif aus_prog:
+            est_c = "Ausencia justificada"
+            badge = "🏖️ Ausencia / Vacaciones"
+            h_ent, h_sal, met = "-", "-", "-"
+        elif es_fds:
+            est_c = "Fin de semana"
+            badge = "⚪ Fin de semana"
+            h_ent, h_sal, met = "-", "-", "-"
+        else:
+            est_c = "Sin marcaje"
+            badge = "🔴 Sin marcaje / Ausente"
+            h_ent, h_sal, met = "-", "-", "-"
+
+        resumen.append({
+            "tecnico_id": tid,
+            "tecnico": t["nombre"],
+            "especialidad": t.get("especialidad", ""),
+            "turno": t.get("turno", ""),
+            "codigo_rfid": t.get("codigo_rfid", ""),
+            "estado_codigo": est_c,
+            "estado_badge": badge,
+            "hora_entrada": h_ent,
+            "hora_salida": h_sal,
+            "horas_dia": hrs_dia,
+            "metodo": met,
+        })
+    return resumen
+
+
+# ==============================================================================
+# RÉGIMEN OPERATIVO DE TURNOS, FERIADOS Y REGISTRO ÚNICO DE HORAS EXTRAS
+# ==============================================================================
+
+def get_regimen_operativo_config(cfg=None):
+    """Retorna configuración de horas/día y días/semana (Global y por Área) + feriados."""
+    if cfg is None:
+        cfg = get_config()
+    raw = cfg.get("regimen_operativo") if isinstance(cfg.get("regimen_operativo"), dict) else {}
+    g_raw = raw.get("global") if isinstance(raw.get("global"), dict) else {}
+    g_hrs = max(1.0, min(24.0, float(g_raw.get("horas_dia", 8.0) or 8.0)))
+    g_dias = max(1, min(7, int(g_raw.get("dias_semana", 5) or 5)))
+
+    por_area_raw = raw.get("por_area") if isinstance(raw.get("por_area"), dict) else None
+    if por_area_raw is None:
+        por_area_raw = dict(DEFAULT_REGIMEN_OPERATIVO["por_area"])
+
+    por_area = {}
+    for a_k, v_a in por_area_raw.items():
+        if isinstance(v_a, dict):
+            por_area[str(a_k)] = {
+                "horas_dia": round(max(1.0, min(24.0, float(v_a.get("horas_dia", g_hrs) or g_hrs))), 1),
+                "dias_semana": max(1, min(7, int(v_a.get("dias_semana", g_dias) or g_dias))),
+            }
+
+    feriados_raw = raw.get("feriados") if isinstance(raw.get("feriados"), list) else []
+    feriados = []
+    seen_f = set()
+    for fr in feriados_raw:
+        if isinstance(fr, dict) and (fr.get("fecha") or "").strip():
+            f_s = str(fr["fecha"]).strip()[:10]
+            if f_s not in seen_f:
+                seen_f.add(f_s)
+                feriados.append({"fecha": f_s, "nombre": str(fr.get("nombre") or "Feriado").strip()})
+        elif isinstance(fr, str) and fr.strip():
+            f_s = fr.strip()[:10]
+            if f_s not in seen_f:
+                seen_f.add(f_s)
+                feriados.append({"fecha": f_s, "nombre": "Feriado"})
+    feriados.sort(key=lambda x: x["fecha"])
+
+    return {
+        "global": {"horas_dia": round(g_hrs, 1), "dias_semana": g_dias},
+        "por_area": por_area,
+        "feriados": feriados,
+    }
+
+
+def save_regimen_operativo_config(regimen_dict):
+    cfg = get_config()
+    norm = get_regimen_operativo_config({"regimen_operativo": regimen_dict})
+    cfg["regimen_operativo"] = norm
+    save_config(cfg)
+    return True, "Régimen operativo de turnos y feriados guardado correctamente."
+
+
+def add_horas_extras(data):
+    """Registra un bloque único de Horas Extras (solicitado por Producción/depto., registrado por Admin Interno)."""
+    f_str = str(data.get("fecha") or date.today().strftime("%Y-%m-%d"))[:10]
+    try:
+        dt_f = datetime.strptime(f_str, "%Y-%m-%d")
+        anio_s = str(dt_f.year)
+        mes_s = NOMBRES_MESES[dt_f.month - 1]
+    except Exception:
+        return False, "Fecha inválida."
+
+    area = str(data.get("area") or "").strip()
+    if not area:
+        return False, "Selecciona un Área."
+
+    hrs = float(data.get("horas_extra") or 0.0)
+    if hrs <= 0:
+        hrs = _calcular_horas_entre_hhmm(data.get("hora_inicio", ""), data.get("hora_fin", ""))
+    if hrs <= 0:
+        return False, "Indica una duración de horas extras mayor que cero."
+
+    tipo_e = str(data.get("tipo_extra") or "Post-turno L–V").strip()
+    if tipo_e not in TIPOS_HORAS_EXTRAS:
+        tipo_e = "Post-turno L–V"
+
+    equipos = [str(x).strip() for x in (data.get("equipos") or []) if str(x).strip()]
+    tecnicos = [str(x).strip() for x in (data.get("tecnicos") or []) if str(x).strip()]
+
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+    c.execute(f"""
+        INSERT INTO horas_extras_registro (
+            fecha, anio, mes, tipo_extra, departamento_solicitante, area, sala,
+            equipos_json, hora_inicio, hora_fin, horas_extra, tecnicos_json,
+            motivo, registrado_por, fecha_registro
+        ) VALUES ({', '.join([ph]*15)})
+    """, (
+        f_str, anio_s, mes_s, tipo_e,
+        str(data.get("departamento_solicitante") or "Producción").strip(),
+        area,
+        str(data.get("sala") or "").strip(),
+        json.dumps(equipos, ensure_ascii=False),
+        str(data.get("hora_inicio") or "").strip(),
+        str(data.get("hora_fin") or "").strip(),
+        round(hrs, 2),
+        json.dumps(tecnicos, ensure_ascii=False),
+        str(data.get("motivo") or "").strip(),
+        str(data.get("registrado_por") or "").strip(),
+        datetime.now().strftime("%Y-%m-%d %H:%M"),
+    ))
+    conn.commit()
+    conn.close()
+    return True, f"Horas extras registradas: +{hrs:.1f} h en {area} ({f_str} • {tipo_e})."
+
+
+def get_horas_extras(anio=None, mes=None, area=None, limite=500):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+    conds, params = [], []
+    if anio:
+        conds.append(f"anio = {ph}"); params.append(str(anio))
+    if mes and mes != "Todos":
+        conds.append(f"mes = {ph}"); params.append(mes)
+    if area and area != "Todas":
+        conds.append(f"area = {ph}"); params.append(area)
+    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    c.execute(
+        f"SELECT id, fecha, anio, mes, tipo_extra, departamento_solicitante, area, sala, equipos_json, hora_inicio, hora_fin, horas_extra, tecnicos_json, motivo, registrado_por, fecha_registro "
+        f"FROM horas_extras_registro {where} ORDER BY fecha DESC, id DESC LIMIT {ph}",
+        tuple(params + [int(limite)])
+    )
+    rows = []
+    for r in c.fetchall():
+        try:
+            eqs = json.loads(r[8] or "[]")
+        except Exception:
+            eqs = []
+        try:
+            tecs = json.loads(r[12] or "[]")
+        except Exception:
+            tecs = []
+        rows.append({
+            "id": r[0],
+            "fecha": r[1],
+            "anio": r[2],
+            "mes": r[3],
+            "tipo_extra": r[4],
+            "departamento_solicitante": r[5],
+            "area": r[6],
+            "sala": r[7],
+            "equipos": eqs if isinstance(eqs, list) else [],
+            "hora_inicio": r[9],
+            "hora_fin": r[10],
+            "horas_extra": float(r[11] or 0.0),
+            "tecnicos": tecs if isinstance(tecs, list) else [],
+            "motivo": r[13],
+            "registrado_por": r[14],
+            "fecha_registro": r[15],
+        })
+    conn.close()
+    return rows
+
+
+def delete_horas_extras(extra_id):
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    _ensure_asistencia_extras_tables(c, db_type)
+    c.execute(f"DELETE FROM horas_extras_registro WHERE id = {ph}", (int(extra_id),))
+    conn.commit()
+    conn.close()
+    return True
+
+
+def calcular_horas_operativas_programadas(mes_str, anio_str, area=None, cfg=None):
+    """
+    Calcula las Horas Totales Programadas exactas para un periodo (mes o 'Todos') y opcionalmente un Área:
+      Horas Totales = Horas Base (días operativos del régimen - feriados) + Horas Extras registradas.
+    Para áreas 24/7 (dias_semana=7, horas_dia=24), no descuenta feriados ni suma doble en días ya cubiertos 24h.
+    """
+    anio_i = int(str(anio_str).strip())
+    reg = get_regimen_operativo_config(cfg)
+
+    if area and area not in ("Todas", "GLOBAL", "Global"):
+        r_cfg = reg["por_area"].get(area) or reg["global"]
+    else:
+        r_cfg = reg["global"]
+
+    horas_dia = float(r_cfg.get("horas_dia", 8.0))
+    dias_sem = int(r_cfg.get("dias_semana", 5))
+    es_24_7 = (dias_sem == 7 and horas_dia >= 24.0)
+
+    feriados_set = {f["fecha"] for f in reg.get("feriados") or [] if f.get("fecha", "").startswith(f"{anio_i:04d}-")}
+
+    if mes_str == "Todos" or not mes_str:
+        meses_nums = list(range(1, 13))
+    else:
+        meses_nums = [mes_a_numero(mes_str)]
+
+    dias_op = 0
+    feriados_desc = 0
+    for m_n in meses_nums:
+        n_dias = calendar.monthrange(anio_i, m_n)[1]
+        for d in range(1, n_dias + 1):
+            dt = date(anio_i, m_n, d)
+            if dt.weekday() < dias_sem:
+                if (not es_24_7) and (dt.strftime("%Y-%m-%d") in feriados_set):
+                    feriados_desc += 1
+                    continue
+                dias_op += 1
+
+    horas_base = round(dias_op * horas_dia, 1)
+
+    # Sumar Horas Extras registradas por el Administrador en el periodo
+    try:
+        extras_list = get_horas_extras(
+            anio=str(anio_i),
+            mes=None if (mes_str == "Todos" or not mes_str) else mes_str,
+            area=None if (not area or area in ("Todas", "GLOBAL", "Global")) else area,
+            limite=2000,
+        )
+    except Exception:
+        extras_list = []
+
+    if area and area not in ("Todas", "GLOBAL", "Global"):
+        horas_extras = round(sum(float(x.get("horas_extra") or 0.0) for x in extras_list), 1)
+    else:
+        # A nivel Global de planta, sumar el máximo de horas extras por fecha (evita multiplicar si 2 áreas coincidieron el mismo día)
+        por_fecha = {}
+        for x in extras_list:
+            f_x = x.get("fecha", "")
+            por_fecha[f_x] = max(por_fecha.get(f_x, 0.0), float(x.get("horas_extra") or 0.0))
+        horas_extras = round(sum(por_fecha.values()), 1)
+
+    if es_24_7:
+        horas_extras_ef = 0.0
+    else:
+        horas_extras_ef = horas_extras
+
+    horas_totales = round(horas_base + horas_extras_ef, 1)
+    dias_lbl = "L–V" if dias_sem == 5 else ("L–S" if dias_sem == 6 else ("24/7" if es_24_7 else f"{dias_sem}d/sem"))
+    regimen_lbl = "24/7 Continuo" if es_24_7 else f"{horas_dia:g}h/día × {dias_lbl}"
+
+    return {
+        "horas_base": horas_base,
+        "horas_extras": horas_extras_ef,
+        "horas_extras_brutas": horas_extras,
+        "horas_totales": horas_totales,
+        "dias_operativos": dias_op,
+        "feriados_desc": feriados_desc,
+        "horas_dia": horas_dia,
+        "dias_semana": dias_sem,
+        "es_24_7": es_24_7,
+        "regimen_lbl": regimen_lbl,
+    }
+
 
 def clear_db_cache():
     """Limpia la caché de datos tras cualquier escritura en BD."""
@@ -14103,6 +14924,7 @@ _READ_CACHE_TTL = {
     "get_actas_caja_tecnico": 20,
     "get_arqueos_caja": 20,
     "get_resumen_cajas_tecnicos": 20,
+    "get_horas_extras": 20,
 }
 
 _WRITE_FUNCS_INVALIDATE = (
@@ -14136,6 +14958,8 @@ _WRITE_FUNCS_INVALIDATE = (
     "save_alertas_voz_config",
     "save_sesion_config",
     "save_beta_config",
+    "save_fichaje_config", "registrar_fichaje_tecnico", "corregir_salida_asistencia",
+    "save_regimen_operativo_config", "add_horas_extras", "delete_horas_extras",
 )
 
 

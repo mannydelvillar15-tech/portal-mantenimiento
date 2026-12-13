@@ -127,8 +127,9 @@ def render_control_maquinas_tab(
         if k_eq:
             costo_por_eq[k_eq] = round(costo_por_eq.get(k_eq, 0.0) + float(row_c.get("Monto") or 0.0), 2)
 
-    # Pre-agrupar fallas por equipo/código
-    ht_anio = logic_module.calcular_horas_totales("Todos", sel_anio)
+    # Horas operativas exactas por área (Régimen de turnos − feriados + horas extras)
+    ht_anio_default = logic_module.calcular_horas_totales("Todos", sel_anio, cfg=cfg)
+    ht_por_area_cache: dict[str, float] = {}
 
     flota = []
     cal_vencidas_tot = 0
@@ -186,8 +187,11 @@ def render_control_maquinas_tab(
             n_av = sum(int(f.get("averias") or 1) for f in fallas_eq)
             hrs_par = round(sum(float(f.get("tiempo") or 0.0) for f in fallas_eq), 2)
             mttr_eq = round(hrs_par / n_av, 2) if n_av > 0 else 0.0
-            mtbf_eq = round(ht_anio / n_av, 1) if n_av > 0 else float(ht_anio)
-            disp_eq = round(max(0.0, ((ht_anio - hrs_par) / ht_anio) * 100.0), 2) if ht_anio > 0 else 100.0
+            if area_nom not in ht_por_area_cache:
+                ht_por_area_cache[area_nom] = float(logic_module.calcular_horas_totales("Todos", sel_anio, area=area_nom, cfg=cfg) or ht_anio_default)
+            ht_area_eq = ht_por_area_cache[area_nom]
+            mtbf_eq = round(ht_area_eq / n_av, 1) if n_av > 0 else float(ht_area_eq)
+            disp_eq = round(max(0.0, ((ht_area_eq - hrs_par) / ht_area_eq) * 100.0), 2) if ht_area_eq > 0 else 100.0
 
             # Costo anual y Salud Económica (Reparar vs. Reemplazar)
             costo_anual_eq = float(costo_por_eq.get(eq_nom_n, 0.0))

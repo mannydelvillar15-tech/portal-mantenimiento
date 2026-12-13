@@ -53,7 +53,19 @@ def calcular_tiempo(inicio_str, fin_str):
         return "", 0.0
 
 
-def calcular_horas_totales(mes_str, anio_str):
+def calcular_horas_totales(mes_str, anio_str, area=None, cfg=None):
+    """
+    Calcula las Horas Totales Programadas exactas (Régimen de Turnos − Feriados + Horas Extras registradas).
+    Mantiene respaldo automático a calendario 24h si database aún no está disponible.
+    """
+    try:
+        import database as _db_mod
+        det = _db_mod.calcular_horas_operativas_programadas(mes_str, anio_str, area=area, cfg=cfg)
+        ht_val = float(det.get("horas_totales") or 0.0)
+        if ht_val > 0:
+            return round(ht_val, 1) if (ht_val % 1) else int(ht_val)
+    except Exception:
+        pass
     year = int(anio_str)
     if mes_str == 'Todos':
         return 8784 if calendar.isleap(year) else 8760
@@ -62,22 +74,28 @@ def calcular_horas_totales(mes_str, anio_str):
     return dias_mes * 24
 
 
-def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr=3.0, mejoras_realizadas=0):
+def calcular_kpis_visor(matriz, historial_fallas, anio_plan, mes_plan, meta_mttr=3.0, mejoras_realizadas=0, area=None):
     plan_sel = matriz.get(anio_plan, {}).get(mes_plan, [])
+    if area and area not in ("Todas", "GLOBAL", "Global"):
+        plan_sel = [item for item in plan_sel if item.get("area") == area]
     pp = sum(item.get("prevProgramados", 0) for item in plan_sel)
     pr = sum(item.get("prevRealizados", 0) for item in plan_sel)
     cr = sum(item.get("corrRealizados", 0) for item in plan_sel)
     mr = max(0, int(mejoras_realizadas or 0))
 
-    fallas_visor = [f for f in historial_fallas if f.get("mes") == mes_plan and f.get("anio") == anio_plan]
+    fallas_visor = [
+        f for f in historial_fallas
+        if f.get("mes") == mes_plan and f.get("anio") == anio_plan
+        and (not area or area in ("Todas", "GLOBAL", "Global") or f.get("area") == area)
+    ]
     hp = sum(f.get("tiempo", 0.0) for f in fallas_visor)
     na = sum(f.get("averias", 0) for f in fallas_visor)
-    ht = calcular_horas_totales(mes_plan, anio_plan)
+    ht = calcular_horas_totales(mes_plan, anio_plan, area=area)
 
-    disp = round(((ht - hp) / ht) * 100, 1) if ht > 0 else 0.0
+    disp = round(max(0.0, ((ht - hp) / ht) * 100), 1) if ht > 0 else 0.0
     mtbf = round(ht / na, 1) if na > 0 else None
     mttr = round(hp / na, 1) if na > 0 else 0.0
-    mttf = round((ht - hp) / na, 1) if na > 0 else None
+    mttf = round(max(0.0, (ht - hp) / na), 1) if na > 0 else None
 
     pmp = round((pr / pp) * 100, 1) if pp > 0 else 0.0
     backlog = max(0, pp - pr)

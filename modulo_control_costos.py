@@ -610,7 +610,7 @@ def render_control_costos_tab(
                 st.caption(
                     "Se aplican automáticamente sobre la tarifa base de cada técnico según el día y horario real de cada OT cerrada."
                 )
-                r1, r2, r3, r4, r5 = st.columns(5)
+                r1, r2, r3, r4, r5, r6 = st.columns(6)
                 inp_sab_am = r1.number_input(
                     "Sábado AM (%)",
                     min_value=0.0, max_value=300.0, step=5.0,
@@ -647,6 +647,13 @@ def render_control_costos_tab(
                     help="Recargo de Lunes a Viernes fuera de 08:00–17:00 (0% = sin recargo).",
                     key=f"cc_lv_ext_{sel_anio}",
                 )
+                inp_fer = r6.number_input(
+                    "Feriado (%)",
+                    min_value=0.0, max_value=300.0, step=5.0,
+                    value=float(rec_cur.get("feriado_pct", 100.0)),
+                    help="Recargo para horas extras trabajadas en días feriados.",
+                    key=f"cc_fer_{sel_anio}",
+                )
 
                 if st.button("💾 Guardar Presupuesto, Moneda y Recargos", type="primary", use_container_width=True, key=f"btn_save_pres_{sel_anio}"):
                     mon_final = inp_sim if sel_mon == "OTRA" else sel_mon
@@ -663,6 +670,7 @@ def render_control_costos_tab(
                             "sabado_pm_pct": float(inp_sab_pm),
                             "domingo_pct": float(inp_dom),
                             "extra_lv_pct": float(inp_lv_ext),
+                            "feriado_pct": float(inp_fer),
                         },
                     )
                     if ok_p:

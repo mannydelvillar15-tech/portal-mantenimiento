@@ -21,6 +21,7 @@ import modulo_guia_herramientas
 import modulo_inspeccion_equipos
 import modulo_alertas_voz
 import modulo_beta
+import modulo_asistencia_extras
 import unicodedata
 import urllib.parse
 
@@ -2458,6 +2459,7 @@ def modal_gestion_activos():
             st.session_state["add_tec_nom"] = ""
             st.session_state["add_tec_cod"] = ""
             st.session_state["add_tec_usr"] = ""
+            st.session_state["add_tec_rfid"] = ""
             st.session_state["add_tec_esp_custom"] = ""
 
         st.markdown("**👷 Equipo Técnico de Mantenimiento (Ficha, Código de Empleado y Ausencias)**")
@@ -2493,7 +2495,7 @@ def modal_gestion_activos():
         else:
             new_t_esp = new_t_esp_sel
 
-        tc_f1, tc_f2 = st.columns([1.2, 1.8])
+        tc_f1, tc_f2, tc_f3 = st.columns([1.05, 1.45, 1.15])
         new_t_cod = tc_f1.text_input(
             "Código de Empleado *",
             placeholder="Ej. EMP-014",
@@ -2501,11 +2503,17 @@ def modal_gestion_activos():
             key="add_tec_cod",
         )
         new_t_usr = tc_f2.selectbox(
-            "Usuario del Portal Vinculado (usa su mismo PIN de acceso)",
+            "Usuario Vinculado (mismo PIN)",
             usr_opts_t,
             format_func=lambda k: usr_lbls_t.get(k, k),
-            help="Vincula la cuenta con la que el técnico inicia sesión en el portal para validar su firma digital con ese mismo PIN.",
+            help="Vincula la cuenta con la que el técnico inicia sesión en el portal para validar su firma digital y fichaje con PIN.",
             key="add_tec_usr",
+        )
+        new_t_rfid = tc_f3.text_input(
+            "💳 Llavero / Tarjeta RFID",
+            placeholder="Opcional (pasa llavero USB)",
+            help="Código UID del llavero/tarjeta RFID (13.56 MHz o 125 kHz) para fichaje en taller.",
+            key="add_tec_rfid",
         )
 
         if st.button("➕ Agregar Técnico al Equipo", type="primary", use_container_width=True, key="btn_add_tec_planta"):
@@ -2523,6 +2531,7 @@ def modal_gestion_activos():
                     activo=1,
                     codigo_empleado=new_t_cod,
                     usuario_vinculado=new_t_usr,
+                    codigo_rfid=new_t_rfid,
                 )
                 if ok_t:
                     st.session_state["reset_add_tec_form"] = True
@@ -2569,19 +2578,21 @@ def modal_gestion_activos():
                     else:
                         ed_te = ed_te_sel
 
-                    tf1, tf2 = st.columns([1.2, 1.8])
+                    rfid_t_cur = (t_obj.get("codigo_rfid") or "").strip()
+                    tf1, tf2, tf3 = st.columns([1.0, 1.45, 1.15])
                     ed_cod = tf1.text_input("Código de Empleado", value=cod_t_cur, placeholder="Ej. EMP-014", key=f"ed_t_cod_{tid}")
                     usr_opts_ed = list(usr_opts_t)
                     if usr_t_cur and usr_t_cur not in usr_opts_ed:
                         usr_opts_ed.append(usr_t_cur)
                         usr_lbls_t[usr_t_cur] = f"@{usr_t_cur}"
                     ed_usr = tf2.selectbox(
-                        "Usuario del Portal Vinculado (usa su mismo PIN de acceso)",
+                        "Usuario Vinculado (mismo PIN)",
                         usr_opts_ed,
                         index=usr_opts_ed.index(usr_t_cur) if usr_t_cur in usr_opts_ed else 0,
                         format_func=lambda k: usr_lbls_t.get(k, k),
                         key=f"ed_t_usr_{tid}",
                     )
+                    ed_rfid = tf3.text_input("💳 Llavero / Tarjeta RFID", value=rfid_t_cur, placeholder="UID RFID USB", key=f"ed_t_rfid_{tid}")
 
                     tb1, tb2 = st.columns([1.4, 0.8])
                     if tb1.button("💾 Guardar Cambios", type="primary", use_container_width=True, key=f"sv_t_{tid}"):
@@ -2597,6 +2608,7 @@ def modal_gestion_activos():
                                 tecnico_id=tid,
                                 codigo_empleado=ed_cod,
                                 usuario_vinculado=ed_usr,
+                                codigo_rfid=ed_rfid,
                             )
                             if ok_ut:
                                 st.session_state["master_edit_msg"] = f"✅ {msg_ut}"
@@ -2946,6 +2958,69 @@ def modal_historial_accesos():
                         db.save_sesion_config(nuevo_ses)
                         st.session_state["admin_sesion_msg"] = f"🗑️ Regla personalizada de @{v_ex['username']} eliminada."
                         st.rerun()
+
+            st.markdown("---")
+            st.markdown("**💳 Estación de Fichaje Autorizada (RFID USB + PIN — Control Anti-Fichaje Remoto)**")
+            st.caption(
+                "El cuadro de **Fichaje de Entrada / Salida** en la Pantalla de Inicio solo aparecerá en las cuentas autorizadas aquí "
+                "(por ejemplo, la sesión fija del taller), impidiendo fichar desde casa u otros dispositivos."
+            )
+            fcfg_adm = db.get_fichaje_config(cfg)
+            opts_u_fch = [u["username"] for u in users_ses_list]
+            for u_a in fcfg_adm["usuarios_autorizados"]:
+                if u_a not in opts_u_fch:
+                    opts_u_fch.append(u_a)
+
+            fc_a1, fc_a2 = st.columns([1.0, 1.35])
+            fch_hab = fc_a1.checkbox("⏱️ Habilitar Fichaje RFID + PIN en Taller", value=fcfg_adm["habilitado"], key="fch_adm_hab")
+            fch_req_taller = fc_a2.checkbox("📺 Exigir Modo Pantalla Taller activo para mostrar fichaje", value=fcfg_adm["requerir_modo_taller"], key="fch_adm_taller")
+
+            fch_users_sel = st.multiselect(
+                "Cuentas / sesiones autorizadas para fichar",
+                opts_u_fch,
+                default=fcfg_adm["usuarios_autorizados"],
+                key="fch_adm_users",
+            )
+            fch_extra_u = st.text_input(
+                "Añadir otro usuario autorizado (opcional, si aún no está creado)",
+                placeholder="Ej. Mantenimiento",
+                key="fch_adm_extra_u",
+            ).strip()
+
+            fc_b1, fc_b2, fc_b3 = st.columns([1.0, 1.0, 1.35], vertical_alignment="center")
+            fch_max_h = fc_b1.number_input(
+                "Olvido salida (hrs máx.)",
+                min_value=4.0, max_value=24.0, step=1.0,
+                value=float(fcfg_adm["max_horas_sin_salida"]),
+                help="Si un turno queda abierto más de estas horas o al cambiar de día, se marca 'Salida sin registrar'.",
+                key="fch_adm_maxh",
+            )
+            fch_deb = fc_b2.number_input(
+                "Anti-rebote RFID (seg)",
+                min_value=5, max_value=300, step=5,
+                value=int(fcfg_adm["antirebote_seg"]),
+                help="Ignora pasadas repetidas del mismo llavero dentro de este intervalo.",
+                key="fch_adm_deb",
+            )
+            fch_conf = fc_b3.checkbox(
+                "✋ Pedir confirmación Entrada/Salida (clic o voz BETA)",
+                value=bool(fcfg_adm["confirmacion_explicita"]),
+                key="fch_adm_conf",
+            )
+            if st.button("💾 Guardar Configuración de Estación de Fichaje", type="primary", use_container_width=True, key="btn_save_fch_cfg"):
+                u_final = list(fch_users_sel)
+                if fch_extra_u and fch_extra_u.lower() not in {x.lower() for x in u_final}:
+                    u_final.append(fch_extra_u)
+                _, m_fch = db.save_fichaje_config({
+                    "habilitado": bool(fch_hab),
+                    "usuarios_autorizados": u_final,
+                    "requerir_modo_taller": bool(fch_req_taller),
+                    "max_horas_sin_salida": float(fch_max_h),
+                    "antirebote_seg": int(fch_deb),
+                    "confirmacion_explicita": bool(fch_conf),
+                })
+                st.session_state["admin_sesion_msg"] = f"✅ {m_fch}"
+                st.rerun()
 
         # --- A. CREAR Y GESTIONAR ADMINISTRADORES INTERNOS DE PLANTA ---
         usuarios_all_pre = db.get_all_users()
@@ -7920,7 +7995,10 @@ def render_dashboard():
             f for f in fallas_all
             if (filtro_var_mes == "Todos" or f["mes"] == filtro_var_mes) and f["anio"] == filtro_var_anio
         ]
-        ht_global = logic.calcular_horas_totales(filtro_var_mes, filtro_var_anio)
+        det_ht_global = db.calcular_horas_operativas_programadas(filtro_var_mes, filtro_var_anio, area=None, cfg=cfg)
+        ht_global = det_ht_global["horas_totales"]
+        ht_global_str = f"{ht_global:,.1f}" if (ht_global % 1) else f"{int(ht_global):,}"
+        sub_ht_global = det_ht_global["regimen_lbl"] + (f" • +{det_ht_global['horas_extras']:g}h extra" if det_ht_global["horas_extras"] > 0 else "")
         hp_global = sum(f["tiempo"] for f in fallas_filt)
         na_global = sum(f["averias"] for f in fallas_filt)
         meta_global = db.get_meta_mttr("GLOBAL")
@@ -7931,7 +8009,7 @@ def render_dashboard():
         if ver_af_vg:
             st.subheader("🧮 Variables Operativas Globales")
             vg1, vg2, vg3, vg4 = st.columns(4)
-            vg1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
+            vg1.metric("Horas Totales Prog. (Auto)", f"{ht_global_str} hrs", sub_ht_global)
             vg2.metric("Horas Parada (Auto filtrado)", f"{hp_global:.1f} hrs")
             vg3.metric("Número Averías (Auto filtrado)", na_global)
             nueva_meta_g = vg4.number_input("Meta MTTR (hrs)", min_value=0.1, step=0.1, value=meta_global, disabled=not is_admin, key="meta_g")
@@ -7941,18 +8019,34 @@ def render_dashboard():
         if ver_af_va:
             st.subheader("🏭 Variables Operativas Específicas (Por Área)")
             area_espec = st.selectbox("Seleccionar Área", base_areas, key="var_area_espec")
+            det_ht_area = db.calcular_horas_operativas_programadas(filtro_var_mes, filtro_var_anio, area=area_espec, cfg=cfg)
+            ht_area = det_ht_area["horas_totales"]
+            ht_area_str = f"{ht_area:,.1f}" if (ht_area % 1) else f"{int(ht_area):,}"
+            sub_ht_area = det_ht_area["regimen_lbl"] + (f" • +{det_ht_area['horas_extras']:g}h extra" if det_ht_area["horas_extras"] > 0 else "")
             fallas_area = [f for f in fallas_filt if f["area"] == area_espec]
             hp_area = sum(f["tiempo"] for f in fallas_area)
             na_area = sum(f["averias"] for f in fallas_area)
             meta_area = db.get_meta_mttr(area_espec)
 
             va1, va2, va3, va4 = st.columns(4)
-            va1.metric("Horas Totales Prog. (Auto)", f"{ht_global} hrs")
+            va1.metric("Horas Totales Prog. (Área)", f"{ht_area_str} hrs", sub_ht_area)
             va2.metric("Horas Parada (Área)", f"{hp_area:.1f} hrs")
             va3.metric("Número Averías (Área)", na_area)
             nueva_meta_a = va4.number_input("Meta MTTR Área (hrs)", min_value=0.1, step=0.1, value=meta_area, disabled=not is_admin, key="meta_a")
             if is_admin and nueva_meta_a != meta_area:
                 db.set_meta_mttr(area_espec, nueva_meta_a)
+
+        if ver_af_vg or ver_af_va:
+            modulo_asistencia_extras.render_bloque_regimen_y_horas_extras(
+                db_module=db,
+                logic_module=logic,
+                sel_anio=filtro_var_anio,
+                sel_mes=filtro_var_mes,
+                base_areas=base_areas,
+                cfg=cfg,
+                is_admin=is_admin,
+                user=user,
+            )
 
         def _render_af_top_criticos():
             with st.container(border=True):
@@ -10876,6 +10970,15 @@ def render_dashboard():
                 areas_filtro=areas_sede_home,
                 tab_beta_key=SECCIONES_MENU[19],
             )
+
+        # Cuadro compacto de Fichaje de Taller (RFID USB + PIN) — visible únicamente en sesiones autorizadas
+        modulo_asistencia_extras.render_widget_fichaje_taller(
+            db_module=db,
+            user=user,
+            cfg=cfg,
+            is_admin=is_admin,
+            modo_taller_on=modo_taller_on,
+        )
 
         # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
         abiertos_home = db.get_tickets("Abierto")

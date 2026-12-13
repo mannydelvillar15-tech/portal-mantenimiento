@@ -18,6 +18,7 @@ from datetime import date, datetime
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import modulo_asistencia_extras
 
 
 def _parse_horas_tiempo_total(tiempo_str: str) -> float:
@@ -154,7 +155,13 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
     # =========================================================================
     # 3. CÁLCULO DE KPIs GLOBALES Y CALIDAD AUTOMÁTICA
     # =========================================================================
-    ausentes_hoy = [t for t in tecnicos_activos if _esta_ausente_hoy(t, hoy_iso)]
+    res_asist_hoy_list = db_module.get_resumen_asistencia_dia(hoy_iso)
+    asist_hoy_map = {int(r["tecnico_id"]): r for r in res_asist_hoy_list}
+    ausentes_hoy = [
+        t for t in tecnicos_activos
+        if _esta_ausente_hoy(t, hoy_iso)
+        or (asist_hoy_map.get(int(t["id"]), {}).get("estado_codigo") == "Sin marcaje")
+    ]
     n_plantilla = len(tecnicos_activos)
 
     horas_tkts = sum(_parse_horas_tiempo_total(t.get("tiempo_total", "")) for t in tkts_cerr_filt)
@@ -259,17 +266,28 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
         pms_hoy = [it for it in pms_pend if (it.get("fecha_programada") or "").strip()[:10] == hoy_iso]
         aus_hoy = _esta_ausente_hoy(t, hoy_iso)
 
+        asist_t = asist_hoy_map.get(int(t["id"])) or {}
+        est_asist_c = asist_t.get("estado_codigo", "")
         if not int(t.get("activo", 1)):
             disp_lbl = "⚪ INACTIVO"
         elif aus_hoy:
-            disp_lbl = "🏖️ AUSENTE"
+            disp_lbl = "🏖️ AUSENTE (Justif.)"
+        elif est_asist_c == "Salida sin registrar":
+            disp_lbl = "⚠️ SALIDA SIN REG."
+        elif est_asist_c == "Sin marcaje":
+            disp_lbl = "🔴 SIN MARCAJE (Ausente)"
         elif len(tkts_ab_t) > 0 or len(pms_hoy) > 0:
             partes_oc = []
             if len(tkts_ab_t) > 0:
                 partes_oc.append(f"{len(tkts_ab_t)} OT")
             if len(pms_hoy) > 0:
                 partes_oc.append(f"{len(pms_hoy)} PM hoy")
-            disp_lbl = f"🟡 OCUPADO ({' + '.join(partes_oc)})"
+            pref_en = "🟢 " if est_asist_c == "En planta" else "🟡 "
+            disp_lbl = f"{pref_en}OCUPADO ({' + '.join(partes_oc)})"
+        elif est_asist_c == "En planta":
+            disp_lbl = f"🟢 LIBRE EN PLANTA (ent. {asist_t.get('hora_entrada', '')})"
+        elif est_asist_c == "Completado":
+            disp_lbl = "✅ TURNO COMPLETADO"
         else:
             disp_lbl = "🟢 LIBRE"
 
@@ -509,11 +527,23 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
         )
         t_sel = tec_map[sel_tid]
 
-        tab_ficha, tab_prl, tab_hist = st.tabs([
-            "📋 Datos Personales y Turno",
+        tab_asist, tab_ficha, tab_prl, tab_hist = st.tabs([
+            "⏱️ Asistencia (RFID/PIN) y Horas Extras",
+            "📋 Datos Personales, RFID y Turno",
             "🛡️ Certificaciones y Cursos PRL",
             "📜 Historial de OTs y Checklists",
         ])
+
+        with tab_asist:
+            modulo_asistencia_extras.render_bloque_asistencia_y_extras_personal(
+                db_module=db_module,
+                charts_module=charts_module,
+                sel_anio=sel_anio,
+                sel_mes=sel_mes,
+                is_admin=is_admin,
+                user=user,
+                hoy=hoy,
+            )
 
         with tab_ficha:
             fc1, fc2, fc3 = st.columns([1.4, 1.0, 1.1])
@@ -532,14 +562,21 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
             ed_fing = fc7.text_input("Fecha Ingreso", value=t_sel.get("fecha_ingreso", ""), placeholder="YYYY-MM-DD", disabled=not is_admin, key=f"cp_fing_{sel_tid}")
 
             if is_admin:
-                ft1, ft2 = st.columns([1.2, 1.4], vertical_alignment="center")
-                ed_tar = ft1.number_input(
-                    "Tarifa por Hora Individual (0 = usar tarifa estándar)",
+                ft1, ft2, ft3 = st.columns([1.2, 1.15, 1.0], vertical_alignment="bottom")
+                ed_rfid = ft1.text_input(
+                    "💳 Código Llavero / Tarjeta RFID",
+                    value=t_sel.get("codigo_rfid", ""),
+                    placeholder="Acerca el llavero al lector USB...",
+                    help="UID de la tarjeta/llavero 13.56 MHz o 125 kHz para fichaje rápido en taller.",
+                    key=f"cp_rfid_{sel_tid}",
+                )
+                ed_tar = ft2.number_input(
+                    "Tarifa/Hora Individual (0 = estándar)",
                     min_value=0.0, step=1.0,
                     value=float(t_sel.get("tarifa_hora") or 0.0),
                     key=f"cp_tar_{sel_tid}",
                 )
-                ed_act = ft2.checkbox("Técnico Activo en Plantilla", value=bool(t_sel["activo"]), key=f"cp_act_{sel_tid}")
+                ed_act = ft3.checkbox("Técnico Activo en Plantilla", value=bool(t_sel["activo"]), key=f"cp_act_{sel_tid}")
                 if st.button("💾 Guardar Ficha Ampliada", type="primary", key=f"cp_sv_ficha_{sel_tid}"):
                     ok_f, msg_f = db_module.save_tecnico_planta(
                         nombre=ed_nom, especialidad=ed_esp, turno=ed_tur, activo=1 if ed_act else 0,
@@ -547,6 +584,7 @@ def render_control_personal_tab(db_module, logic_module, charts_module=None, is_
                         codigo_empleado=ed_cod, telefono=ed_tel, email=ed_mail, fecha_ingreso=ed_fing,
                         certificaciones=t_sel.get("certificaciones") or [],
                         tarifa_hora=ed_tar,
+                        codigo_rfid=ed_rfid,
                     )
                     if ok_f:
                         st.session_state["cp_feedback_msg"] = f"✅ {msg_f}"
