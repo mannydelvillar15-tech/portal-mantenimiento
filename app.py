@@ -2826,8 +2826,9 @@ def modal_gestion_activos():
 def _cerrar_modal_accesos():
     st.session_state["modal_accesos_abierto"] = False
     st.session_state.pop("admin_confirm_limpiar_txt", None)
+    st.session_state.pop("admin_modal_open_sec", None)
     for k_mod in list(st.session_state.keys()):
-        if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "new_ai_")):
+        if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "mod_exp_", "mod_fine_", "mod_draft", "new_ai_")):
             st.session_state.pop(k_mod, None)
 
 
@@ -2909,10 +2910,13 @@ def modal_historial_accesos():
         acc_glob_lbl = "🏠 Pantalla de Inicio" if ses_cfg_cur["accion_expiracion"] == "inicio" else "🔒 Cerrar sesión"
         n_exc_ses = len(ses_cfg_cur["excepciones_usuario"])
 
+        if ses_msg or ses_err:
+            st.session_state["admin_modal_open_sec"] = "sesiones"
         with st.expander(
-            f"⏱️ Control de Sesiones y Modo Pantalla Taller (Global: {t_glob_lbl} → {acc_glob_lbl} • {n_exc_ses} regla(s) por usuario)",
-            expanded=bool(ses_msg or ses_err)
+            "⏱️ Control de Sesiones, Modo Pantalla Taller y Estación de Fichaje",
+            expanded=(st.session_state.get("admin_modal_open_sec") == "sesiones")
         ):
+            st.caption(f"📌 **Estado actual:** Global `{t_glob_lbl}` → `{acc_glob_lbl}` • `{n_exc_ses}` regla(s) por usuario")
             st.caption(
                 "Define cuánto tiempo permanece activa una sesión por inactividad y qué ocurre al agotarse el tiempo: "
                 "**cerrar sesión (Login)** o **mantener la sesión abierta y volver automáticamente a la Pantalla de Inicio** "
@@ -3168,10 +3172,13 @@ def modal_historial_accesos():
         # --- A. CREAR Y GESTIONAR ADMINISTRADORES INTERNOS DE PLANTA ---
         usuarios_all_pre = db.get_all_users()
         admins_internos = [u for u in usuarios_all_pre if u["role"] == "admin_interno"]
+        if ai_msg or ai_err:
+            st.session_state["admin_modal_open_sec"] = "admins"
         with st.expander(
-            f"👔 Administradores Internos de Planta ({len(admins_internos)} activos)",
-            expanded=bool(ai_msg or ai_err)
+            "👔 Administradores Internos de Planta",
+            expanded=(st.session_state.get("admin_modal_open_sec") == "admins")
         ):
+            st.caption(f"📌 **Activos actualmente:** `{len(admins_internos)}` administrador(es) interno(s)")
             st.caption(
                 "Crea la cuenta de la persona que administrará internamente el portal dentro de la industria "
                 "(equipos, salas, áreas, departamentos, plan anual, autoprogramación, metas MTTR, Excel y usuarios estándar). "
@@ -3252,150 +3259,209 @@ def modal_historial_accesos():
         perm_cur = get_permisos_portal(cfg)
         mod_msg = st.session_state.pop("admin_modulos_msg", None)
         if mod_msg:
-            st.success(mod_msg)
+            st.session_state["admin_modal_open_sec"] = "modulos"
 
-        preset_req = st.session_state.pop("admin_mod_preset_req", None)
-        if preset_req:
-            if "modo_bloqueo" in preset_req:
-                st.session_state["mod_cfg_modo"] = preset_req["modo_bloqueo"]
-            if "ocultar_iot_en_maestros" in preset_req:
-                st.session_state["mod_cfg_iot_maestros"] = preset_req["ocultar_iot_en_maestros"]
-            if "permitir_exportaciones" in preset_req:
-                pe_p = _norm_par_dept(preset_req["permitir_exportaciones"], True, False)
-                st.session_state["mod_exp_glb_m"] = pe_p["mantenimiento"]
-                st.session_state["mod_exp_glb_o"] = pe_p["otros"]
-            if "tabs" in preset_req:
-                for idx_s, sec_n in enumerate(SECCIONES_MENU):
-                    par_t = _norm_par_dept(preset_req["tabs"].get(sec_n, True), True)
-                    st.session_state[f"mod_tab_{idx_s}_m"] = par_t["mantenimiento"]
-                    st.session_state[f"mod_tab_{idx_s}_o"] = par_t["otros"]
-            if "widgets" in preset_req:
-                for _, items_w in WIDGETS_POR_PESTANA:
-                    for wk, _ in items_w:
-                        if wk in preset_req["widgets"]:
-                            def_o_p = False if wk in EXPORT_WIDGET_KEYS else True
-                            par_w = _norm_par_dept(preset_req["widgets"].get(wk), True, def_o_p)
-                            st.session_state[f"mod_w_{wk}_m"] = par_w["mantenimiento"]
-                            st.session_state[f"mod_w_{wk}_o"] = par_w["otros"]
+        # Borrador persistente en session_state (clave NO asociada a ningún widget: Streamlit jamás lo borra al cambiar de pestaña)
+        if "mod_draft" not in st.session_state:
+            st.session_state["mod_draft"] = {
+                "modo_bloqueo": perm_cur["modo_bloqueo"],
+                "ocultar_iot_en_maestros": bool(perm_cur["ocultar_iot_en_maestros"]),
+                "habilitar_ec_air": bool(perm_cur["habilitar_ec_air"]),
+                "habilitar_ec_hydro": bool(perm_cur["habilitar_ec_hydro"]),
+                "habilitar_ec_dose": bool(perm_cur["habilitar_ec_dose"]),
+                "habilitar_ec_diff": bool(perm_cur["habilitar_ec_diff"]),
+                "habilitar_control_sede": bool(perm_cur["habilitar_control_sede"]),
+                "permitir_exportaciones": {
+                    "mantenimiento": bool(perm_cur["permitir_exportaciones"]["mantenimiento"]),
+                    "otros": bool(perm_cur["permitir_exportaciones"]["otros"]),
+                },
+                "tabs": {
+                    sec_n: {
+                        "mantenimiento": bool(perm_cur["tabs"][sec_n]["mantenimiento"]),
+                        "otros": bool(perm_cur["tabs"][sec_n]["otros"]),
+                    }
+                    for sec_n in SECCIONES_MENU
+                },
+                "widgets": {
+                    wk: {
+                        "mantenimiento": bool(perm_cur["widgets"][wk]["mantenimiento"]),
+                        "otros": bool(perm_cur["widgets"][wk]["otros"]),
+                    }
+                    for _, items_w in WIDGETS_POR_PESTANA
+                    for wk, _ in items_w
+                },
+            }
+        st.session_state.setdefault("mod_draft_rev", 0)
+        st.session_state.setdefault("mod_fine_tab_idx", 0)
 
-        if "mod_cfg_modo" not in st.session_state:
-            st.session_state["mod_cfg_modo"] = perm_cur["modo_bloqueo"]
-        if "mod_cfg_iot_maestros" not in st.session_state:
-            st.session_state["mod_cfg_iot_maestros"] = perm_cur["ocultar_iot_en_maestros"]
-        if "mod_cfg_ec_air" not in st.session_state:
-            st.session_state["mod_cfg_ec_air"] = perm_cur["habilitar_ec_air"]
-        if "mod_cfg_ec_hydro" not in st.session_state:
-            st.session_state["mod_cfg_ec_hydro"] = perm_cur["habilitar_ec_hydro"]
-        if "mod_cfg_ec_dose" not in st.session_state:
-            st.session_state["mod_cfg_ec_dose"] = perm_cur["habilitar_ec_dose"]
-        if "mod_cfg_ec_diff" not in st.session_state:
-            st.session_state["mod_cfg_ec_diff"] = perm_cur["habilitar_ec_diff"]
-        if "mod_cfg_multi_sede" not in st.session_state:
-            st.session_state["mod_cfg_multi_sede"] = perm_cur["habilitar_control_sede"]
-        st.session_state.setdefault("mod_exp_glb_m", perm_cur["permitir_exportaciones"]["mantenimiento"])
-        st.session_state.setdefault("mod_exp_glb_o", perm_cur["permitir_exportaciones"]["otros"])
-        for idx_s, sec_n in enumerate(SECCIONES_MENU):
-            st.session_state.setdefault(f"mod_tab_{idx_s}_m", perm_cur["tabs"][sec_n]["mantenimiento"])
-            st.session_state.setdefault(f"mod_tab_{idx_s}_o", perm_cur["tabs"][sec_n]["otros"])
+        draft_mod = st.session_state["mod_draft"]
+        # Asegurar todas las claves si se añadió alguna nueva
+        for sec_n in SECCIONES_MENU:
+            draft_mod["tabs"].setdefault(sec_n, {"mantenimiento": True, "otros": True})
         for _, items_w in WIDGETS_POR_PESTANA:
             for wk, _ in items_w:
-                st.session_state.setdefault(f"mod_w_{wk}_m", perm_cur["widgets"][wk]["mantenimiento"])
-                st.session_state.setdefault(f"mod_w_{wk}_o", perm_cur["widgets"][wk]["otros"])
+                def_o_w = False if wk in EXPORT_WIDGET_KEYS else True
+                draft_mod["widgets"].setdefault(wk, {"mantenimiento": True, "otros": def_o_w})
 
-        n_tabs_m = sum(1 for v in perm_cur["tabs"].values() if v["mantenimiento"])
-        n_tabs_o = sum(1 for v in perm_cur["tabs"].values() if v["otros"])
+        draft_rev = int(st.session_state.get("mod_draft_rev", 0))
 
+        def _cb_mod_field(field_name, wkey):
+            st.session_state["mod_draft"][field_name] = st.session_state.get(wkey)
+            st.session_state["admin_modal_open_sec"] = "modulos"
+
+        def _cb_mod_tab(sec_key, grp_key, wkey):
+            st.session_state["mod_draft"]["tabs"][sec_key][grp_key] = bool(st.session_state.get(wkey, True))
+            st.session_state["admin_modal_open_sec"] = "modulos"
+
+        def _cb_mod_exp_glb(grp_key, wkey):
+            val_e = bool(st.session_state.get(wkey, True))
+            st.session_state["mod_draft"]["permitir_exportaciones"][grp_key] = val_e
+            if not val_e:
+                for ek in EXPORT_WIDGET_KEYS:
+                    st.session_state["mod_draft"]["widgets"][ek][grp_key] = False
+            st.session_state["mod_draft_rev"] = int(st.session_state.get("mod_draft_rev", 0)) + 1
+            st.session_state["admin_modal_open_sec"] = "modulos"
+
+        def _cb_mod_widget(wk_key, grp_key, wkey):
+            st.session_state["mod_draft"]["widgets"][wk_key][grp_key] = bool(st.session_state.get(wkey, False))
+            st.session_state["admin_modal_open_sec"] = "modulos"
+
+        def _cb_mod_fine_sel(wkey):
+            st.session_state["mod_fine_tab_idx"] = int(st.session_state.get(wkey, 0))
+            st.session_state["admin_modal_open_sec"] = "modulos"
+
+        n_tabs_m = sum(1 for v in draft_mod["tabs"].values() if v["mantenimiento"])
+        n_tabs_o = sum(1 for v in draft_mod["tabs"].values() if v["otros"])
+
+        # Etiqueta ESTÁTICA del expander para evitar que Streamlit lo colapse al cambiar contadores
         with st.expander(
-            f"🎛️ Control de Módulos, Pestañas y Gráficos (Mant.: {n_tabs_m}/{len(SECCIONES_MENU)} • Demás deptos.: {n_tabs_o}/{len(SECCIONES_MENU)})",
-            expanded=bool(mod_msg or preset_req)
+            "🎛️ Control de Módulos, Pestañas, Gráficos y Exportaciones",
+            expanded=(st.session_state.get("admin_modal_open_sec") == "modulos")
         ):
+            if mod_msg:
+                st.success(mod_msg)
+
             st.caption(
-                "Activa o bloquea pestañas completas y gráficos específicos diferenciando entre **🔧 Mantenimiento** "
+                f"📌 **Resumen actual en edición:** 🔧 Mantenimiento `{n_tabs_m}/{len(SECCIONES_MENU)}` pestañas • "
+                f"🏢 Demás deptos. `{n_tabs_o}/{len(SECCIONES_MENU)}` pestañas • "
+                f"📥 Exportaciones Demás deptos.: `{'Permitidas' if draft_mod['permitir_exportaciones']['otros'] else 'Bloqueadas'}`"
+            )
+            st.caption(
+                "Activa o bloquea pestañas completas, gráficos y exportaciones diferenciando entre **🔧 Mantenimiento** "
                 "y **🏢 Demás departamentos** (Producción, Calidad, Almacén, etc.), incluyendo a quienes tengan rol de **👔 Administrador Interno**. "
-                "El **👑 Administrador Principal** no pertenece a ningún departamento y mantiene siempre acceso total sin bloqueos."
+                "El **👑 Administrador Principal** mantiene siempre acceso total sin bloqueos."
             )
 
             # Plantillas rápidas de Plan Comercial
             st.markdown("**⚡ Plantillas Rápidas de Plan Comercial:**")
             pr1, pr2, pr3, pr4 = st.columns(4)
             if pr1.button("🚀 Completo (Todos)", use_container_width=True, key="btn_preset_full", help="Todo activo para Mantenimiento y Demás departamentos"):
-                st.session_state["admin_mod_preset_req"] = {
-                    "modo_bloqueo": st.session_state.get("mod_cfg_modo", "ocultar"),
-                    "ocultar_iot_en_maestros": True,
-                    "tabs": {s: {"mantenimiento": True, "otros": True} for s in SECCIONES_MENU},
-                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
-                }
+                draft_mod["ocultar_iot_en_maestros"] = True
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": True}
+                draft_mod["tabs"] = {s: {"mantenimiento": True, "otros": True} for s in SECCIONES_MENU}
+                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
             if pr2.button("💼 Solo Portal (Sin IoT)", use_container_width=True, key="btn_preset_cmms", help="Desactiva Monitorización en Vivo y Balizas para toda la planta"):
-                st.session_state["admin_mod_preset_req"] = {
-                    "modo_bloqueo": "ocultar",
-                    "ocultar_iot_en_maestros": True,
-                    "tabs": {s: {"mantenimiento": (s != SECCIONES_MENU[6]), "otros": (s != SECCIONES_MENU[6])} for s in SECCIONES_MENU},
-                    "widgets": {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
-                }
+                draft_mod["modo_bloqueo"] = "ocultar"
+                draft_mod["ocultar_iot_en_maestros"] = True
+                draft_mod["tabs"] = {s: {"mantenimiento": (s != SECCIONES_MENU[6]), "otros": (s != SECCIONES_MENU[6])} for s in SECCIONES_MENU}
+                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
             if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y Máquinas SIN exportaciones"):
                 tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[13]}
                 w_otros_off = {"reg_cierre", "reg_reasignar", "auto_repuestos", "auto_notifs"} | EXPORT_WIDGET_KEYS
-                st.session_state["admin_mod_preset_req"] = {
-                    "modo_bloqueo": "ocultar",
-                    "ocultar_iot_en_maestros": True,
-                    "permitir_exportaciones": {"mantenimiento": True, "otros": False},
-                    "tabs": {s: {"mantenimiento": True, "otros": (s in tabs_otros_ok)} for s in SECCIONES_MENU},
-                    "widgets": {wk: {"mantenimiento": True, "otros": (wk not in w_otros_off)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
-                }
+                draft_mod["modo_bloqueo"] = "ocultar"
+                draft_mod["ocultar_iot_en_maestros"] = True
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+                draft_mod["tabs"] = {s: {"mantenimiento": True, "otros": (s in tabs_otros_ok)} for s in SECCIONES_MENU}
+                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in w_otros_off)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
             if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento (exportaciones bloqueadas a Demás deptos.)"):
                 esenciales = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3]}
-                st.session_state["admin_mod_preset_req"] = {
-                    "modo_bloqueo": "ocultar",
-                    "ocultar_iot_en_maestros": True,
-                    "permitir_exportaciones": {"mantenimiento": True, "otros": False},
-                    "tabs": {s: {"mantenimiento": (s in esenciales), "otros": (s in esenciales)} for s in SECCIONES_MENU},
-                    "widgets": {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
-                }
+                draft_mod["modo_bloqueo"] = "ocultar"
+                draft_mod["ocultar_iot_en_maestros"] = True
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+                draft_mod["tabs"] = {s: {"mantenimiento": (s in esenciales), "otros": (s in esenciales)} for s in SECCIONES_MENU}
+                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
 
             st.markdown("---")
             mc_top1, mc_top2 = st.columns([1.25, 1.35], vertical_alignment="center")
-            modo_sel = mc_top1.radio(
+            k_modo = f"mod_cfg_modo_v{draft_rev}"
+            mc_top1.radio(
                 "Visualización de pestañas bloqueadas",
                 ["ocultar", "bloquear"],
+                index=0 if draft_mod["modo_bloqueo"] == "ocultar" else 1,
                 format_func=lambda x: "🙈 Ocultar del menú lateral" if x == "ocultar" else "🔒 Mostrar bloqueadas (con candado)",
                 horizontal=True,
-                key="mod_cfg_modo"
+                key=k_modo,
+                on_change=_cb_mod_field,
+                args=("modo_bloqueo", k_modo),
             )
-            ocultar_iot_m = mc_top2.checkbox(
+            k_iotm = f"mod_cfg_iot_m_v{draft_rev}"
+            mc_top2.checkbox(
                 "📡 Ocultar también 'Balizas', 'Perfiles' y 'Rev. 2.1' si Monitorización está bloqueada",
-                key="mod_cfg_iot_maestros"
+                value=bool(draft_mod["ocultar_iot_en_maestros"]),
+                key=k_iotm,
+                on_change=_cb_mod_field,
+                args=("ocultar_iot_en_maestros", k_iotm),
             )
             st.markdown("**🛰️ Sensores Inalámbricos Habilitados para este Cliente** *(desmárcalos si el cliente usa solo Baliza cableada)*")
             hw_c1, hw_c2 = st.columns(2)
-            hab_ec_air_chk = hw_c1.checkbox(
+            k_air = f"mod_cfg_ec_air_v{draft_rev}"
+            hw_c1.checkbox(
                 "📡 Habilitar EC-Air (Vibración y Temp. BLE)",
-                key="mod_cfg_ec_air",
+                value=bool(draft_mod["habilitar_ec_air"]),
+                key=k_air,
+                on_change=_cb_mod_field,
+                args=("habilitar_ec_air", k_air),
                 help="Si se desmarca, se ocultan los modos EC-Air e Híbrido"
             )
-            hab_ec_hydro_chk = hw_c2.checkbox(
+            k_hyd = f"mod_cfg_ec_hyd_v{draft_rev}"
+            hw_c2.checkbox(
                 "💧 Habilitar EC-Hydro (Calidad de Agua pH/ORP/EC/LSI)",
-                key="mod_cfg_ec_hydro",
+                value=bool(draft_mod["habilitar_ec_hydro"]),
+                key=k_hyd,
+                on_change=_cb_mod_field,
+                args=("habilitar_ec_hydro", k_hyd),
                 help="Si se desmarca, se oculta EC-Hydro en Balizas"
             )
             hw_c3, hw_c4 = st.columns(2)
-            hab_ec_dose_chk = hw_c3.checkbox(
+            k_dos = f"mod_cfg_ec_dos_v{draft_rev}"
+            hw_c3.checkbox(
                 "🧪 Habilitar EC-Dose (Dosificación 3-Ch + Corrosión LPR)",
-                key="mod_cfg_ec_dose",
+                value=bool(draft_mod["habilitar_ec_dose"]),
+                key=k_dos,
+                on_change=_cb_mod_field,
+                args=("habilitar_ec_dose", k_dos),
                 help="Activa o desactiva EC-Dose según el plan contratado por el cliente"
             )
-            hab_ec_diff_chk = hw_c4.checkbox(
+            k_dif = f"mod_cfg_ec_dif_v{draft_rev}"
+            hw_c4.checkbox(
                 "⚖️ Habilitar EC-Diff (Presión Diferencial ΔP + PT1000)",
-                key="mod_cfg_ec_diff",
+                value=bool(draft_mod["habilitar_ec_diff"]),
+                key=k_dif,
+                on_change=_cb_mod_field,
+                args=("habilitar_ec_diff", k_dif),
                 help="Activa o desactiva EC-Diff (Industrial NPT / Sanitario Tri-Clamp)"
             )
             st.markdown("**🏢 Crecimiento Multi-Planta (Opcional)**")
-            hab_multi_sede_chk = st.checkbox(
+            k_sede = f"mod_cfg_sede_v{draft_rev}"
+            st.checkbox(
                 "🏢 Habilitar Control por Sede / Multi-Planta (activa pestaña Control por Sede, selector de Sede y gestión de Sedes)",
-                key="mod_cfg_multi_sede",
+                value=bool(draft_mod["habilitar_control_sede"]),
+                key=k_sede,
+                on_change=_cb_mod_field,
+                args=("habilitar_control_sede", k_sede),
                 help="Mantén desmarcado si operas en una sola planta; actívalo en cualquier momento cuando la empresa crezca a varias sedes."
             )
 
@@ -3405,13 +3471,27 @@ def modal_historial_accesos():
             th2.caption("**🔧 Mantenimiento**")
             th3.caption("**🏢 Demás deptos.**")
 
-            nuevos_tabs = {}
             for idx_s, sec_n in enumerate(SECCIONES_MENU):
                 tr1, tr2, tr3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
                 tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{ETIQUETAS_MENU.get(sec_n, sec_n)}</span>", unsafe_allow_html=True)
-                v_m = tr2.checkbox("Mantenimiento", label_visibility="collapsed", key=f"mod_tab_{idx_s}_m")
-                v_o = tr3.checkbox("Demás deptos.", label_visibility="collapsed", key=f"mod_tab_{idx_s}_o")
-                nuevos_tabs[sec_n] = {"mantenimiento": bool(v_m), "otros": bool(v_o)}
+                kt_m = f"mod_tab_{idx_s}_m_v{draft_rev}"
+                kt_o = f"mod_tab_{idx_s}_o_v{draft_rev}"
+                tr2.checkbox(
+                    "Mantenimiento",
+                    value=bool(draft_mod["tabs"][sec_n]["mantenimiento"]),
+                    label_visibility="collapsed",
+                    key=kt_m,
+                    on_change=_cb_mod_tab,
+                    args=(sec_n, "mantenimiento", kt_m),
+                )
+                tr3.checkbox(
+                    "Demás deptos.",
+                    value=bool(draft_mod["tabs"][sec_n]["otros"]),
+                    label_visibility="collapsed",
+                    key=kt_o,
+                    on_change=_cb_mod_tab,
+                    args=(sec_n, "otros", kt_o),
+                )
 
             st.markdown("---")
             st.markdown("**🔒 Control Maestro de Exportación de Datos (PDF / Excel / PNG / CSV)**")
@@ -3419,75 +3499,90 @@ def modal_historial_accesos():
                 "Si desmarcas **🏢 Demás deptos.**, ningún usuario fuera de Mantenimiento podrá descargar reportes PDF, Excel, "
                 "etiquetas QR, hojas de vida, comprobantes de inspección ni CSV/PNG de tablas y gráficas en todo el portal."
             )
+            exp_glb_m = bool(draft_mod["permitir_exportaciones"]["mantenimiento"])
+            exp_glb_o = bool(draft_mod["permitir_exportaciones"]["otros"])
             exh1, exh2, exh3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
             exh1.markdown("<span style='font-size:13px; font-weight:700; color:#0f294a;'>📥 Permitir Exportaciones (PDF / Excel / PNG / CSV)</span>", unsafe_allow_html=True)
-            exp_glb_m = exh2.checkbox("Mant.", label_visibility="collapsed", key="mod_exp_glb_m")
-            exp_glb_o = exh3.checkbox("Otros", label_visibility="collapsed", key="mod_exp_glb_o")
+            k_exm = f"mod_exp_glb_m_v{draft_rev}"
+            k_exo = f"mod_exp_glb_o_v{draft_rev}"
+            exh2.checkbox("Mant.", value=exp_glb_m, label_visibility="collapsed", key=k_exm, on_change=_cb_mod_exp_glb, args=("mantenimiento", k_exm))
+            exh3.checkbox("Otros", value=exp_glb_o, label_visibility="collapsed", key=k_exo, on_change=_cb_mod_exp_glb, args=("otros", k_exo))
             if st.button(
                 "🚫 Bloquear TODAS las exportaciones (PDF / Excel / PNG) a Demás deptos. (1 clic)",
                 use_container_width=True,
                 key="btn_block_all_exports_otros",
             ):
-                st.session_state["admin_mod_preset_req"] = {
-                    "permitir_exportaciones": {"mantenimiento": bool(exp_glb_m), "otros": False},
-                    "widgets": {
-                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": False}
-                        for wk in EXPORT_WIDGET_KEYS
-                    },
-                }
+                draft_mod["permitir_exportaciones"]["otros"] = False
+                for wk_e in EXPORT_WIDGET_KEYS:
+                    draft_mod["widgets"][wk_e]["otros"] = False
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
 
             st.markdown("---")
             st.markdown("**2. Gráficos, Tablas, Secciones y Exportaciones por Pestaña** *(control fino completo — 17 pestañas)*")
             st.caption(
                 "Selecciona cualquier pestaña del desplegable para activar o desactivar cada bloque interno y sus descargas. "
-                "Los cambios que marques al cambiar entre pestañas se conservan hasta pulsar **Guardar**."
+                "Tus cambios en cada pestaña se conservan en memoria aunque cambies a otra pestaña hasta pulsar **Guardar**."
             )
 
-            def _fmt_tab_fino(idx_i):
-                t_key, t_items = WIDGETS_POR_PESTANA[idx_i]
-                t_lbl = ETIQUETAS_MENU.get(t_key, t_key)
-                nm_i = sum(1 for wk, _ in t_items if st.session_state.get(f"mod_w_{wk}_m", True))
-                no_i = sum(1 for wk, _ in t_items if st.session_state.get(f"mod_w_{wk}_o", True))
-                return f"{t_lbl}  —  Mant: {nm_i}/{len(t_items)} • Demás: {no_i}/{len(t_items)}"
+            # format_func 100% ESTÁTICO (sin contadores dinámicos) para que el selectbox jamás se reinicie al marcar/desmarcar
+            cur_fine_idx = int(st.session_state.get("mod_fine_tab_idx", 0))
+            if cur_fine_idx < 0 or cur_fine_idx >= len(WIDGETS_POR_PESTANA):
+                cur_fine_idx = 0
+                st.session_state["mod_fine_tab_idx"] = 0
 
+            k_fine_sel = "mod_fine_tab_sel_static"
             sel_wt_idx = st.selectbox(
                 "Pestaña a configurar en detalle",
                 list(range(len(WIDGETS_POR_PESTANA))),
-                format_func=_fmt_tab_fino,
-                key="mod_fine_tab_sel",
+                index=cur_fine_idx,
+                format_func=lambda idx_i: ETIQUETAS_MENU.get(WIDGETS_POR_PESTANA[idx_i][0], WIDGETS_POR_PESTANA[idx_i][0]),
+                key=k_fine_sel,
+                on_change=_cb_mod_fine_sel,
+                args=(k_fine_sel,),
             )
             tab_title_sel, items_w_sel = WIDGETS_POR_PESTANA[sel_wt_idx]
-            tab_on_m = nuevos_tabs[tab_title_sel]["mantenimiento"]
-            tab_on_o = nuevos_tabs[tab_title_sel]["otros"]
+            tab_on_m = bool(draft_mod["tabs"][tab_title_sel]["mantenimiento"])
+            tab_on_o = bool(draft_mod["tabs"][tab_title_sel]["otros"])
+
+            nm_sel = sum(
+                1 for wk, _ in items_w_sel
+                if bool(draft_mod["widgets"][wk]["mantenimiento"]) and not (wk in EXPORT_WIDGET_KEYS and not exp_glb_m)
+            )
+            no_sel = sum(
+                1 for wk, _ in items_w_sel
+                if bool(draft_mod["widgets"][wk]["otros"]) and not (wk in EXPORT_WIDGET_KEYS and not exp_glb_o)
+            )
+            st.markdown(
+                f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 12px; margin-bottom:8px; font-size:12.5px; color:#0f294a;'>"
+                f"<b>{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}</b> — "
+                f"🔧 Mantenimiento activos: <b>{nm_sel}/{len(items_w_sel)}</b> &nbsp;•&nbsp; "
+                f"🏢 Demás deptos. activos: <b>{no_sel}/{len(items_w_sel)}</b></div>",
+                unsafe_allow_html=True,
+            )
 
             if not tab_on_m and not tab_on_o:
                 st.caption(f"🔒 La pestaña **{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}** está bloqueada para ambos grupos arriba.")
 
             qb1, qb2, qb3 = st.columns([1.2, 1.2, 1.2])
             if qb1.button("✅ Todo ON (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_on_o_{sel_wt_idx}"):
-                st.session_state["admin_mod_preset_req"] = {
-                    "widgets": {
-                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": (False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_o) else True)}
-                        for wk, _ in items_w_sel
-                    }
-                }
+                for wk, _ in items_w_sel:
+                    draft_mod["widgets"][wk]["otros"] = False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_o) else True
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
             if qb2.button("🙈 Todo OFF (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_off_o_{sel_wt_idx}"):
-                st.session_state["admin_mod_preset_req"] = {
-                    "widgets": {
-                        wk: {"mantenimiento": bool(st.session_state.get(f"mod_w_{wk}_m", True)), "otros": False}
-                        for wk, _ in items_w_sel
-                    }
-                }
+                for wk, _ in items_w_sel:
+                    draft_mod["widgets"][wk]["otros"] = False
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
             if qb3.button("✅ Todo ON (Mant.)", use_container_width=True, disabled=not tab_on_m, key=f"btn_wt_all_on_m_{sel_wt_idx}"):
-                st.session_state["admin_mod_preset_req"] = {
-                    "widgets": {
-                        wk: {"mantenimiento": True, "otros": bool(st.session_state.get(f"mod_w_{wk}_o", True))}
-                        for wk, _ in items_w_sel
-                    }
-                }
+                for wk, _ in items_w_sel:
+                    draft_mod["widgets"][wk]["mantenimiento"] = False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_m) else True
+                st.session_state["mod_draft_rev"] = draft_rev + 1
+                st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
 
             wh1, wh2, wh3 = st.columns([2.5, 1.0, 1.1])
@@ -3499,42 +3594,70 @@ def modal_historial_accesos():
                 wr1, wr2, wr3 = st.columns([2.5, 1.0, 1.1], vertical_alignment="center")
                 tag_exp = " <span style='background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:999px; padding:1px 6px; font-size:10px; font-weight:700;'>EXPORT</span>" if es_exp_k else ""
                 wr1.markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>{tag_exp}", unsafe_allow_html=True)
-                wr2.checkbox("Mant.", disabled=(not tab_on_m) or (es_exp_k and not exp_glb_m), label_visibility="collapsed", key=f"mod_w_{wk}_m")
-                wr3.checkbox("Otros", disabled=(not tab_on_o) or (es_exp_k and not exp_glb_o), label_visibility="collapsed", key=f"mod_w_{wk}_o")
 
-            # Recolectar los 17 grupos desde session_state (preservando selecciones de todas las pestañas)
-            nuevos_widgets = {}
-            for _, items_w_all in WIDGETS_POR_PESTANA:
-                for wk, _ in items_w_all:
-                    es_exp_k = wk in EXPORT_WIDGET_KEYS
-                    wm_v = bool(st.session_state.get(f"mod_w_{wk}_m", True))
-                    wo_v = bool(st.session_state.get(f"mod_w_{wk}_o", False if es_exp_k else True))
-                    if es_exp_k:
-                        if not exp_glb_m:
-                            wm_v = False
-                        if not exp_glb_o:
-                            wo_v = False
-                    nuevos_widgets[wk] = {"mantenimiento": wm_v, "otros": wo_v}
+                val_m_show = False if (es_exp_k and not exp_glb_m) else bool(draft_mod["widgets"][wk]["mantenimiento"])
+                val_o_show = False if (es_exp_k and not exp_glb_o) else bool(draft_mod["widgets"][wk]["otros"])
+                kw_m = f"mod_w_{wk}_m_v{draft_rev}"
+                kw_o = f"mod_w_{wk}_o_v{draft_rev}"
+
+                wr2.checkbox(
+                    "Mant.",
+                    value=val_m_show,
+                    disabled=(not tab_on_m) or (es_exp_k and not exp_glb_m),
+                    label_visibility="collapsed",
+                    key=kw_m,
+                    on_change=_cb_mod_widget,
+                    args=(wk, "mantenimiento", kw_m),
+                )
+                wr3.checkbox(
+                    "Otros",
+                    value=val_o_show,
+                    disabled=(not tab_on_o) or (es_exp_k and not exp_glb_o),
+                    label_visibility="collapsed",
+                    key=kw_o,
+                    on_change=_cb_mod_widget,
+                    args=(wk, "otros", kw_o),
+                )
 
             if st.button("💾 Guardar Configuración de Módulos y Gráficos", type="primary", use_container_width=True, key="btn_save_modulos_portal"):
+                nuevos_tabs = {
+                    sec_n: {
+                        "mantenimiento": bool(draft_mod["tabs"][sec_n]["mantenimiento"]),
+                        "otros": bool(draft_mod["tabs"][sec_n]["otros"]),
+                    }
+                    for sec_n in SECCIONES_MENU
+                }
                 if not any(v["mantenimiento"] for v in nuevos_tabs.values()):
                     st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Mantenimiento**.")
                 elif not any(v["otros"] for v in nuevos_tabs.values()):
                     st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Demás departamentos**.")
                 else:
+                    exp_m_save = bool(draft_mod["permitir_exportaciones"]["mantenimiento"])
+                    exp_o_save = bool(draft_mod["permitir_exportaciones"]["otros"])
+                    nuevos_widgets = {}
+                    for _, items_w_all in WIDGETS_POR_PESTANA:
+                        for wk, _ in items_w_all:
+                            es_exp_k = wk in EXPORT_WIDGET_KEYS
+                            wm_v = False if (es_exp_k and not exp_m_save) else bool(draft_mod["widgets"][wk]["mantenimiento"])
+                            wo_v = False if (es_exp_k and not exp_o_save) else bool(draft_mod["widgets"][wk]["otros"])
+                            nuevos_widgets[wk] = {"mantenimiento": wm_v, "otros": wo_v}
+
                     cfg["permisos_portal"] = {
-                        "modo_bloqueo": modo_sel,
-                        "ocultar_iot_en_maestros": bool(ocultar_iot_m),
-                        "habilitar_ec_air": bool(hab_ec_air_chk),
-                        "habilitar_ec_hydro": bool(hab_ec_hydro_chk),
-                        "habilitar_ec_dose": bool(hab_ec_dose_chk),
-                        "habilitar_ec_diff": bool(hab_ec_diff_chk),
-                        "habilitar_control_sede": bool(hab_multi_sede_chk),
-                        "permitir_exportaciones": {"mantenimiento": bool(exp_glb_m), "otros": bool(exp_glb_o)},
+                        "modo_bloqueo": draft_mod["modo_bloqueo"],
+                        "ocultar_iot_en_maestros": bool(draft_mod["ocultar_iot_en_maestros"]),
+                        "habilitar_ec_air": bool(draft_mod["habilitar_ec_air"]),
+                        "habilitar_ec_hydro": bool(draft_mod["habilitar_ec_hydro"]),
+                        "habilitar_ec_dose": bool(draft_mod["habilitar_ec_dose"]),
+                        "habilitar_ec_diff": bool(draft_mod["habilitar_ec_diff"]),
+                        "habilitar_control_sede": bool(draft_mod["habilitar_control_sede"]),
+                        "permitir_exportaciones": {"mantenimiento": exp_m_save, "otros": exp_o_save},
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
                     }
                     db.save_config(cfg)
+                    # Actualizar el borrador con los valores finales guardados
+                    draft_mod["tabs"] = nuevos_tabs
+                    draft_mod["widgets"] = nuevos_widgets
                     if not es_superadmin:
                         grp_cur = get_grupo_departamento(cur_u)
                         if not nuevos_tabs.get(st.session_state.get("seccion_activa"), {}).get(grp_cur, True):
@@ -3542,6 +3665,7 @@ def modal_historial_accesos():
                             st.session_state.seccion_activa = primera_on
                     nm = sum(1 for v in nuevos_tabs.values() if v["mantenimiento"])
                     no = sum(1 for v in nuevos_tabs.values() if v["otros"])
+                    st.session_state["admin_modal_open_sec"] = "modulos"
                     st.session_state["admin_modulos_msg"] = (
                         f"✅ Configuración guardada — **Mantenimiento:** {nm}/{len(SECCIONES_MENU)} pestañas • "
                         f"**Demás deptos.:** {no}/{len(SECCIONES_MENU)} pestañas."
@@ -3552,7 +3676,8 @@ def modal_historial_accesos():
 
     # --- C. USUARIOS REGISTRADOS ---
     usuarios = db.get_all_users()
-    with st.expander(f"👥 Usuarios Registrados ({len(usuarios)})", expanded=False):
+    with st.expander("👥 Usuarios Registrados", expanded=(st.session_state.get("admin_modal_open_sec") == "usuarios")):
+        st.caption(f"📌 **Total registrados:** `{len(usuarios)}` usuario(s)")
         for u in usuarios:
             u_role = u.get("role", "usuario")
             if u_role == "superadmin":
@@ -3586,6 +3711,7 @@ def modal_historial_accesos():
 
                     if cu6.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
                         db.delete_user(u["username"], requester_role="superadmin")
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.success(f"Usuario '{u['username']}' eliminado.")
                         st.rerun()
             else:
@@ -3598,6 +3724,7 @@ def modal_historial_accesos():
                 if u_role == "usuario":
                     if cu5.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
                         db.delete_user(u["username"], requester_role="admin_interno")
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.success(f"Usuario '{u['username']}' eliminado.")
                         st.rerun()
                 else:
@@ -3608,7 +3735,9 @@ def modal_historial_accesos():
         resumen_op = db.get_resumen_datos_operativos()
 
         # --- D1. PURGA INTELIGENTE (CONSERVA LOS REGISTROS MÁS RECIENTES Y BORRA SOLO LOS MÁS ANTIGUOS) ---
-        with st.expander("♻️ Purga Inteligente de Espacio en la Nube (Conservar Datos Recientes)", expanded=bool(purge_msg)):
+        if purge_msg:
+            st.session_state["admin_modal_open_sec"] = "purga"
+        with st.expander("♻️ Purga Inteligente de Espacio en la Nube (Conservar Datos Recientes)", expanded=(st.session_state.get("admin_modal_open_sec") == "purga")):
             st.caption(
                 "Elimina **únicamente los registros más antiguos** para liberar espacio a los datos nuevos que irán entrando. "
                 "Conserva intactas las lecturas recientes, las gráficas en vivo, las alertas activas, los tickets, el catálogo y los usuarios."
@@ -3731,7 +3860,9 @@ def modal_historial_accesos():
                 st.rerun()
 
         # --- D2. LIMPIEZA TOTAL DE DATOS DE PRUEBA ---
-        with st.expander("🧹 Limpieza Total de Datos de Prueba (Preparar Portal para Producción)", expanded=bool(cleanup_msg)):
+        if cleanup_msg:
+            st.session_state["admin_modal_open_sec"] = "limpieza"
+        with st.expander("🧹 Limpieza Total de Datos de Prueba (Preparar Portal para Producción)", expanded=(st.session_state.get("admin_modal_open_sec") == "limpieza")):
             st.markdown(_html_compact(f"""
             <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:10px 12px; margin-bottom:10px;">
                 <div style="font-size:12px; font-weight:700; color:#0f294a; margin-bottom:6px;">Estado actual de registros operativos en base de datos:</div>
