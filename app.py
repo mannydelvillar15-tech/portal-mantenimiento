@@ -110,7 +110,75 @@ st.markdown("""
         border-color: #ef4444 !important;
         color: #991b1b !important;
     }
-    /* Cabecera superior compacta fija en todas las ventanas */
+    /* Espacio superior compacto en barra lateral */
+    section[data-testid="stSidebar"] > div:first-child {
+        padding-top: 0.65rem !important;
+    }
+    /* Tarjeta de marca (Logo + Resumen + Rev.) en la parte superior del lateral izquierdo */
+    .ec-sb-brand {
+        background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+        border: 1px solid #cbd5e1;
+        border-top: 3px solid #0284c7;
+        border-radius: 12px;
+        padding: 12px 10px 10px 10px;
+        margin-bottom: 12px;
+        text-align: center;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+    .ec-sb-brand-sub {
+        margin-top: 7px;
+        font-size: 0.74rem;
+        font-weight: 700;
+        color: #0f294a;
+        line-height: 1.3;
+    }
+    .ec-sb-rev {
+        display: inline-block;
+        margin-top: 5px;
+        background: #e0f2fe;
+        color: #0369a1;
+        border: 1px solid #7dd3fc;
+        padding: 1px 9px;
+        border-radius: 999px;
+        font-size: 0.70rem;
+        font-weight: 800;
+    }
+    /* Tarjeta de perfil de usuario en el pie del lateral izquierdo */
+    .ec-sb-user {
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-left: 3px solid #0284c7;
+        border-radius: 10px;
+        padding: 9px 11px;
+        margin-bottom: 8px;
+    }
+    .ec-sb-user-top {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px 6px;
+        font-size: 0.82rem;
+        font-weight: 800;
+        color: #0f172a;
+    }
+    .ec-sb-user-handle {
+        background: #ffffff;
+        color: #0f294a;
+        border: 1px solid #cbd5e1;
+        padding: 1px 6px;
+        border-radius: 6px;
+        font-size: 0.72rem;
+        font-weight: 700;
+        font-family: 'JetBrains Mono', 'Consolas', monospace;
+    }
+    .ec-sb-user-depto {
+        margin-top: 4px;
+        font-size: 0.74rem;
+        font-weight: 600;
+        color: #475569;
+        line-height: 1.3;
+    }
+    /* Cabecera superior compacta (solo visible en Modo Pantalla Taller cuando el lateral está oculto) */
     .ec-topbar {
         display: flex;
         align-items: center;
@@ -2574,15 +2642,12 @@ def modal_gestion_activos():
             type=["png", "jpg", "jpeg", "webp"]
         )
         tamano_logo = st.slider(
-            "Altura del logo en cabecera compacta (px)",
-            min_value=40, max_value=120,
-            value=min(120, max(40, int(cfg.get("logo_height", 74))))
+            "Altura del logo en menú lateral (px)",
+            min_value=40, max_value=110,
+            value=min(110, max(40, int(cfg.get("logo_height", 74))))
         )
-        margen_izq = st.slider(
-            "Desplazamiento a la derecha (px)",
-            min_value=0, max_value=300,
-            value=cfg.get("logo_margin_left", 0)
-        )
+        margen_izq = cfg.get("logo_margin_left", 0)
+        st.caption("ℹ️ El logo se muestra centrado automáticamente encima de **Navegación** en el menú lateral izquierdo.")
 
         c_l1, c_l2 = st.columns(2)
         if c_l1.button("💾 Guardar Logo", type="primary", use_container_width=True):
@@ -6661,53 +6726,63 @@ def render_dashboard():
             SECCIONES_MENU[0],
         )
 
-    # --- CABECERA SUPERIOR COMPACTA (LOGO + FRANJA DE ESTADO SIEMPRE VISIBLE EN TODAS LAS VENTANAS) ---
+    # --- IDENTIDAD DE MARCA Y USUARIO (INTEGRADA EN EL LATERAL IZQUIERDO PARA LIBERAR EL LIENZO PRINCIPAL) ---
     logo_data = cfg.get("logo_data")
-    logo_h_eff = min(92, max(44, int(cfg.get("logo_height", 74) or 74)))
-    logo_ml_eff = min(80, max(0, int(cfg.get("logo_margin_left", 0) or 0)))
+    logo_h_eff = min(100, max(44, int(cfg.get("logo_height", 74) or 74)))
     if logo_data:
-        brand_html = f'<img src="{logo_data}" style="max-height:{logo_h_eff}px; max-width:210px; object-fit:contain; margin-left:{logo_ml_eff}px; mix-blend-mode:multiply; display:block;">'
+        brand_sb_html = f'<img src="{logo_data}" style="max-height:{logo_h_eff}px; max-width:100%; object-fit:contain; margin:0 auto; mix-blend-mode:multiply; display:block;">'
+        brand_top_html = f'<img src="{logo_data}" style="max-height:{min(70, logo_h_eff)}px; max-width:190px; object-fit:contain; mix-blend-mode:multiply; display:block;">'
     else:
-        brand_html = '<span style="font-size:1.18rem; font-weight:900; color:#0f294a; letter-spacing:-0.2px;">🔧 Dashboard de Mantenimiento</span>'
+        brand_sb_html = '<span style="font-size:1.05rem; font-weight:900; color:#0f294a; letter-spacing:-0.2px;">🔧 Dashboard de Mantenimiento</span>'
+        brand_top_html = '<span style="font-size:1.12rem; font-weight:900; color:#0f294a; letter-spacing:-0.2px;">🔧 Dashboard de Mantenimiento</span>'
 
     u_name_esc = html.escape(str(user.get("name", "")))
     u_user_esc = html.escape(str(user.get("username", "")))
     u_depto_esc = html.escape("Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", "")))
     rol_pill_html = (
-        '<span style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:800;">👑 Admin Principal</span>'
+        '<span style="display:inline-block; margin-top:6px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👑 Admin Principal</span>'
         if is_superadmin else (
-            '<span style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:800;">👔 Admin Interno</span>'
+            '<span style="display:inline-block; margin-top:6px; background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👔 Admin Interno</span>'
             if is_admin_interno else ''
         )
     )
-    rev_pill_html = (
+    rev_pill_sb_html = '<div class="ec-sb-rev">Rev. 2.1</div>' if iot_visible else ''
+    rev_pill_top_html = (
         '<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:800;">Rev. 2.1</span>'
         if iot_visible else ''
     )
     resumen_lbl = "📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"
 
-    st.markdown(_html_compact(f"""
-    <div class="ec-topbar">
-        <div class="ec-topbar-brand">{brand_html}</div>
-        <div class="ec-topbar-meta">
-            <div class="ec-topbar-row">
-                <span style="color:#0f294a; font-weight:700;">{resumen_lbl}</span>
-                {rev_pill_html}
-            </div>
-            <div class="ec-topbar-row">
-                <span style="color:#0f172a; font-weight:800;">👤 {u_name_esc}</span>
-                <span style="background:#f1f5f9; color:#0f294a; border:1px solid #cbd5e1; padding:2px 8px; border-radius:7px; font-size:0.80rem; font-weight:700; font-family:'JetBrains Mono','Consolas',monospace;">@{u_user_esc}</span>
-                <span style="color:#0284c7; font-weight:800;">•</span>
-                <span style="color:#1e293b; font-weight:700;">{u_depto_esc}</span>
-                {rol_pill_html}
+    # En Modo Pantalla Taller el lateral está oculto; mostramos la franja superior compacta como respaldo
+    if st.session_state.get("modo_pantalla_taller", False):
+        st.markdown(_html_compact(f"""
+        <div class="ec-topbar">
+            <div class="ec-topbar-brand">{brand_top_html}</div>
+            <div class="ec-topbar-meta">
+                <div class="ec-topbar-row">
+                    <span style="color:#0f294a; font-weight:700;">{resumen_lbl}</span>
+                    {rev_pill_top_html}
+                </div>
+                <div class="ec-topbar-row">
+                    <span style="color:#0f172a; font-weight:800;">👤 {u_name_esc}</span>
+                    <span style="background:#f1f5f9; color:#0f294a; border:1px solid #cbd5e1; padding:2px 8px; border-radius:7px; font-size:0.80rem; font-weight:700; font-family:'JetBrains Mono','Consolas',monospace;">@{u_user_esc}</span>
+                    <span style="color:#0284c7; font-weight:800;">•</span>
+                    <span style="color:#1e293b; font-weight:700;">{u_depto_esc}</span>
+                </div>
             </div>
         </div>
-    </div>
-    """), unsafe_allow_html=True)
+        """), unsafe_allow_html=True)
 
-    # --- MENÚ LATERAL IZQUIERDO EN 4 BLOQUES LÓGICOS ---
+    # --- MENÚ LATERAL IZQUIERDO (LOGO + RESUMEN ARRIBA DE NAVEGACIÓN + PERFIL AL PIE) ---
     sede_activa_sb = "Todas las Sedes"
     with st.sidebar:
+        st.markdown(_html_compact(f"""
+        <div class="ec-sb-brand">
+            {brand_sb_html}
+            <div class="ec-sb-brand-sub">{resumen_lbl}</div>
+            {rev_pill_sb_html}
+        </div>
+        """), unsafe_allow_html=True)
         st.markdown("### 🧭 Navegación")
         if multi_sede_activo:
             sedes_sb, _ = db.get_sedes_config(cfg)
@@ -6871,8 +6946,16 @@ def render_dashboard():
                         st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}**")
 
         st.divider()
-        depto_sb_txt = "Acceso Global" if is_superadmin else str(user.get("departamento", ""))
-        st.caption(f"👤 **{user['name']}**  \n`@{user['username']}` • {depto_sb_txt}")
+        st.markdown(_html_compact(f"""
+        <div class="ec-sb-user">
+            <div class="ec-sb-user-top">
+                <span>👤 {u_name_esc}</span>
+                <span class="ec-sb-user-handle">@{u_user_esc}</span>
+            </div>
+            <div class="ec-sb-user-depto">{u_depto_esc}</div>
+            {rol_pill_html}
+        </div>
+        """), unsafe_allow_html=True)
         if st.button("🚪 Cerrar Sesión", key="btn_sb_salir", use_container_width=True):
             st.session_state.authenticated = False
             st.session_state.current_user = None
@@ -10541,11 +10624,70 @@ def render_dashboard():
             reps_bajos = [r for r in repuestos_all if r["stock_actual"] <= r["stock_minimo"]]
             val_inv = sum(r["stock_actual"] * r["costo_unitario"] for r in repuestos_all)
 
-            rk1, rk2, rk3, rk4 = st.columns(4)
-            rk1.metric("Total Repuestos", len(repuestos_all))
-            rk2.metric("Stock Óptimo", len(repuestos_all) - len(reps_bajos))
-            rk3.metric("Stock Bajo / Crítico", len(reps_bajos), "Requieren compra" if reps_bajos else "Al día", delta_color="inverse")
-            rk4.metric("Valor Inventario Est.", f"${val_inv:,.2f}")
+            n_tot_rep = len(repuestos_all)
+            n_baj_rep = len(reps_bajos)
+            n_opt_rep = n_tot_rep - n_baj_rep
+            rep_kpis = [
+                (
+                    "Total Repuestos",
+                    f"{n_tot_rep}",
+                    "Ítems en almacén",
+                    "#0284c7",
+                    "#475569",
+                    "transparent",
+                ),
+                (
+                    "Stock Óptimo",
+                    f"{n_opt_rep}",
+                    "Por encima del mínimo",
+                    "#059669",
+                    "#047857",
+                    "transparent",
+                ),
+                (
+                    "Stock Bajo / Crítico",
+                    f"{n_baj_rep}",
+                    "↑ Requieren compra" if n_baj_rep > 0 else "✓ Al día",
+                    "#dc2626" if n_baj_rep > 0 else "#059669",
+                    "#b91c1c" if n_baj_rep > 0 else "#047857",
+                    "#fef2f2" if n_baj_rep > 0 else "#ecfdf5",
+                ),
+                (
+                    "Valor Inventario Est.",
+                    f"${val_inv:,.2f}",
+                    "Valor total en stock",
+                    "#0f294a",
+                    "#475569",
+                    "transparent",
+                ),
+            ]
+            rep_cards_html = []
+            for lbl_r, val_r, sub_r, top_c, sub_c, sub_bg in rep_kpis:
+                if sub_bg != "transparent":
+                    sub_html = (
+                        f'<span style="display:inline-block; background:{sub_bg}; color:{sub_c}; '
+                        f'padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:700;">'
+                        f'{html.escape(sub_r)}</span>'
+                    )
+                else:
+                    sub_html = (
+                        f'<span style="color:{sub_c}; font-size:0.76rem; font-weight:600;">'
+                        f'{html.escape(sub_r)}</span>'
+                    )
+                rep_cards_html.append(
+                    f'<div style="background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {top_c}; '
+                    f'border-radius:12px; padding:14px 16px; box-shadow:0 2px 8px rgba(15,23,42,0.04); '
+                    f'display:flex; flex-direction:column; justify-content:space-between; min-height:112px;">'
+                    f'<div style="color:#475569; font-size:0.82rem; font-weight:600; margin-bottom:6px;">{html.escape(lbl_r)}</div>'
+                    f'<div style="color:#0f172a; font-size:clamp(1.25rem, 1.75vw, 1.7rem); font-weight:800; line-height:1.15; white-space:nowrap;">{html.escape(val_r)}</div>'
+                    f'<div style="margin-top:8px;">{sub_html}</div>'
+                    f'</div>'
+                )
+            st.markdown(
+                f'<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(195px, 1fr)); '
+                f'gap:12px; align-items:stretch; margin:6px 0 14px 0;">{"".join(rep_cards_html)}</div>',
+                unsafe_allow_html=True,
+            )
 
             # Requisición Automática de Compra (Excel + PDF)
             if reps_bajos:
