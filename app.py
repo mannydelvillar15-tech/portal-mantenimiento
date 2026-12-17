@@ -888,6 +888,8 @@ def resolver_permisos_usuario(permisos, user):
 
     grp = get_grupo_departamento(user)
     tabs_u = {sec: bool(permisos["tabs"][sec][grp]) for sec in SECCIONES_MENU}
+    # ⚙️ Configuración (Alertas por Voz y controles globales de BETA) es exclusiva del Administrador Principal
+    tabs_u["🔊 Alertas por Voz"] = False
     if not any(tabs_u.values()):
         tabs_u[SECCIONES_MENU[0]] = True
     allow_exp_global = bool((permisos.get("permitir_exportaciones") or {}).get(grp, grp == "mantenimiento"))
@@ -3652,7 +3654,13 @@ def modal_historial_accesos():
 
             for idx_s, sec_n in enumerate(SECCIONES_MENU):
                 tr1, tr2, tr3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
-                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{ETIQUETAS_MENU.get(sec_n, sec_n)}</span>", unsafe_allow_html=True)
+                if sec_n == "🔊 Alertas por Voz":
+                    tr1.markdown("<span style='font-size:13px; font-weight:600; color:#0f172a;'>⚙️ Configuración / 🔊 Alertas por Voz</span>", unsafe_allow_html=True)
+                    tr2.caption("👑 Solo Admin Princ.")
+                    tr3.caption("👑 Solo Admin Princ.")
+                    continue
+                lbl_sec_mod = "💠 BETA (Uso del asistente)" if sec_n == "💠 BETA" else ETIQUETAS_MENU.get(sec_n, sec_n)
+                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{lbl_sec_mod}</span>", unsafe_allow_html=True)
                 kt_m = f"mod_tab_{idx_s}_m_v{draft_rev}"
                 kt_o = f"mod_tab_{idx_s}_o_v{draft_rev}"
                 tr2.checkbox(
@@ -7490,6 +7498,7 @@ def render_dashboard():
     )
     if (
         not tabs_perm.get(st.session_state.get("seccion_activa"), True)
+        or (st.session_state.get("seccion_activa") == SECCIONES_MENU[18] and not is_superadmin)
         or (st.session_state.get("seccion_activa") == SECCIONES_MENU[19] and not _beta_ok_usr)
     ):
         if tabs_perm.get("🧭 Empieza aquí", True):
@@ -7634,60 +7643,40 @@ def render_dashboard():
                         st.session_state.pop("sb_expand_grupos", None)
                         st.session_state.seccion_activa = sec
                         st.rerun()
-        # Bloque desplegable ⚙️ Configuración (debajo de Telemetría IoT y Agua): reúne BETA y Alertas por Voz
-        sec_beta_sb = "💠 BETA"
-        sec_voz_sb = "🔊 Alertas por Voz"
-        beta_hab_sb = tabs_perm.get(sec_beta_sb, True)
-        voz_hab_sb = tabs_perm.get(sec_voz_sb, True)
-        mostrar_beta_sb = beta_hab_sb or (modo_bloq == "bloquear")
-        mostrar_voz_tab_sb = voz_hab_sb or (modo_bloq == "bloquear")
+        # Bloque desplegable ⚙️ Configuración (exclusivo del Administrador Principal; independiente del permiso de uso de BETA)
+        st.session_state.setdefault("mant_voz_activa", True)
+        if is_superadmin:
+            sec_beta_sb = "💠 BETA"
+            sec_voz_sb = "🔊 Alertas por Voz"
+            voz_cfg_sb = db.get_alertas_voz_config(cfg)
+            puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=True)
+            puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=True)
+            puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
 
-        voz_cfg_sb = db.get_alertas_voz_config(cfg)
-        puede_voz_tkts = db.usuario_habilitado_alerta_voz(user, "tickets", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
-        puede_voz_crit = db.usuario_habilitado_alerta_voz(user, "criticos", cfg=cfg, voz_cfg=voz_cfg_sb, es_superadmin=is_superadmin)
-        puede_escuchar_voz = puede_voz_tkts or puede_voz_crit
-        mostrar_bloque_voz_sb = mostrar_voz_tab_sb or puede_escuchar_voz
-
-        if mostrar_beta_sb or mostrar_bloque_voz_sb:
             exp_cfg_sb = _sb_grupo_expandido("⚙️ Configuración", st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb))
             with st.expander("⚙️ Configuración", expanded=exp_cfg_sb):
-                # 1. Control de escucha continua de BETA (BETA ya es la 🏠 Pantalla de Inicio)
-                if mostrar_beta_sb and beta_hab_sb:
-                    modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=is_admin, mostrar_divider=False)
+                # 1. Control de escucha continua de BETA (solo Administrador Principal)
+                modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=True, mostrar_divider=False)
 
-                if mostrar_beta_sb and mostrar_bloque_voz_sb:
-                    st.divider()
+                st.divider()
 
                 # 2. Todo lo relacionado a Alertas por Voz (botón + controles de audio y ntfy)
-                if mostrar_voz_tab_sb:
-                    disp_voz = ETIQUETAS_MENU.get(sec_voz_sb, sec_voz_sb)
-                    if not voz_hab_sb:
-                        lbl_bloq_v = f"🔒 {disp_voz.split(' ', 1)[1] if ' ' in disp_voz else disp_voz}"
-                        st.button(
-                            lbl_bloq_v,
-                            key=f"nav_{sec_voz_sb}",
-                            type="secondary",
-                            disabled=True,
-                            help="Módulo deshabilitado por el Administrador",
-                            use_container_width=True
-                        )
-                    else:
-                        es_act_v = (st.session_state.seccion_activa == sec_voz_sb)
-                        if st.button(
-                            disp_voz,
-                            key=f"nav_{sec_voz_sb}",
-                            type="primary" if es_act_v else "secondary",
-                            use_container_width=True
-                        ):
-                            st.session_state.seccion_activa = sec_voz_sb
-                            st.rerun()
+                disp_voz = ETIQUETAS_MENU.get(sec_voz_sb, sec_voz_sb)
+                es_act_v = (st.session_state.seccion_activa == sec_voz_sb)
+                if st.button(
+                    disp_voz,
+                    key=f"nav_{sec_voz_sb}",
+                    type="primary" if es_act_v else "secondary",
+                    use_container_width=True
+                ):
+                    st.session_state.seccion_activa = sec_voz_sb
+                    st.rerun()
 
                 if puede_escuchar_voz:
-                    st.session_state.setdefault("mant_voz_activa", True)
                     st.checkbox(
                         "🔊 Alerta por voz activa",
                         key="mant_voz_activa",
-                        help="Control local de tu navegador para activar o silenciar los avisos hablados habilitados para tu departamento."
+                        help="Control local de tu navegador para activar o silenciar los avisos hablados."
                     )
                     alcance_v = []
                     if puede_voz_tkts:
@@ -8149,11 +8138,15 @@ def render_dashboard():
                 </div>
                 """), unsafe_allow_html=True)
 
-                cb1, cb2, cb3 = st.columns([1.25, 1.15, 0.9])
+                if is_superadmin:
+                    cb1, cb2, cb3 = st.columns([1.25, 1.15, 0.9])
+                else:
+                    cb1, cb3 = st.columns([1.45, 1.0])
+                    cb2 = None
                 if cb1.button("📡 Ver en Monitorización", type="primary", use_container_width=True, key="btn_go_mon_crit_alert"):
                     st.session_state.seccion_activa = SECCIONES_MENU[6]
                     st.rerun(scope="app")
-                if cb2.button("🔊 Configurar Alertas Voz", use_container_width=True, key="btn_go_cfg_voz_alert"):
+                if cb2 is not None and cb2.button("🔊 Configurar Alertas Voz", use_container_width=True, key="btn_go_cfg_voz_alert"):
                     st.session_state.seccion_activa = SECCIONES_MENU[18]
                     st.rerun(scope="app")
                 if cb3.button("✅ Enterado", use_container_width=True, key="btn_ack_crit_alert"):
@@ -11858,10 +11851,13 @@ def render_dashboard():
     # PESTAÑA 19: ALERTAS POR VOZ (POR DEPARTAMENTO Y CRÍTICOS)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[18]:
-        modulo_alertas_voz.render_alertas_voz_tab(
-            db, is_admin=is_admin, is_superadmin=is_superadmin,
-            user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-        )
+        if not is_superadmin:
+            st.warning("🔒 La sección de **⚙️ Configuración / Alertas por Voz** es exclusiva del Administrador Principal.")
+        else:
+            modulo_alertas_voz.render_alertas_voz_tab(
+                db, is_admin=is_admin, is_superadmin=is_superadmin,
+                user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            )
 
     # ==========================================================
     # PESTAÑA 20: ASISTENTE INTELIGENTE BETA (FASE 1 — GEMINI + VOZ)

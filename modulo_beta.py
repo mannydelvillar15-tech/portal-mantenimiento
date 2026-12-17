@@ -1347,6 +1347,7 @@ GRUPOS_NAVEGACION_BETA = [
             "🎙️ BETA Siempre Activo",
             "🔊 Alertas por Voz",
         ],
+        "solo_superadmin": True,
     },
     {
         "titulo": "🛠️ Administración",
@@ -1362,7 +1363,15 @@ GRUPOS_NAVEGACION_BETA = [
 ]
 
 
-def _resolver_grupo_navegacion(texto_q: str, is_admin: bool = False) -> dict | None:
+def _es_superadmin_user(user: dict | None) -> bool:
+    if not isinstance(user, dict):
+        return False
+    u = str(user.get("username") or "").strip().lower()
+    r = str(user.get("role") or "").strip().lower()
+    return u == "admin" or r == "superadmin"
+
+
+def _resolver_grupo_navegacion(texto_q: str, is_admin: bool = False, is_superadmin: bool = False) -> dict | None:
     import unicodedata as _ud_grp
     raw = str(texto_q or "").strip().lower()
     norm = "".join(c for c in _ud_grp.normalize("NFD", raw) if _ud_grp.category(c) != "Mn")
@@ -1371,6 +1380,8 @@ def _resolver_grupo_navegacion(texto_q: str, is_admin: bool = False) -> dict | N
     if not norm:
         return None
     for grp in GRUPOS_NAVEGACION_BETA:
+        if grp.get("solo_superadmin") and not is_superadmin:
+            continue
         if grp.get("solo_admin") and not is_admin:
             continue
         for al in grp["aliases"]:
@@ -3271,7 +3282,8 @@ def _ejecutar_herramienta(
                     pending_actions["nav"] = {"accion": "desactivar_taller"}
                 return {"estado": "OK", "mensaje": "Mostrando menú lateral (saliendo de Modo Pantalla Taller)."}
             if acc == "desplegar_menu":
-                grp_obj = _resolver_grupo_navegacion(dest, is_admin=is_admin) if dest and dest.upper() != "ALL" else None
+                es_sa_nav = _es_superadmin_user(user)
+                grp_obj = _resolver_grupo_navegacion(dest, is_admin=is_admin, is_superadmin=es_sa_nav) if dest and dest.upper() != "ALL" else None
                 grp_key = grp_obj["titulo"] if grp_obj else "ALL"
                 if isinstance(pending_actions, dict):
                     pending_actions["nav"] = {"accion": "desplegar_menu", "grupo": grp_key}
@@ -3299,6 +3311,8 @@ def _ejecutar_herramienta(
             sec_dest = _resolver_destino_navegacion(dest)
             if not sec_dest:
                 return {"error": f"No reconocí la pestaña '{dest}'. Indica un módulo válido como Monitorización, Plan de Mantenimiento, Tickets, Costos, Máquinas o Inicio."}
+            if sec_dest == "🔊 Alertas por Voz" and not _es_superadmin_user(user):
+                return {"error": "La sección de Configuración y Alertas por Voz es exclusiva del Administrador Principal."}
             if isinstance(pending_actions, dict):
                 pending_actions["nav"] = {"accion": "navegar", "destino": sec_dest}
             return {"estado": "OK", "destino": sec_dest, "mensaje": f"Navegando hacia {sec_dest}."}
@@ -5529,7 +5543,7 @@ def _intentar_comando_ticket_interactivo(
     return None
 
 
-def _intentar_comando_hud_directo(prompt_texto: str, is_admin: bool = False) -> dict | None:
+def _intentar_comando_hud_directo(prompt_texto: str, is_admin: bool = False, is_superadmin: bool = False) -> dict | None:
     """
     Intercepta en < 5 ms órdenes directas para controlar el HUD holográfico y el menú de navegación:
       - Volver a 'solo la esfera' / limpiar tarjetas proyectadas de pantalla.
@@ -5587,7 +5601,7 @@ def _intentar_comando_hud_directo(prompt_texto: str, is_admin: bool = False) -> 
         }
 
     # 3. Desplegar un bloque específico del menú lateral (ej. "despliega Control Gerencial", "abre Planificación y Ejecución")
-    grp_match = _resolver_grupo_navegacion(norm, is_admin=is_admin)
+    grp_match = _resolver_grupo_navegacion(norm, is_admin=is_admin, is_superadmin=is_superadmin)
     if grp_match and (
         re.search(r"\b(?:despliega|desplegar|expande|expandir|abre|abrir|muestra|mostrar|ver|ensena|ensenar|navegar|opciones|menu|ve|be|b|ir)\b", norm)
         or norm in grp_match["aliases"]
@@ -5851,7 +5865,7 @@ def _extraer_tarjetas_holograficas_beta(
     }
 
 
-def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = False) -> dict | None:
+def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = False, is_superadmin: bool = False) -> dict | None:
     """
     Detecta comandos explícitos de cambio de pestaña/sección en < 10 ms (tanto con API como en modo local),
     tolerando errores frecuentes de dictado por voz (ej. 'B análisis de falla', 'be a plan de mantenimiento',
@@ -5955,6 +5969,16 @@ def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = Fal
     sec_dest = _resolver_destino_navegacion(cand)
     if not sec_dest:
         return None
+    if sec_dest == "🔊 Alertas por Voz" and not is_superadmin:
+        return {
+            "ok": True,
+            "texto": "🔒 La sección de **⚙️ Configuración y Alertas por Voz** es exclusiva del Administrador Principal.",
+            "texto_voz_corto": "La sección de configuración y alertas por voz es exclusiva del administrador principal.",
+            "modelo": "navegacion-directa",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {},
+            "error": "",
+        }
 
     es_home_dest = (sec_dest == RUTAS_NAVEGACION_PORTAL["inicio"])
     etq_limpia = "Pantalla de Inicio" if es_home_dest else re.sub(r"^[^\wÁÉÍÓÚáéíóúñÑ]+\s*", "", sec_dest).strip()
@@ -6084,10 +6108,10 @@ def ejecutar_turno_beta(
         )
         if _fast_tkt is not None:
             return _fast_tkt
-        _fast_hud = _intentar_comando_hud_directo(prompt_texto, is_admin=is_admin)
+        _fast_hud = _intentar_comando_hud_directo(prompt_texto, is_admin=is_admin, is_superadmin=_es_superadmin_user(user))
         if _fast_hud is not None:
             return _fast_hud
-        _fast_nav = _intentar_comando_navegacion_directo(prompt_texto, is_admin=is_admin)
+        _fast_nav = _intentar_comando_navegacion_directo(prompt_texto, is_admin=is_admin, is_superadmin=_es_superadmin_user(user))
         if _fast_nav is not None:
             return _fast_nav
 
@@ -9271,8 +9295,8 @@ def render_beta_tab(
         _loc_tkt = None if (_loc_lgt is not None or _loc_al is not None or _loc_fch is not None) else _intentar_comando_ticket_interactivo(
             prompt_final, db=db, logic=logic, cfg=cfg, user=user, puede_acciones=puede_acciones
         )
-        _loc_hud = None if (_loc_lgt is not None or _loc_al is not None or _loc_fch is not None or _loc_tkt is not None) else _intentar_comando_hud_directo(prompt_final, is_admin=is_admin)
-        _loc_nav = None if (_loc_lgt is not None or _loc_al is not None or _loc_fch is not None or _loc_tkt is not None or _loc_hud is not None) else _intentar_comando_navegacion_directo(prompt_final, is_admin=is_admin)
+        _loc_hud = None if (_loc_lgt is not None or _loc_al is not None or _loc_fch is not None or _loc_tkt is not None) else _intentar_comando_hud_directo(prompt_final, is_admin=is_admin, is_superadmin=is_superadmin or _es_superadmin_user(user))
+        _loc_nav = None if (_loc_lgt is not None or _loc_al is not None or _loc_fch is not None or _loc_tkt is not None or _loc_hud is not None) else _intentar_comando_navegacion_directo(prompt_final, is_admin=is_admin, is_superadmin=is_superadmin or _es_superadmin_user(user))
         _loc_fast = _loc_lgt or _loc_al or _loc_fch or _loc_tkt or _loc_hud or _loc_nav
         if _loc_fast is not None:
             p_loc = _loc_fast.get("pending_actions") or {}
@@ -9962,8 +9986,8 @@ def render_beta_global_overlay(
                         st.session_state.seccion_activa = tab_beta_key
                         st.rerun()
                     st.rerun()
-                fast_hud_na = None if fast_fch_na is not None else _intentar_comando_hud_directo(cmd_txt, is_admin=is_admin)
-                fast_nav_na = None if (fast_fch_na is not None or fast_hud_na is not None) else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin)
+                fast_hud_na = None if fast_fch_na is not None else _intentar_comando_hud_directo(cmd_txt, is_admin=is_admin, is_superadmin=_es_superadmin_user(user))
+                fast_nav_na = None if (fast_fch_na is not None or fast_hud_na is not None) else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin, is_superadmin=_es_superadmin_user(user))
                 fast_ctrl_na = fast_hud_na or fast_nav_na
                 if fast_ctrl_na is not None:
                     p_act_na = fast_ctrl_na.get("pending_actions") or {}
