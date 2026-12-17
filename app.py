@@ -3280,10 +3280,10 @@ def modal_historial_accesos():
                     u_fch_lbls[u_a] = f"@{u_a}"
 
             ses_act_ok = db.sesion_autorizada_fichaje(
-                user, cfg=cfg, modo_taller_on=bool(st.session_state.get("modo_pantalla_taller", False))
+                cur_u, cfg=cfg, modo_taller_on=bool(st.session_state.get("modo_pantalla_taller", False))
             )
             st.caption(
-                f"Sesión actual: **`@{user.get('username', '')}`** ({user.get('name', '')}) — "
+                f"Sesión actual: **`@{cur_u.get('username', '')}`** ({cur_u.get('name', '')}) — "
                 + ("🟢 **Autorizada como estación de fichaje**" if ses_act_ok else "⚪ **No autorizada actualmente**")
             )
 
@@ -10187,7 +10187,7 @@ def render_dashboard():
                                                 bt_s1, bt_s2, bt_s3 = st.columns([1.2, 1.0, 0.9])
                                                 if bt_s1.button("💾 Guardar Fecha", type="primary", use_container_width=True, key=f"ed_dt_sv_{it['id']}"):
                                                     ok_dt, msg_dt = db.update_plan_item_agenda_manual(
-                                                        it["id"], f_iso_chk, hi_sel_ed, hf_sel_ed, tec_sel_ed, nota_sel_ed
+                                                        it["id"], f_iso_chk, hi_sel_ed, hf_sel_ed, tc_sel_ed, nota_sel_ed
                                                     )
                                                     if ok_dt:
                                                         st.session_state["pm_edit_fecha_id"] = None
