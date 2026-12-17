@@ -7198,12 +7198,24 @@ def _render_scada_modbus_html(item, perfil_cfg, baliza_cfg=None):
 # ==========================================
 # DASHBOARD PRINCIPAL
 # ==========================================
-def _reproducir_voz_alerta_ticket(texto_voz, nonce_id, tipo_tono="ticket"):
+def _reproducir_voz_alerta_ticket(texto_voz, nonce_id, tipo_tono="ticket", auto_arm_after=False):
     """
-    Reproduce un tono de alerta industrial (Web Audio API) diferenciado por criticidad
-    y anuncia el aviso por voz en español (Web Speech API) en el navegador del usuario autorizado.
+    Reproduce el tono de alerta industrial y el anuncio por voz a través del motor unificado de BETA
+    (evita bloqueos de speechSynthesis en Chrome y permite responder por voz a las opciones en pantalla).
     """
-    modulo_alertas_voz.reproducir_alerta_voz_js(texto_voz, nonce_id, tipo_tono=tipo_tono)
+    try:
+        jcfg_v = db.get_beta_config()
+    except Exception:
+        jcfg_v = {}
+    modulo_beta.reproducir_voz_beta_js(
+        texto_voz,
+        nonce_id,
+        con_chime=True,
+        jcfg=jcfg_v,
+        forzar_completo=True,
+        tone_kind=tipo_tono or "ticket",
+        auto_arm_after=bool(auto_arm_after),
+    )
 
 
 def _render_bloque_salud_plan_vencimiento(items, titulo_scope):
@@ -7885,14 +7897,17 @@ def render_dashboard():
                         st.session_state["mant_voz_pendiente"] = {
                             "nonce": f"{t_top['codigo']}_{len(nuevos_voz)}",
                             "tono": tono_tkt,
+                            "auto_arm_after": True,
                             "texto": (
                                 f"Atención {depto_usr_live}. Se ha generado un nuevo ticket, código {t_top['codigo'].replace('-', ' ')}, "
                                 f"prioridad {t_top.get('prioridad') or 'Media'}, "
                                 f"para {t_top.get('equipo') or t_top.get('sala') or 'un equipo de planta'}, "
-                                f"en el área de {t_top.get('area') or 'planta'}.{tec_voz_s}"
+                                f"en el área de {t_top.get('area') or 'planta'}.{tec_voz_s} "
+                                f"¿Qué opción deseas seleccionar? Puedes decirme: Atender en Registro de Solicitudes, Abrir Centro de Alarmas o Enterado."
                                 if len(nuevos_voz) == 1 else
                                 f"Atención {depto_usr_live}. Se han generado {len(nuevos_voz)} nuevos tickets. "
-                                f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}.{tec_voz_s}"
+                                f"El más reciente es {t_top['codigo'].replace('-', ' ')} para {t_top.get('equipo') or 'un equipo'}.{tec_voz_s} "
+                                f"¿Qué opción deseas seleccionar? Puedes decirme: Atender en Registro de Solicitudes, Abrir Centro de Alarmas o Enterado."
                             ),
                         }
 
@@ -7900,7 +7915,12 @@ def render_dashboard():
             if cola_act:
                 voz_pend = st.session_state.pop("mant_voz_pendiente", None)
                 if voz_pend and voz_local_activa:
-                    _reproducir_voz_alerta_ticket(voz_pend["texto"], voz_pend["nonce"], tipo_tono=voz_pend.get("tono", "ticket"))
+                    _reproducir_voz_alerta_ticket(
+                        voz_pend["texto"],
+                        voz_pend["nonce"],
+                        tipo_tono=voz_pend.get("tono", "ticket"),
+                        auto_arm_after=bool(voz_pend.get("auto_arm_after", True)),
+                    )
                     voz_reproducida_ciclo = True
 
                 items_html = []
@@ -7963,7 +7983,9 @@ def render_dashboard():
                     st.rerun(scope="app")
                 if ab3.button("✅ Enterado", use_container_width=True, key="btn_dismiss_new_tkt_alert"):
                     st.session_state["mant_alertas_nuevos_tickets"] = []
-                    st.rerun()
+                    st.session_state["beta_global_stop_nonce"] = f"ack_tkt_{datetime.now().strftime('%H%M%S%f')}"
+                    st.rerun(scope="app")
+                st.caption("🎙️ También puedes indicarle a **BETA** por voz: **«Atender en Registro de Solicitudes»**, **«Abrir Centro de Alarmas»** o **«Enterado»**.")
 
         # 3. MONITOR DE EQUIPOS CRÍTICOS / IMPORTANTES EN ALERTA O ALARMA (IoT + Máquinas + Centro de Alarmas)
         if puede_crit_live:
@@ -8080,7 +8102,8 @@ def render_dashboard():
                             "last_spoken_ts": ahora_epoch,
                             "ack_firma": ac["firma_estado"],
                         }
-                    st.rerun()
+                    st.session_state["beta_global_stop_nonce"] = f"ack_crit_{datetime.now().strftime('%H%M%S%f')}"
+                    st.rerun(scope="app")
 
     _monitor_global_ot_y_alertas()
     if tabs_perm.get(SECCIONES_MENU[19], True) or tabs_perm.get(SECCIONES_MENU[14], True):
