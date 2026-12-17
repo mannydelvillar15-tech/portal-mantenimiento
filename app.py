@@ -1062,6 +1062,12 @@ def render_auth_screen():
         with tab_login:
             st.subheader("Bienvenido de nuevo")
             st.caption("Ingresa tus credenciales para continuar.")
+            modulo_beta._inject_beta_wake_word_js(False)
+            _lgt_sp = st.session_state.pop("auth_logout_speak_pending", None)
+            if _lgt_sp and _lgt_sp.get("texto"):
+                modulo_beta.reproducir_voz_beta_js(_lgt_sp["texto"], _lgt_sp["nonce"], con_chime=True)
+            if st.session_state.get("auth_logout_beta_msg"):
+                st.info(st.session_state.pop("auth_logout_beta_msg"))
             if st.session_state.get("auth_timeout_msg"):
                 st.warning(st.session_state.pop("auth_timeout_msg"))
             with st.form("form_login"):
@@ -3331,6 +3337,71 @@ def modal_historial_accesos():
                     "confirmacion_explicita": bool(fch_conf),
                 })
                 st.session_state["admin_sesion_msg"] = f"✅ {m_fch}"
+                st.rerun()
+
+            st.markdown("---")
+            st.markdown("**🔐 Cierre de Sesión Autorizado por BETA (Modo Híbrido)**")
+            st.caption(
+                "Autoriza a **BETA** a cerrar sesión por voz o chat exigiendo siempre una verificación en 2 pasos. "
+                "Puedes cambiar la palabra de autorización o el método cuando quieras."
+            )
+            jcfg_ses = db.get_beta_config(cfg)
+            cs_act_cur = bool(jcfg_ses.get("cerrar_sesion_voz_activo", True))
+            cs_modo_cur = str(jcfg_ses.get("cerrar_sesion_modo") or "palabra")
+            cs_pal_cur = str(jcfg_ses.get("cerrar_sesion_palabra") or "Código Azul")
+            modos_cs_opts = ["palabra", "pin", "ambos"]
+            if cs_modo_cur not in modos_cs_opts:
+                cs_modo_cur = "palabra"
+            modos_cs_lbls = {
+                "palabra": "🔑 Solo Palabra de Autorización personalizada",
+                "pin": "🔢 Solo PIN de la cuenta activa",
+                "ambos": "🔀 Híbrido (Palabra personalizada o PIN de cuenta)",
+            }
+
+            cs_r1_c1, cs_r1_c2 = st.columns([1.05, 1.45], vertical_alignment="center")
+            cs_hab = cs_r1_c1.checkbox(
+                "🎙️ Autorizar cierre de sesión por BETA",
+                value=cs_act_cur,
+                help="Si está activo, al decir «Beta, cierra sesión» pedirá la palabra o PIN antes de salir.",
+                key="ses_beta_logout_hab",
+            )
+            cs_modo_sel = cs_r1_c2.selectbox(
+                "Método de autorización",
+                modos_cs_opts,
+                index=modos_cs_opts.index(cs_modo_cur),
+                format_func=lambda k: modos_cs_lbls[k],
+                disabled=not cs_hab,
+                key="ses_beta_logout_modo",
+            )
+
+            cs_r2_c1, cs_r2_c2 = st.columns([1.85, 0.75], vertical_alignment="bottom")
+            cs_ver_pal = cs_r2_c2.checkbox("👁️ Mostrar", value=False, disabled=(not cs_hab or cs_modo_sel == "pin"), key="ses_beta_logout_show")
+            cs_pal_inp = cs_r2_c1.text_input(
+                "Palabra o frase de autorización",
+                value=cs_pal_cur,
+                type="default" if cs_ver_pal else "password",
+                max_chars=60,
+                disabled=(not cs_hab or cs_modo_sel == "pin"),
+                placeholder="Ej. Código Azul, Llave Maestra, Control Cero...",
+                help="Se recomienda una frase clara de 2 palabras en español (ignora mayúsculas y tildes al dictarla).",
+                key="ses_beta_logout_pal",
+            )
+
+            if st.button("💾 Guardar Autorización de Cierre por BETA", type="primary", use_container_width=True, key="btn_save_beta_logout_cfg"):
+                pal_clean = (cs_pal_inp or "").strip()
+                if cs_hab and cs_modo_sel in ("palabra", "ambos") and len(pal_clean) < 2:
+                    st.session_state["admin_sesion_err"] = "⚠️ La palabra de autorización debe tener al menos 2 caracteres."
+                    st.rerun()
+                nuevo_jcfg = dict(jcfg_ses)
+                nuevo_jcfg["cerrar_sesion_voz_activo"] = bool(cs_hab)
+                nuevo_jcfg["cerrar_sesion_modo"] = cs_modo_sel
+                if pal_clean:
+                    nuevo_jcfg["cerrar_sesion_palabra"] = pal_clean
+                db.save_beta_config(nuevo_jcfg)
+                st.session_state["admin_sesion_msg"] = (
+                    f"✅ Cierre de sesión por BETA actualizado: **{'Activo' if cs_hab else 'Desactivado'}** "
+                    f"({modos_cs_lbls[cs_modo_sel]})."
+                )
                 st.rerun()
 
         # --- A. CREAR Y GESTIONAR ADMINISTRADORES INTERNOS DE PLANTA ---
@@ -7485,7 +7556,7 @@ def render_dashboard():
                         type="primary" if es_activa else "secondary",
                         use_container_width=True
                     ):
-                        modulo_beta.limpiar_estado_consultas_beta()
+                        modulo_beta.limpiar_estado_consultas_beta(limpiar_auth=True)
                         st.session_state.pop("sb_expand_grupos", None)
                         st.session_state.seccion_activa = sec
                         st.rerun()
@@ -7603,7 +7674,7 @@ def render_dashboard():
             for _bk in (
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
-                "beta_global_response", "beta_messages", "beta_hist_loaded_user", "sb_expand_grupos", "sb_expand_nonce",
+                "beta_global_response", "beta_messages", "beta_hist_loaded_user", "beta_logout_auth_pending", "sb_expand_grupos", "sb_expand_nonce",
                 "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
             ):
                 st.session_state.pop(_bk, None)
@@ -7741,7 +7812,7 @@ def render_dashboard():
                 for _bk in (
                     "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                     "beta_login_greeting_card", "beta_login_speak_nonce",
-                    "beta_global_response", "beta_messages", "beta_hist_loaded_user", "sb_expand_grupos", "sb_expand_nonce",
+                    "beta_global_response", "beta_messages", "beta_hist_loaded_user", "beta_logout_auth_pending", "sb_expand_grupos", "sb_expand_nonce",
                     "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
                 ):
                     st.session_state.pop(_bk, None)

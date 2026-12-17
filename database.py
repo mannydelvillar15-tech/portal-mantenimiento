@@ -13361,6 +13361,9 @@ DEFAULT_BETA_CONFIG = {
     "historial_max_registros": 100,
     "wake_word": "Beta",
     "wake_aliases": "veta, asistente",
+    "cerrar_sesion_voz_activo": True,
+    "cerrar_sesion_modo": "palabra",
+    "cerrar_sesion_palabra": "Código Azul",
 }
 
 
@@ -13398,6 +13401,13 @@ def get_beta_config(cfg=None):
             out[lk] = list(DEFAULT_BETA_CONFIG[lk])
     out["wake_word"] = str(out.get("wake_word") or "Beta").strip() or "Beta"
     out["wake_aliases"] = str(out.get("wake_aliases") or "veta, asistente").strip()
+    out["cerrar_sesion_voz_activo"] = bool(out.get("cerrar_sesion_voz_activo", True))
+    modo_cs = str(out.get("cerrar_sesion_modo") or "palabra").strip().lower()
+    if modo_cs not in ("palabra", "pin", "ambos"):
+        modo_cs = "palabra"
+    out["cerrar_sesion_modo"] = modo_cs
+    pal_cs = str(out.get("cerrar_sesion_palabra") or "").strip()[:60]
+    out["cerrar_sesion_palabra"] = pal_cs if len(pal_cs) >= 2 else "Código Azul"
     return out
 
 

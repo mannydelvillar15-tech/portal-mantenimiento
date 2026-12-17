@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, date, timedelta
@@ -1587,7 +1588,7 @@ def _build_tool_declarations(puede_ver_costos: bool, puede_acciones: bool = True
                 "properties": {
                     "accion": {
                         "type": "STRING",
-                        "description": "Tipo de control: 'navegar', 'desplegar_menu', 'contraer_menu', 'activar_taller', 'desactivar_taller' o 'abrir_excel'.",
+                        "description": "Tipo de control: 'navegar', 'desplegar_menu', 'contraer_menu', 'activar_taller', 'desactivar_taller', 'abrir_excel' o 'solicitar_cierre_sesion' (siempre solicita palabra de autorización o PIN antes de cerrar sesión).",
                     },
                     "destino": {
                         "type": "STRING",
@@ -3150,6 +3151,14 @@ def _ejecutar_herramienta(
                 if isinstance(pending_actions, dict):
                     pending_actions["nav"] = {"accion": "contraer_menu"}
                 return {"estado": "OK", "mensaje": "Contrayendo las opciones del menú lateral."}
+            if acc == "solicitar_cierre_sesion":
+                jcfg_cs = db.get_beta_config(cfg)
+                res_cs = _iniciar_solicitud_cierre_sesion_beta(user or {}, jcfg_cs)
+                return {
+                    "estado": "AUTORIZACION_REQUERIDA" if res_cs.get("pendiente") else "DESACTIVADO",
+                    "mensaje": res_cs["texto"],
+                    "instruccion": "Repite brevemente al usuario que indique su palabra de autorización o PIN para cerrar sesión (nunca reveles la palabra ni el PIN).",
+                }
             if acc == "abrir_excel":
                 if not is_admin:
                     return {"error": "El Centro de Exportación Excel está reservado para Administradores."}
@@ -3763,6 +3772,246 @@ def _construir_system_instruction(
 
 
 
+def _normalizar_texto_auth(texto: str) -> str:
+    import unicodedata as _ud_au
+    raw = str(texto or "").strip().lower()
+    norm = "".join(c for c in _ud_au.normalize("NFD", raw) if _ud_au.category(c) != "Mn")
+    norm = re.sub(r"[¿?¡!.,;:\-_]+", " ", norm)
+    return re.sub(r"\s+", " ", norm).strip()
+
+
+def _extraer_digitos_pin_voz(texto: str) -> str:
+    """Convierte dígitos escritos o dictados en español ('uno dos tres cuatro') en cadena numérica."""
+    norm = _normalizar_texto_auth(texto)
+    if not norm:
+        return ""
+    mapa_num = {
+        "cero": "0", "uno": "1", "una": "1", "dos": "2", "tres": "3", "cuatro": "4",
+        "cinco": "5", "seis": "6", "siete": "7", "ocho": "8", "nueve": "9",
+        "diez": "10", "once": "11", "doce": "12", "trece": "13", "catorce": "14", "quince": "15",
+        "dieciseis": "16", "diecisiete": "17", "dieciocho": "18", "diecinueve": "19", "veinte": "20",
+    }
+    out_digs = []
+    for tok in norm.split():
+        if tok.isdigit():
+            out_digs.append(tok)
+        elif tok in mapa_num:
+            out_digs.append(mapa_num[tok])
+    return "".join(out_digs)
+
+
+def _validar_autorizacion_cierre_sesion(texto_in: str, db, user: dict | None, jcfg: dict) -> tuple[bool, str]:
+    """
+    Valida la autorización de cierre de sesión según el Modo Híbrido configurado por Admin:
+      - 'palabra': solo palabra/frase personalizada.
+      - 'pin': solo PIN / contraseña de la cuenta activa.
+      - 'ambos': acepta palabra personalizada O PIN de la cuenta activa.
+    Retorna (ok, metodo_validado). Nunca revela la palabra ni el PIN esperado.
+    """
+    modo = str(jcfg.get("cerrar_sesion_modo") or "palabra").strip().lower()
+    if modo not in ("palabra", "pin", "ambos"):
+        modo = "palabra"
+
+    norm_in = _normalizar_texto_auth(texto_in)
+    if not norm_in:
+        return False, ""
+
+    # 1. Validación por Palabra / Frase de Autorización personalizada
+    if modo in ("palabra", "ambos"):
+        pal_cfg = _normalizar_texto_auth(jcfg.get("cerrar_sesion_palabra") or "Código Azul")
+        if pal_cfg and len(pal_cfg) >= 2:
+            if norm_in == pal_cfg or re.search(r"(?:^|\s)" + re.escape(pal_cfg) + r"(?:$|\s)", norm_in):
+                return True, "palabra"
+
+    # 2. Validación por PIN / Contraseña de la cuenta activa
+    if modo in ("pin", "ambos"):
+        uname = str((user or {}).get("username") or "").strip()
+        if uname:
+            cands = []
+            raw_s = str(texto_in or "").strip()
+            if raw_s:
+                cands.append(raw_s)
+            raw_compact = re.sub(r"\s+", "", raw_s)
+            if raw_compact and raw_compact not in cands:
+                cands.append(raw_compact)
+            digs_only = re.sub(r"\D", "", raw_s)
+            if digs_only and digs_only not in cands:
+                cands.append(digs_only)
+            digs_voz = _extraer_digitos_pin_voz(raw_s)
+            if digs_voz and digs_voz not in cands:
+                cands.append(digs_voz)
+            for cand in cands:
+                try:
+                    if db.authenticate_user(uname, cand):
+                        return True, "pin"
+                except Exception:
+                    pass
+
+    return False, ""
+
+
+def _iniciar_solicitud_cierre_sesion_beta(user: dict, jcfg: dict) -> dict:
+    """Activa la ventana temporal (60 s) de solicitud de autorización para cerrar sesión."""
+    if not bool(jcfg.get("cerrar_sesion_voz_activo", True)):
+        return {
+            "ok": True,
+            "pendiente": False,
+            "texto": (
+                "El cierre de sesión a través de **BETA** está desactivado por el Administrador.\n\n"
+                "* **Alternativa:** Usa el botón **🚪 Cerrar Sesión** en el menú lateral."
+            ),
+            "texto_voz_corto": "El cierre de sesión por voz está desactivado por el administrador.",
+            "modelo": "seguridad-beta",
+            "tools_usadas": ["autorizacion_cierre_sesion"],
+            "pending_actions": {},
+            "error": "",
+        }
+
+    modo = str(jcfg.get("cerrar_sesion_modo") or "palabra").strip().lower()
+    nombre_u = str((user or {}).get("name") or (user or {}).get("username") or "la cuenta actual").strip()
+    wake_lbl = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
+
+    ahora_t = time.time()
+    st.session_state["beta_logout_auth_pending"] = {
+        "ts": ahora_t,
+        "expira_ts": ahora_t + 60.0,
+        "intentos": 0,
+        "usuario": str((user or {}).get("username") or ""),
+    }
+
+    if modo == "pin":
+        req_md = "el **PIN de tu cuenta activa**"
+        req_voz = "dime el PIN de tu cuenta"
+        ej_md = f"Di *«{wake_lbl}, [tu PIN]»* o escríbelo abajo."
+    elif modo == "ambos":
+        req_md = "la **palabra de autorización** o el **PIN de tu cuenta**"
+        req_voz = "dime la palabra de autorización o el PIN de tu cuenta"
+        ej_md = f"Di *«{wake_lbl}, [palabra o PIN]»* o escríbelo abajo."
+    else:
+        req_md = "la **palabra de autorización**"
+        req_voz = "dime la palabra de autorización"
+        ej_md = f"Di *«{wake_lbl}, [palabra de autorización]»* o escríbela abajo."
+
+    txt_md = (
+        f"Para cerrar la sesión de **{nombre_u}**, necesito {req_md}.\n\n"
+        f"* **Confirmación:** {ej_md}\n"
+        f"* **Seguridad:** Tienes `60 segundos` (máx. 3 intentos) o di *«cancelar»* para anular."
+    )
+    return {
+        "ok": True,
+        "pendiente": True,
+        "texto": txt_md,
+        "texto_voz_corto": f"Para cerrar la sesión de {nombre_u}, {req_voz}, o di cancelar.",
+        "modelo": "seguridad-beta",
+        "tools_usadas": ["autorizacion_cierre_sesion"],
+        "pending_actions": {},
+        "error": "",
+    }
+
+
+def _intentar_comando_cierre_sesion_directo(
+    prompt_texto: str,
+    db,
+    cfg: dict,
+    user: dict | None,
+    jcfg: dict | None = None,
+) -> dict | None:
+    """
+    Gestiona en < 5 ms (local, sin enviar claves a Gemini) el cierre de sesión autorizado en 2 pasos:
+      1. Si hay una solicitud pendiente (`beta_logout_auth_pending`), valida la palabra/PIN o cancela.
+      2. Si el usuario pide cerrar sesión ('cierra sesión', 'cerrar sesión', 'salir del portal'), solicita autorización.
+    """
+    raw = str(prompt_texto or "").strip()
+    if not raw:
+        return None
+    norm = _normalizar_texto_auth(raw)
+    jc = jcfg if isinstance(jcfg, dict) else db.get_beta_config(cfg)
+    pend = st.session_state.get("beta_logout_auth_pending")
+
+    # 1. Verificar si hay una solicitud de cierre de sesión esperando palabra/PIN
+    if isinstance(pend, dict):
+        ahora_t = time.time()
+        if ahora_t > float(pend.get("expira_ts") or 0.0):
+            st.session_state.pop("beta_logout_auth_pending", None)
+            pend = None
+        else:
+            if re.search(r"\b(?:cancelar|cancela|anular|anula|olvidalo|detener|no\s+cerrar|no\s+cierres|abortar|aborta)\b", norm) or norm in ("no", "cancel"):
+                st.session_state.pop("beta_logout_auth_pending", None)
+                return {
+                    "ok": True,
+                    "texto": "Cierre de sesión cancelado. Tu sesión continúa activa.",
+                    "texto_voz_corto": "Cierre de sesión cancelado.",
+                    "modelo": "seguridad-beta",
+                    "tools_usadas": ["autorizacion_cierre_sesion"],
+                    "pending_actions": {"hud_clear": True},
+                    "error": "",
+                }
+
+            ok_auth, met_auth = _validar_autorizacion_cierre_sesion(raw, db, user, jc)
+            if ok_auth:
+                st.session_state.pop("beta_logout_auth_pending", None)
+                met_lbl = "PIN de cuenta" if met_auth == "pin" else "palabra de autorización"
+                return {
+                    "ok": True,
+                    "texto": f"Autorización verificada ({met_lbl}). Cerrando sesión de forma segura.",
+                    "texto_voz_corto": "Autorización confirmada. Cerrando sesión. Hasta pronto.",
+                    "modelo": "seguridad-beta",
+                    "tools_usadas": ["autorizacion_cierre_sesion"],
+                    "pending_actions": {"logout": True, "hud_clear": True},
+                    "error": "",
+                }
+
+            # Si vuelve a pedir "cerrar sesión" mientras ya está esperando la clave, re-recordar sin sumar intento
+            if re.search(r"\b(?:cerrar|cierra|finalizar|finaliza|terminar|termina)\s+(?:la\s+|mi\s+|esta\s+)?sesion\b", norm):
+                return _iniciar_solicitud_cierre_sesion_beta(user or {}, jc)
+
+            intentos = int(pend.get("intentos") or 0) + 1
+            if intentos >= 3:
+                st.session_state.pop("beta_logout_auth_pending", None)
+                return {
+                    "ok": True,
+                    "texto": (
+                        "Autorización rechazada tras **3 intentos fallidos**.\n\n"
+                        "* **Estado:** Solicitud de cierre de sesión cancelada por seguridad."
+                    ),
+                    "texto_voz_corto": "Autorización incorrecta. Se canceló el cierre de sesión por seguridad.",
+                    "modelo": "seguridad-beta",
+                    "tools_usadas": ["autorizacion_cierre_sesion"],
+                    "pending_actions": {},
+                    "error": "",
+                }
+
+            pend["intentos"] = intentos
+            pend["expira_ts"] = ahora_t + 60.0
+            st.session_state["beta_logout_auth_pending"] = pend
+            rest = 3 - intentos
+            return {
+                "ok": True,
+                "texto": (
+                    f"Autorización incorrecta (te quedan **{rest} intento(s)**).\n\n"
+                    "* **Reintentar:** Di nuevamente la palabra de autorización o PIN, o di *«cancelar»*."
+                ),
+                "texto_voz_corto": f"Autorización incorrecta. Te quedan {rest} intentos, o di cancelar.",
+                "modelo": "seguridad-beta",
+                "tools_usadas": ["autorizacion_cierre_sesion"],
+                "pending_actions": {},
+                "error": "",
+            }
+
+    # 2. Detectar nueva solicitud explícita de cierre de sesión (sin confundir con 'salir de beta')
+    if len(norm) <= 85 and re.search(
+        r"\b(?:"
+        r"(?:cerrar|cierra|cierres|finalizar|finaliza|terminar|termina|desconectar|desconecta)\s+(?:la\s+|mi\s+|esta\s+)?(?:sesion|cuenta)|"
+        r"(?:salir|sal|salte)\s+(?:de\s+la\s+sesion|de\s+mi\s+sesion|de\s+sesion|del\s+portal|del\s+sistema|de\s+mi\s+cuenta)|"
+        r"desconectarme|cerrar\s+el\s+portal|log\s*out"
+        r")\b",
+        norm,
+    ):
+        return _iniciar_solicitud_cierre_sesion_beta(user or {}, jc)
+
+    return None
+
+
 def _intentar_comando_hud_directo(prompt_texto: str, is_admin: bool = False) -> dict | None:
     """
     Intercepta en < 5 ms órdenes directas para controlar el HUD holográfico y el menú de navegación:
@@ -4302,8 +4551,11 @@ def ejecutar_turno_beta(
     Ejecuta un turno completo de conversación con BETA usando Gemini + Function Calling.
     Retorna {'ok': bool, 'texto': str, 'modelo': str, 'tools_usadas': list[str], 'error': str}.
     """
-    # Intercepción instantánea por voz/texto para fichaje RFID, control HUD (solo esfera / menú) y navegación
+    # Intercepción instantánea por voz/texto para cierre de sesión autorizado, fichaje RFID, control HUD y navegación
     if prompt_texto and not audio_bytes:
+        _fast_lgt = _intentar_comando_cierre_sesion_directo(prompt_texto, db=db, cfg=cfg, user=user, jcfg=jcfg)
+        if _fast_lgt is not None:
+            return _fast_lgt
         _fast_fch = _intentar_comando_fichaje_directo(prompt_texto, db=db, cfg=cfg, user=user)
         if _fast_fch is not None:
             return _fast_fch
@@ -4890,7 +5142,7 @@ def _inject_beta_css() -> None:
     """, unsafe_allow_html=True)
 
 
-def limpiar_estado_consultas_beta() -> None:
+def limpiar_estado_consultas_beta(limpiar_auth: bool = False) -> None:
     """Limpia automáticamente toda información generada por consultas previas de BETA."""
     for _k_clr in (
         "beta_hud_active_view",
@@ -4900,6 +5152,8 @@ def limpiar_estado_consultas_beta() -> None:
         "beta_show_panel",
     ):
         st.session_state.pop(_k_clr, None)
+    if limpiar_auth:
+        st.session_state.pop("beta_logout_auth_pending", None)
     st.session_state["beta_messages"] = []
 
 
@@ -5928,8 +6182,33 @@ def _aplicar_pending_actions(p_acts: dict) -> bool:
     ]:
         if p_acts.get(k_b):
             st.session_state[ss_k] = p_acts[k_b]
+    if p_acts.get("logout"):
+        limpiar_estado_consultas_beta(limpiar_auth=True)
+        st.session_state.authenticated = False
+        st.session_state.current_user = None
+        st.session_state["modo_pantalla_taller"] = False
+        st.session_state.seccion_activa = "🧭 Empieza aquí"
+        for _bk_out in (
+            "beta_login_greeting_pending", "beta_login_greeting_done_sig",
+            "beta_login_greeting_card", "beta_login_speak_nonce",
+            "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+            "beta_logout_auth_pending", "sb_expand_grupos", "sb_expand_nonce",
+            "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
+        ):
+            st.session_state.pop(_bk_out, None)
+        st.session_state["auth_logout_beta_msg"] = "🔐 Sesión cerrada correctamente tras validar autorización con BETA."
+        st.session_state["auth_logout_speak_pending"] = {
+            "texto": "Autorización confirmada. Sesión cerrada correctamente. Hasta pronto.",
+            "nonce": f"beta_logout_{datetime.now().strftime('%H%M%S%f')}",
+        }
+        try:
+            if "kiosk" in st.query_params:
+                del st.query_params["kiosk"]
+        except Exception:
+            pass
+        return True
     if p_acts.get("hud_clear"):
-        limpiar_estado_consultas_beta()
+        limpiar_estado_consultas_beta(limpiar_auth=True)
     nav = p_acts.get("nav")
     if isinstance(nav, dict):
         acc = nav.get("accion")
@@ -6349,6 +6628,9 @@ def _render_beta_admin_config_panel(db, cfg: dict, jcfg: dict) -> None:
                     "historial_max_registros": int(h_cap),
                     "wake_word": (w_word or "Beta").strip() or "Beta",
                     "wake_aliases": (w_aliases or "").strip(),
+                    "cerrar_sesion_voz_activo": bool(jcfg.get("cerrar_sesion_voz_activo", True)),
+                    "cerrar_sesion_modo": str(jcfg.get("cerrar_sesion_modo") or "palabra"),
+                    "cerrar_sesion_palabra": str(jcfg.get("cerrar_sesion_palabra") or "Código Azul"),
                 })
                 st.session_state.pop("beta_cached_working_model", None)
                 st.session_state["beta_cfg_msg"] = f"✅ Configuración de BETA Fase 4 guardada (modelo `{sel_mod}`, límite {int(h_cap)} mensajes)."
@@ -6548,7 +6830,7 @@ def render_beta_tab(
                 st.session_state["modo_pantalla_taller"] = not bool(st.session_state.get("modo_pantalla_taller", False))
                 st.rerun()
             elif act_h == "clear_hud":
-                limpiar_estado_consultas_beta()
+                limpiar_estado_consultas_beta(limpiar_auth=True)
                 st.rerun()
 
     api_key = _get_gemini_api_key()
@@ -6842,12 +7124,55 @@ def render_beta_tab(
 
     queued_prompt = st.session_state.pop("beta_queued_prompt", None)
     typed_prompt = st.chat_input(
-        "Pregúntale a BETA, di «solo la esfera» para limpiar o «ve a ...» para cambiar de sección...",
-        disabled=not api_conectada,
+        "Pregúntale a BETA, di «despliega las opciones», «cierra sesión» o «solo la esfera»...",
+        disabled=False,
         key="beta_chat_input",
     )
 
     prompt_final = queued_prompt or typed_prompt
+    if prompt_final and not api_conectada:
+        _loc_lgt = _intentar_comando_cierre_sesion_directo(prompt_final, db=db, cfg=cfg, user=user, jcfg=jcfg)
+        _loc_fch = None if _loc_lgt is not None else _intentar_comando_fichaje_directo(prompt_final, db=db, cfg=cfg, user=user)
+        _loc_hud = None if (_loc_lgt is not None or _loc_fch is not None) else _intentar_comando_hud_directo(prompt_final, is_admin=is_admin)
+        _loc_nav = None if (_loc_lgt is not None or _loc_fch is not None or _loc_hud is not None) else _intentar_comando_navegacion_directo(prompt_final, is_admin=is_admin)
+        _loc_fast = _loc_lgt or _loc_fch or _loc_hud or _loc_nav
+        if _loc_fast is not None:
+            p_loc = _loc_fast.get("pending_actions") or {}
+            nav_loc = _aplicar_pending_actions(p_loc)
+            if nav_loc:
+                if voz_activa and not p_loc.get("logout"):
+                    st.session_state["beta_nav_speak_pending"] = {
+                        "texto": _loc_fast.get("texto_voz_corto") or _loc_fast["texto"],
+                        "nonce": f"jloc_nav_{datetime.now().strftime('%H%M%S%f')}",
+                    }
+                st.rerun()
+            if p_loc.get("hud_clear"):
+                limpiar_estado_consultas_beta(limpiar_auth=True)
+            else:
+                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
+                    prompt_final, _loc_fast["texto"], _loc_fast["tools_usadas"]
+                )
+            if voz_activa:
+                st.session_state["beta_speak_pending"] = {
+                    "texto": _loc_fast.get("texto_voz_corto") or _loc_fast["texto"],
+                    "nonce": f"jloc_f_{datetime.now().strftime('%H%M%S%f')}",
+                }
+            st.rerun()
+        else:
+            loc_ans_n, loc_tools_n = responder_consulta_local_sin_api(
+                prompt_final, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
+            )
+            st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(prompt_final, loc_ans_n, loc_tools_n)
+            if voz_activa:
+                _v_loc_n = (
+                    "No te entendí bien. Repíteme a qué sección quieres ir o dime: despliega las opciones de navegación."
+                    if "aclaracion_beta" in loc_tools_n else loc_ans_n
+                )
+                st.session_state["beta_speak_pending"] = {
+                    "texto": _v_loc_n,
+                    "nonce": f"jloc_q_{datetime.now().strftime('%H%M%S%f')}",
+                }
+            st.rerun()
     if (prompt_final or audio_bytes_nuevo) and api_conectada:
         etq_usuario = prompt_final if prompt_final else "🎙️ [Consulta por voz enviada a BETA]"
         # Limpieza automática de la consulta anterior antes de ejecutar la nueva
@@ -6912,7 +7237,7 @@ def render_beta_tab(
             if voz_activa:
                 txt_voz_t = res_j.get("texto_voz_corto") or res_j["texto"]
                 nonce_t = f"jmsg_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}"
-                if nav_trig_tab:
+                if nav_trig_tab and not p_acts.get("logout"):
                     st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_t, "nonce": nonce_t}
                 else:
                     st.session_state["beta_speak_pending"] = {"texto": txt_voz_t, "nonce": nonce_t}
@@ -7356,7 +7681,8 @@ def render_beta_global_overlay(
                         st.session_state.pop("beta_hud_active_view", None)
                         st.session_state.pop("beta_hud_active_chart", None)
                         st.session_state.pop("beta_hud_active_relevo", None)
-                        st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_w, "nonce": f"gw_nav_{sig_w}"}
+                        if not p_acts.get("logout"):
+                            st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_w, "nonce": f"gw_nav_{sig_w}"}
                         st.rerun()
                     elif p_acts.get("hud_clear"):
                         st.session_state.pop("beta_global_response", None)
@@ -7388,6 +7714,7 @@ def render_beta_global_overlay(
                         st.session_state["beta_global_response"] = {
                             "pregunta": cmd_txt,
                             "respuesta": res_w["texto"],
+                            "texto_voz_corto": res_w.get("texto_voz_corto") or "",
                             "tools": res_w["tools_usadas"],
                             "modelo": res_w["modelo"],
                             "chart": p_acts.get("chart"),
@@ -7425,6 +7752,29 @@ def render_beta_global_overlay(
                         st.session_state.seccion_activa = tab_beta_key
                         st.rerun()
             else:
+                fast_lgt_na = _intentar_comando_cierre_sesion_directo(cmd_txt, db=db, cfg=cfg, user=user, jcfg=jcfg)
+                if fast_lgt_na is not None:
+                    p_act_lg = fast_lgt_na.get("pending_actions") or {}
+                    nav_trig = _aplicar_pending_actions(p_act_lg)
+                    st.session_state["beta_messages"] = []
+                    if nav_trig:
+                        st.rerun()
+                    st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
+                        cmd_txt, fast_lgt_na["texto"], fast_lgt_na["tools_usadas"]
+                    )
+                    st.session_state["beta_global_response"] = {
+                        "pregunta": cmd_txt,
+                        "respuesta": fast_lgt_na["texto"],
+                        "texto_voz_corto": fast_lgt_na.get("texto_voz_corto") or fast_lgt_na["texto"],
+                        "tools": fast_lgt_na["tools_usadas"],
+                        "modelo": fast_lgt_na["modelo"],
+                        "nonce": f"gw_lgt_{sig_w}",
+                    }
+                    st.session_state["beta_global_speak_nonce"] = f"gw_lgt_{sig_w}"
+                    if not estaba_en_beta:
+                        st.session_state.seccion_activa = tab_beta_key
+                        st.rerun()
+                    st.rerun()
                 fast_fch_na = _intentar_comando_fichaje_directo(cmd_txt, db=db, cfg=cfg, user=user)
                 fast_hud_na = None if fast_fch_na is not None else _intentar_comando_hud_directo(cmd_txt, is_admin=is_admin)
                 fast_nav_na = None if (fast_fch_na is not None or fast_hud_na is not None) else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin)
