@@ -8105,6 +8105,54 @@ def render_dashboard():
                     st.session_state["beta_global_stop_nonce"] = f"ack_crit_{datetime.now().strftime('%H%M%S%f')}"
                     st.rerun(scope="app")
 
+        # 4. AUTO-ACTUALIZACIÓN EN VIVO DEL HUD DE BETA (Flota, OTs por técnico, Alarmas, IoT, Stock)
+        #    Solo refresca la pantalla si realmente cambió alguna condición en la BD (cero parpadeo en reposo).
+        _en_vista_beta_hud = st.session_state.get("seccion_activa") in (SECCIONES_MENU[14], SECCIONES_MENU[19])
+        _sin_flujo_activo = (
+            not modal_abierto_global
+            and not st.session_state.get("beta_ticket_wizard")
+            and not st.session_state.get("beta_cierre_wizard")
+            and not st.session_state.get("beta_logout_auth_pending")
+            and not st.session_state.get("mant_alertas_nuevos_tickets")
+        )
+        if _en_vista_beta_hud and _sin_flujo_activo:
+            try:
+                _af_hud = set(areas_sede_monitor) if areas_sede_monitor is not None else None
+                _ab_hud = [t for t in db.get_tickets("Abierto") if _af_hud is None or t.get("area") in _af_hud]
+                _blz_hud = [b for b in db.get_balizas_config(solo_activas=True) if _af_hud is None or b.get("area") in _af_hud]
+                _tel_hud = db.get_ultima_telemetria_por_balizas()
+                _iot_on_l = 0
+                for _bh in _blz_hud:
+                    _trh = _tel_hud.get(_bh["baliza_id"].upper())
+                    if not _trh:
+                        continue
+                    _umbh = db.MODOS_HARDWARE_BALIZA.get(_bh.get("modo_hardware", "baliza_cableada"), {}).get("offline_default_seg", 90)
+                    if db.evaluar_conectividad_baliza(_trh, umbral_offline_seg=_umbh).get("en_linea"):
+                        _iot_on_l += 1
+                _fl_hud = modulo_beta._compilar_estado_flota_hud(
+                    db, cfg_live, areas_filtro=_af_hud, abiertos_list=_ab_hud, balizas_list=_blz_hud, ult_tel_map=_tel_hud
+                )
+                _al_hud = db.get_alertas_automaticas_live(solo_activas=True, limite=100)
+                _cr_hud = db.escanear_equipos_criticos_en_alerta(
+                    cfg=cfg_live, areas_filtro=list(_af_hud) if _af_hud is not None else None, umbral_offline_seg=90
+                )
+                _rp_hud = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
+                _new_sig = (
+                    tuple(sorted((str(t.get("codigo") or ""), str(t.get("tecnico_asignado") or ""), str(t.get("prioridad") or "")) for t in _ab_hud)),
+                    _fl_hud["sig"],
+                    len(_al_hud),
+                    len(_cr_hud),
+                    _iot_on_l,
+                    len(_rp_hud),
+                )
+                _prev_sig = st.session_state.get("beta_hud_live_sig")
+                if _prev_sig is not None and _new_sig != _prev_sig:
+                    st.session_state["beta_hud_live_sig"] = _new_sig
+                    st.session_state["_skip_activity_bump"] = True
+                    st.rerun(scope="app")
+            except Exception:
+                pass
+
     _monitor_global_ot_y_alertas()
     if tabs_perm.get(SECCIONES_MENU[19], True) or tabs_perm.get(SECCIONES_MENU[14], True):
         modulo_beta.render_beta_global_overlay(

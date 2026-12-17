@@ -6203,6 +6203,177 @@ def _compilar_ots_por_tecnico_hud(db, abiertos_list: list[dict]) -> list[dict]:
     return resultado
 
 
+def _compilar_estado_flota_hud(
+    db,
+    cfg: dict,
+    areas_filtro: set[str] | None = None,
+    abiertos_list: list[dict] | None = None,
+    balizas_list: list[dict] | None = None,
+    ult_tel_map: dict | None = None,
+) -> dict:
+    """
+    Compila el Estado Operativo de Flota (En Vivo) sincronizado con Control de Máquinas,
+    Tickets abiertos, Telemetría IoT en línea y Handover preventivo en ejecución:
+      - Operando
+      - Con observación
+      - En mantenimiento
+      - Detenida por falla
+      - Fuera de servicio
+    """
+    try:
+        fichas = db.get_all_equipos_fichas() or {}
+    except Exception:
+        fichas = {}
+
+    if abiertos_list is None:
+        try:
+            abiertos_list = db.get_tickets("Abierto") or []
+        except Exception:
+            abiertos_list = []
+
+    if balizas_list is None:
+        try:
+            balizas_list = db.get_balizas_config(solo_activas=True) or []
+        except Exception:
+            balizas_list = []
+
+    if ult_tel_map is None:
+        try:
+            ult_tel_map = db.get_ultima_telemetria_por_balizas() or {}
+        except Exception:
+            ult_tel_map = {}
+
+    # 1. Indexar tickets abiertos por código de equipo y por (área, equipo)
+    tkts_by_cod: dict[str, list[dict]] = {}
+    tkts_by_ae: dict[tuple[str, str], list[dict]] = {}
+    for t in abiertos_list:
+        a_l = str(t.get("area") or "").strip().lower()
+        e_l = str(t.get("equipo") or "").strip().lower()
+        c_l = str(t.get("codigo_equipo") or "").strip().lower()
+        if c_l:
+            tkts_by_cod.setdefault(c_l, []).append(t)
+        if a_l and e_l:
+            tkts_by_ae.setdefault((a_l, e_l), []).append(t)
+
+    # 2. Indexar telemetría IoT EN LÍNEA por equipo_key
+    iot_estado_by_ek: dict[str, str] = {}
+    for b in balizas_list:
+        a_b = str(b.get("area") or "").strip()
+        if areas_filtro is not None and a_b not in areas_filtro:
+            continue
+        bid = str(b.get("baliza_id") or "").strip().upper()
+        tr = ult_tel_map.get(bid)
+        if not tr:
+            continue
+        m_hw = b.get("modo_hardware", "baliza_cableada")
+        umb = db.MODOS_HARDWARE_BALIZA.get(m_hw, {}).get("offline_default_seg", 90)
+        try:
+            en_l = bool(db.evaluar_conectividad_baliza(tr, umbral_offline_seg=umb).get("en_linea"))
+        except Exception:
+            en_l = False
+        if not en_l:
+            continue
+        est_tr = str(tr.get("estado") or "").upper()
+        if est_tr not in ("ALARMA", "ADVERTENCIA"):
+            continue
+        ek_b = db.make_equipo_ficha_key(a_b, b.get("equipo", ""), b.get("codigo_equipo", ""))
+        prev_st = iot_estado_by_ek.get(ek_b, "")
+        if est_tr == "ALARMA" or prev_st != "ALARMA":
+            iot_estado_by_ek[ek_b] = est_tr
+
+    # 3. Indexar PMs en intervención activa (Handover en curso en mes actual)
+    pm_act_cods: set[str] = set()
+    pm_act_ae: set[tuple[str, str]] = set()
+    try:
+        now_f = datetime.now()
+        meses_c = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+        plan_mes = db.get_plan_items(str(now_f.year), mes=meses_c[now_f.month - 1]) or []
+        for it in plan_mes:
+            if it.get("estado") == "Ejecutado":
+                continue
+            ho = str(it.get("estado_handover") or "").strip()
+            if ho in ("Entregado por Producción", "LOTO / En intervención"):
+                c_p = str(it.get("codigo_equipo") or "").strip().lower()
+                a_p = str(it.get("area") or "").strip().lower()
+                e_p = str(it.get("equipo") or "").strip().lower()
+                if c_p:
+                    pm_act_cods.add(c_p)
+                if a_p and e_p:
+                    pm_act_ae.add((a_p, e_p))
+    except Exception:
+        pass
+
+    estados_orden = [
+        ("Operando", "#10b981", "ok"),
+        ("Con observación", "#f59e0b", "obs"),
+        ("En mantenimiento", "#38bdf8", "mant"),
+        ("Detenida por falla", "#ef4444", "fail"),
+        ("Fuera de servicio", "#94a3b8", "off"),
+    ]
+    buckets: dict[str, list[str]] = {e[0]: [] for e in estados_orden}
+    estados_validos = set(buckets.keys())
+
+    seen_keys: set[str] = set()
+    for a_k, eqs_l in (cfg.get("equiposPorArea") or {}).items():
+        if areas_filtro is not None and a_k not in areas_filtro:
+            continue
+        for eq in (eqs_l or []):
+            nom = str(eq.get("nombre") or "").strip()
+            cod = str(eq.get("codigo") or "").strip()
+            if not nom:
+                continue
+            ek = db.make_equipo_ficha_key(a_k, nom, cod)
+            if ek in seen_keys:
+                continue
+            seen_keys.add(ek)
+
+            fi = fichas.get(ek) or {}
+            est_manual = fi.get("estado_operativo") if fi.get("estado_operativo") in estados_validos else "Operando"
+
+            if est_manual != "Operando":
+                est_final = est_manual
+            else:
+                c_low = cod.lower()
+                ae_key = (a_k.strip().lower(), nom.lower())
+                tkts_eq = list(tkts_by_cod.get(c_low, [])) if c_low else []
+                for tk_ae in tkts_by_ae.get(ae_key, []):
+                    if tk_ae not in tkts_eq:
+                        tkts_eq.append(tk_ae)
+                iot_st = iot_estado_by_ek.get(ek, "")
+                en_pm_ho = (c_low and c_low in pm_act_cods) or (ae_key in pm_act_ae)
+
+                if iot_st == "ALARMA" or any(str(t.get("prioridad") or "") == "Crítica" for t in tkts_eq):
+                    est_final = "Detenida por falla"
+                elif en_pm_ho or any(str(t.get("tipo_tarea") or "").strip() == "Preventivo" for t in tkts_eq):
+                    est_final = "En mantenimiento"
+                elif iot_st == "ADVERTENCIA" or len(tkts_eq) > 0:
+                    est_final = "Con observación"
+                else:
+                    est_final = "Operando"
+
+            buckets[est_final].append(nom)
+
+    estados_out = []
+    sig_list = []
+    for nom_e, col_e, k_e in estados_orden:
+        lst_e = buckets[nom_e]
+        cnt_e = len(lst_e)
+        sig_list.append(cnt_e)
+        estados_out.append({
+            "nombre": nom_e,
+            "count": cnt_e,
+            "color": col_e,
+            "key": k_e,
+            "equipos": lst_e[:10],
+        })
+
+    return {
+        "total": sum(sig_list),
+        "estados": estados_out,
+        "sig": tuple(sig_list),
+    }
+
+
 def render_beta_hologram_hud(
     nombre_usuario: str,
     depto_usuario: str,
@@ -6215,6 +6386,7 @@ def render_beta_hologram_hud(
     menu_oculto: bool = False,
     panel_abierto: bool = False,
     tecnicos_ots: list[dict] | None = None,
+    estado_flota: dict | None = None,
 ) -> None:
     """
     HUD Holográfico a ventana completa estilo T.O.R.V.I.S. / J.A.R.V.I.S. (60 FPS):
@@ -6236,6 +6408,7 @@ def render_beta_hologram_hud(
         "hudView": hud_view if isinstance(hud_view, dict) and (hud_view.get("tarjetas") or hud_view.get("resumen")) else None,
         "menuOculto": bool(menu_oculto),
         "techOts": list(tecnicos_ots or []),
+        "fleetStatus": estado_flota if isinstance(estado_flota, dict) else None,
     }
     cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\/")
 
@@ -6435,6 +6608,65 @@ def render_beta_hologram_hud(
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }}
+  .m-mr {{
+    top: calc(50% + 7px);
+    right: 20px;
+    transform: translateY(-50%);
+    width: clamp(202px, 21.5vw, 268px);
+    max-height: calc(100% - 302px);
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }}
+  .fl-swatch {{
+    width: 9.5px;
+    height: 9.5px;
+    border-radius: 3px;
+    flex-shrink: 0;
+    display: inline-block;
+  }}
+  .fl-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 7px;
+    border-radius: 7px;
+    background: rgba(15, 23, 42, 0.52);
+    border: 1px solid rgba(56, 189, 248, 0.16);
+  }}
+  .fl-row.active-obs {{
+    background: rgba(120, 53, 15, 0.34);
+    border-color: rgba(245, 158, 11, 0.55);
+  }}
+  .fl-row.active-mant {{
+    background: rgba(7, 89, 133, 0.34);
+    border-color: rgba(56, 189, 248, 0.55);
+  }}
+  .fl-row.active-fail {{
+    background: rgba(127, 29, 29, 0.42);
+    border-color: rgba(239, 68, 68, 0.72);
+  }}
+  .fl-row.active-off {{
+    background: rgba(51, 65, 85, 0.42);
+    border-color: rgba(148, 163, 184, 0.52);
+  }}
+  .fl-cnt {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10.5px;
+    font-weight: 900;
+    min-width: 28px;
+    text-align: center;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }}
+  .fl-cnt.muted {{
+    background: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #64748b;
   }}
   .t-head {{
     display: flex;
@@ -6639,13 +6871,13 @@ def render_beta_hologram_hud(
   @media (max-width: 1020px) {{
     .pill.model-pill {{ display: none; }}
     .m-card {{ width: 164px; padding: 8px 10px; }}
-    .m-ml {{ width: 186px; padding: 7px 9px; }}
+    .m-ml, .m-mr {{ width: 186px; padding: 7px 9px; }}
     .m-val {{ font-size: 20px; }}
     .p-card {{ width: 42vw; }}
   }}
   @media (max-width: 720px) {{
     .m-card {{ width: 138px; padding: 6px 8px; }}
-    .m-ml {{ width: 152px; padding: 6px 7px; }}
+    .m-ml, .m-mr {{ width: 152px; padding: 6px 7px; }}
     .m-val {{ font-size: 16px; }}
     .hud-hint {{ display: none; }}
   }}
@@ -6687,6 +6919,7 @@ def render_beta_hologram_hud(
   <div class="m-card m-tl" id="mc0"></div>
   <div class="m-card m-ml" id="mcTech"></div>
   <div class="m-card m-tr" id="mc1"></div>
+  <div class="m-card m-mr" id="mcFlota"></div>
   <div class="m-card m-bl" id="mc2"></div>
   <div class="m-card m-br" id="mc3"></div>
 
@@ -6908,6 +7141,73 @@ def render_beta_hologram_hud(
     '</div>' +
     '<div class="t-list">' + techRowsHtml + '</div>';
 
+  var flotaEl = document.getElementById("mcFlota");
+  var flotaObj = CFG.fleetStatus || null;
+  var flotaAccent = "#22c55e";
+  if (flotaEl && flotaObj && flotaObj.estados && flotaObj.estados.length > 0) {{
+    var fList = flotaObj.estados;
+    var fTot = Number(flotaObj.total || 0);
+    var cntFail = 0, cntObs = 0, cntMant = 0;
+    var flotaRowsHtml = "";
+    for (var fi = 0; fi < fList.length; fi++) {{
+      var fIt = fList[fi];
+      var fNom = String(fIt.nombre || "");
+      var fCnt = Number(fIt.count || 0);
+      var fCol = String(fIt.color || "#38bdf8");
+      var fKey = String(fIt.key || "ok");
+      var fEqs = fIt.equipos || [];
+      if (fKey === "fail") cntFail = fCnt;
+      else if (fKey === "obs") cntObs = fCnt;
+      else if (fKey === "mant") cntMant = fCnt;
+
+      var rCls = "fl-row";
+      if (fCnt > 0 && fKey !== "ok") rCls += " active-" + fKey;
+
+      var cntStyle = "";
+      var cntCls = "fl-cnt";
+      if (fCnt === 0) {{
+        cntCls += " muted";
+      }} else {{
+        cntStyle = ' style="background:' + escHtml(fCol) + '26; border:1px solid ' + escHtml(fCol) + 'aa; color:' + escHtml(fCol) + ';"';
+      }}
+
+      var fTip = fNom + " (" + fCnt + ")";
+      if (fCnt > 0 && fKey !== "ok" && fEqs.length > 0) {{
+        fTip += ": " + fEqs.slice(0, 6).join(", ") + (fCnt > 6 ? (" +" + (fCnt - 6) + " más") : "");
+      }}
+      flotaRowsHtml +=
+        '<div class="' + rCls + '" title="' + escHtml(fTip) + '">' +
+          '<span class="t-name">' +
+            '<span class="fl-swatch" style="background:' + escHtml(fCol) + '; box-shadow:0 0 6px ' + escHtml(fCol) + '88;"></span>' +
+            '<span>' + escHtml(fNom) + '</span>' +
+          '</span>' +
+          '<span class="' + cntCls + '"' + cntStyle + '>' + escHtml(String(fCnt)) + '</span>' +
+        '</div>';
+    }}
+
+    if (cntFail > 0) {{
+      flotaAccent = "#ef4444";
+      flotaEl.classList.add("alert");
+    }} else if (cntObs > 0) {{
+      flotaAccent = "#f59e0b";
+      flotaEl.style.borderColor = "rgba(245, 158, 11, 0.78)";
+    }} else if (cntMant > 0) {{
+      flotaAccent = "#38bdf8";
+    }} else {{
+      flotaAccent = "#22c55e";
+      flotaEl.classList.add("ok");
+    }}
+
+    flotaEl.innerHTML =
+      '<div class="t-head">' +
+        '<span class="m-label">🏭 ESTADO DE FLOTA</span>' +
+        '<span class="t-count-badge">' + escHtml(String(fTot)) + ' eq.</span>' +
+      '</div>' +
+      '<div class="t-list">' + flotaRowsHtml + '</div>';
+  }} else if (flotaEl) {{
+    flotaEl.style.display = "none";
+  }}
+
   var activeCardsEls = [];
   var hudView = CFG.hudView;
   var hasProjection = !!(hudView && ((hudView.tarjetas && hudView.tarjetas.length > 0) || hudView.resumen));
@@ -6915,6 +7215,7 @@ def render_beta_hologram_hud(
   if (hasProjection) {{
     for (var mb = 0; mb < 4; mb++) document.getElementById("mc" + mb).style.display = "none";
     if (techEl) techEl.style.display = "none";
+    if (flotaEl) flotaEl.style.display = "none";
     miniBar.style.display = "flex";
     btnClear.style.display = "inline-block";
 
@@ -6953,6 +7254,9 @@ def render_beta_hologram_hud(
     }}
     if (techEl) {{
       activeCardsEls.push({{ el: techEl, side: "left", color: techAccent }});
+    }}
+    if (flotaEl && flotaEl.style.display !== "none") {{
+      activeCardsEls.push({{ el: flotaEl, side: "right", color: flotaAccent }});
     }}
   }}
 
@@ -8150,6 +8454,22 @@ def render_beta_tab(
     hud_view_cur = st.session_state.get("beta_hud_active_view")
     menu_oculto_cur = bool(st.session_state.get("modo_pantalla_taller", False))
     tecnicos_ots_hud = _compilar_ots_por_tecnico_hud(db, abiertos_j)
+    estado_flota_hud = _compilar_estado_flota_hud(
+        db,
+        cfg,
+        areas_filtro=areas_filtro,
+        abiertos_list=abiertos_j,
+        balizas_list=balizas_hud if "balizas_hud" in locals() else None,
+        ult_tel_map=ult_tel_hud if "ult_tel_hud" in locals() else None,
+    )
+    st.session_state["beta_hud_live_sig"] = (
+        tuple(sorted((str(t.get("codigo") or ""), str(t.get("tecnico_asignado") or ""), str(t.get("prioridad") or "")) for t in abiertos_j)),
+        estado_flota_hud["sig"],
+        len(alertas_j),
+        len(crit_j),
+        iot_on_hud,
+        len(reps_bajos_j),
+    )
 
     render_beta_hologram_hud(
         nombre_usuario=str(user.get("name") or u_first),
@@ -8162,6 +8482,7 @@ def render_beta_tab(
         hud_view=hud_view_cur,
         menu_oculto=menu_oculto_cur,
         tecnicos_ots=tecnicos_ots_hud,
+        estado_flota=estado_flota_hud,
     )
 
     voz_activa = bool(st.session_state.get("beta_voz_out", True))
