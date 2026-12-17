@@ -307,10 +307,10 @@ def _dividir_texto_en_frases_voz(texto_limpio: str, max_chunk: int = 165) -> lis
 _BETA_ENGINE_V2_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.4") return;
+    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.5") return;
 
     var prev = W.__ecBetaEngine || W.__ecBetaWake;
-    if (prev && prev.version !== "2.4") {
+    if (prev && prev.version !== "2.5") {
         try {
             prev.enabled = false;
             if (prev.watchdog) W.clearInterval(prev.watchdog);
@@ -328,7 +328,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
     }
 
     var E = {
-        version: "2.4",
+        version: "2.5",
         enabled: false,
         wakeLabel: "Beta",
         strongRe: /\b(beta|veta)\b[,.:;!?\s-]*(.*)/i,
@@ -340,6 +340,9 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         speaking: false,
         speakingStartedAt: 0,
         speakingMaxUntil: 0,
+        speechEndedAt: 0,
+        lastSpokenNorm: "",
+        resumeTimer: null,
         extSynthStuckSince: 0,
         autoArmAfterSpeech: false,
         thinkingUntil: 0,
@@ -572,7 +575,27 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         }
     };
 
+    E.isSelfEcho = function(rawTranscript) {
+        if (!E.lastSpokenNorm || E.lastSpokenNorm.length < 8) return false;
+        var ageEnd = Date.now() - (E.speechEndedAt || 0);
+        if (!E.speaking && ageEnd > 5000) return false;
+        var tNorm = normText(rawTranscript).toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+        if (tNorm.length < 4) return false;
+        var sNorm = E.lastSpokenNorm;
+        if (tNorm.length >= 10 && sNorm.indexOf(tNorm) !== -1) return true;
+        var tWords = tNorm.split(" ").filter(function(w) { return w.length >= 3; });
+        if (tWords.length < 3) return false;
+        var sSet = {};
+        sNorm.split(" ").forEach(function(w) { if (w.length >= 3) sSet[w] = true; });
+        var hits = 0;
+        for (var i = 0; i < tWords.length; i++) {
+            if (sSet[tWords[i]]) hits += 1;
+        }
+        return (hits / tWords.length) >= 0.55;
+    };
+
     E.pauseForSpeech = function(maxMs) {
+        if (E.resumeTimer) { W.clearTimeout(E.resumeTimer); E.resumeTimer = null; }
         E.speaking = true;
         E.thinkingUntil = 0;
         E.speakingStartedAt = Date.now();
@@ -580,9 +603,10 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.armedUntil = 0;
         E.pendingArmedInterim = "";
         E.hudStatus = "VOZ ACTIVA • HABLANDO";
+        // Detener el micrófono mientras BETA habla para eliminar por completo el eco de altavoz
+        E.stopRecOnly(true);
         if (E.enabled) {
-            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");
-            if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(false);
+            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (clic para silenciar)");
         }
     };
 
@@ -592,28 +616,35 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.speaking = false;
         E.speakingStartedAt = 0;
         E.speakingMaxUntil = 0;
+        E.speechEndedAt = Date.now();
         E.extSynthStuckSince = 0;
         E.wordPulse = 0.0;
         E.hudStatus = "EN LÍNEA • STANDBY";
+        if (E.resumeTimer) { W.clearTimeout(E.resumeTimer); E.resumeTimer = null; }
         if (!E.enabled) return;
+        // Asegurar limpieza total del buffer anterior antes de reactivar escucha
+        E.stopRecOnly(true);
         if (shouldArm && !E.permissionBlocked) {
-            W.setTimeout(function() {
-                if (!E.enabled || E.speaking) return;
-                E.armedUntil = Date.now() + 15000;
+            E.setPill("listening", "⏳ " + E.wakeLabel + " listo...");
+            E.resumeTimer = W.setTimeout(function() {
+                E.resumeTimer = null;
+                if (!E.enabled || E.speaking || E.permissionBlocked) return;
+                E.armedUntil = Date.now() + 16000;
                 E.pendingArmedInterim = "";
                 E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Responde ahora...");
-                if (!E.running && !E.starting) E.startRec(true);
-            }, 420);
+                E.startRec(true);
+            }, 720);
             return;
         }
         E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
-        if (!E.running && !E.starting && !E.permissionBlocked) E.scheduleRestart(250);
+        if (!E.permissionBlocked) E.scheduleRestart(580);
     };
 
     E.stopSpeech = function(resumeMic) {
         try {
             E.speechRunId = "stopped_" + String(Date.now());
             if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
+            if (E.resumeTimer) { W.clearTimeout(E.resumeTimer); E.resumeTimer = null; }
             E.currentUtt = null;
             if (W.speechSynthesis) W.speechSynthesis.cancel();
         } catch (eSt) {}
@@ -621,12 +652,14 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.speaking = false;
         E.speakingStartedAt = 0;
         E.speakingMaxUntil = 0;
+        E.speechEndedAt = Date.now();
         E.extSynthStuckSince = 0;
         E.wordPulse = 0.0;
         E.hudStatus = "EN LÍNEA • STANDBY";
+        E.stopRecOnly(true);
         if (resumeMic !== false && E.enabled) {
             E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
-            if (!E.running && !E.starting && !E.permissionBlocked) E.scheduleRestart(200);
+            if (!E.permissionBlocked) E.scheduleRestart(450);
         }
     };
 
@@ -675,7 +708,9 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             function startQueue() {
                 try {
                     if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
-                    var totalChars = chunks.join(" ").length;
+                    var fullSpoken = chunks.join(" ");
+                    E.lastSpokenNorm = normText(fullSpoken).toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+                    var totalChars = fullSpoken.length;
                     var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));
                     E.ttsEngine = "VOZ INTEGRADA";
                     E.pauseForSpeech(maxMs);
@@ -863,13 +898,14 @@ _BETA_ENGINE_V2_JS = r"""(function() {
                 }
                 return;
             }
-            if (now - E.lastStopAt < 1400 || now - E.lastSentAt < 1000) return;
+            if (now - E.lastStopAt < 1400 || now - E.lastSentAt < 1000 || (E.speechEndedAt && (now - E.speechEndedAt) < 550)) return;
 
             for (var i = event.resultIndex; i < event.results.length; i++) {
                 var resItem = event.results[i];
                 var isFinal = resItem.isFinal;
-                var wakeHit = E.findWakeMatch(resItem);
                 var bestTranscript = (resItem[0] && resItem[0].transcript ? resItem[0].transcript : "").trim();
+                if (bestTranscript && E.isSelfEcho(bestTranscript)) continue;
+                var wakeHit = E.findWakeMatch(resItem);
 
                 if (!isFinal) {
                     if (wakeHit) {
@@ -940,7 +976,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.listenersAttached = true;
 
         var wakeOnGesture = function() {
-            if (!E.enabled) return;
+            if (!E.enabled || E.speaking || E.resumeTimer) return;
             E.unlockAudio();
             if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(true);
         };
@@ -964,7 +1000,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         }
 
         D.addEventListener("visibilitychange", function() {
-            if (!D.hidden && E.enabled && !E.permissionBlocked && !E.running && !E.starting) {
+            if (!D.hidden && E.enabled && !E.speaking && !E.resumeTimer && !E.permissionBlocked && !E.running && !E.starting) {
                 E.scheduleRestart(300);
             }
         });
@@ -975,13 +1011,12 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             if (E.speaking) {
                 var isSynthBusy = false;
                 try { isSynthBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eS) {}
-                if ((!isSynthBusy && (now - E.speakingStartedAt > 1600)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {
-                    E.stopSpeech(true);
-                } else if (!E.running && !E.starting && !E.restartTimer && !D.hidden && !E.permissionBlocked) {
-                    E.startRec(false);
+                if ((!isSynthBusy && (now - E.speakingStartedAt > 1800)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {
+                    E.resumeAfterSpeech();
                 }
                 return;
             }
+            if (E.resumeTimer) return;
             var extBusy = false;
             try { extBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eES) {}
             if (extBusy) {
@@ -1028,7 +1063,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.attachGlobalListeners();
         if (!wasEnabled) E.permissionBlocked = false;
         if (E.speaking) {
-            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");
+            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (clic para silenciar)");
             return;
         }
         if (E.running && E.rec) {
@@ -1053,7 +1088,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.4'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.5'){"
         "var engineSrc=" + eng_lit + ";"
         "try{"
         "var oldTag=D.getElementById('ec-beta-engine-v2');"
@@ -1063,7 +1098,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "s.textContent=engineSrc;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eInj){}"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.4'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.5'){"
         "try{(new W.Function(engineSrc))();}catch(eFn){}"
         "}"
         "}"
@@ -1100,6 +1135,13 @@ def reproducir_voz_beta_js(
     texto_limpio = _limpiar_texto_para_voz(texto_respuesta, max_chars=max_ch, solo_titular=solo_tit)
     if not texto_limpio:
         return
+    try:
+        st.session_state["beta_last_spoken_meta"] = {
+            "norm": _normalizar_texto_auth(texto_limpio),
+            "ts": time.time(),
+        }
+    except Exception:
+        pass
     frases = _dividir_texto_en_frases_voz(texto_limpio, max_chunk=165)
 
     opts_js = json.dumps(
@@ -4155,57 +4197,189 @@ def _buscar_tecnico_en_texto(texto_in: str, tecs_activos: list[dict]) -> str:
     return mejor_nom if mejor_sc >= 35 else ""
 
 
-def _buscar_equipo_en_texto(texto_in: str, cfg: dict) -> dict | None:
-    """Empareja un equipo del catálogo a partir de texto natural dictado o escrito."""
+def _es_eco_propio_beta(texto_in: str) -> bool:
+    """Detecta si el texto captado por micrófono corresponde a un eco de la última frase hablada por BETA."""
+    meta = st.session_state.get("beta_last_spoken_meta")
+    if not isinstance(meta, dict):
+        return False
+    if (time.time() - float(meta.get("ts") or 0.0)) > 14.0:
+        return False
+    s_norm = str(meta.get("norm") or "").strip()
+    t_norm = _normalizar_texto_auth(texto_in)
+    if len(s_norm) < 10 or len(t_norm) < 8:
+        return False
+    if len(t_norm) >= 12 and t_norm in s_norm:
+        return True
+    t_words = [w for w in t_norm.split() if len(w) >= 3]
+    if len(t_words) < 3:
+        return False
+    s_set = {w for w in s_norm.split() if len(w) >= 3}
+    hits = sum(1 for w in t_words if w in s_set)
+    return (hits / len(t_words)) >= 0.60
+
+
+def _extraer_indice_opcion_es(texto_in: str, max_n: int = 30) -> int | None:
+    """Extrae un índice 1-based si el usuario dijo un número de opción ('1', 'opción 2', 'el tercero')."""
+    norm = _normalizar_texto_auth(texto_in)
+    if not norm:
+        return None
+    ord_map = {
+        "primero": 1, "primera": 1, "uno": 1, "una": 1,
+        "segundo": 2, "segunda": 2, "dos": 2,
+        "tercero": 3, "tercera": 3, "tres": 3,
+        "cuarto": 4, "cuarta": 4, "cuatro": 4,
+        "quinto": 5, "quinta": 5, "cinco": 5,
+        "sexto": 6, "sexta": 6, "seis": 6,
+        "septimo": 7, "septima": 7, "siete": 7,
+        "octavo": 8, "octava": 8, "ocho": 8,
+        "noveno": 9, "novena": 9, "nueve": 9,
+        "decimo": 10, "decima": 10, "diez": 10,
+    }
+    m_num = re.fullmatch(r"(?:(?:el|la|opcion|numero|num|nro)\s+)?(\d{1,2})", norm)
+    if m_num:
+        v = int(m_num.group(1))
+        return v if 1 <= v <= max_n else None
+    m_ord = re.fullmatch(r"(?:(?:el|la|opcion|numero)\s+)?([a-z]+)", norm)
+    if m_ord and m_ord.group(1) in ord_map:
+        v = ord_map[m_ord.group(1)]
+        return v if 1 <= v <= max_n else None
+    return None
+
+
+def _buscar_area_en_texto(texto_in: str, cfg: dict, areas_opciones: list[str] | None = None) -> str:
+    """Empareja un Área del catálogo por nombre, singular/plural o número de opción."""
+    norm_in = _normalizar_texto_auth(texto_in)
+    if not norm_in:
+        return ""
+    areas_cat = list(areas_opciones) if areas_opciones else list((cfg.get("equiposPorArea") or {}).keys())
+    if not areas_cat:
+        return ""
+
+    if areas_opciones:
+        idx_opt = _extraer_indice_opcion_es(norm_in, max_n=len(areas_cat))
+        if idx_opt is not None:
+            return areas_cat[idx_opt - 1]
+
+    stop_a = {
+        "crear", "crea", "nuevo", "nueva", "ticket", "orden", "trabajo", "solicitud",
+        "abrir", "abre", "generar", "genera", "reportar", "reporta", "para", "del", "de",
+        "la", "el", "los", "las", "un", "una", "en", "area", "el area", "zona", "seccion",
+    }
+    toks_in = [t for t in norm_in.split() if len(t) >= 2 and t not in stop_a]
+    toks_in_stem = [t.rstrip("s") if len(t) >= 4 else t for t in toks_in]
+
+    mejor_a = ""
+    mejor_sc = 0
+    for a_k in areas_cat:
+        a_norm = _normalizar_texto_auth(a_k)
+        if not a_norm:
+            continue
+        sc = 0
+        if norm_in == a_norm or (a_norm.rstrip("s") and norm_in.rstrip("s") == a_norm.rstrip("s")):
+            sc = 120
+        elif re.search(r"\b" + re.escape(a_norm) + r"\b", norm_in):
+            sc = 105 + len(a_norm)
+        elif len(a_norm) >= 4 and re.search(r"\b" + re.escape(a_norm.rstrip("s")) + r"s?\b", norm_in):
+            sc = 98 + len(a_norm)
+        else:
+            a_toks = [t for t in a_norm.split() if len(t) >= 2 and t not in stop_a]
+            if a_toks and toks_in:
+                hits = 0
+                for at in a_toks:
+                    at_st = at.rstrip("s") if len(at) >= 4 else at
+                    if at in toks_in or at_st in toks_in_stem:
+                        hits += 1
+                    elif len(at_st) >= 4 and any(at_st in ti or ti in at_st for ti in toks_in_stem if len(ti) >= 4):
+                        hits += 1
+                if hits > 0:
+                    sc = int(82 * hits / len(a_toks)) + hits * 8
+        if sc > mejor_sc:
+            mejor_sc = sc
+            mejor_a = a_k
+
+    return mejor_a if mejor_sc >= 55 else ""
+
+
+def _buscar_equipo_en_texto(
+    texto_in: str,
+    cfg: dict,
+    area_filtro: str | None = None,
+    opciones_numeradas: list[dict] | None = None,
+) -> dict | None:
+    """Empareja un equipo del catálogo a partir de texto natural, código o número de opción (priorizando `area_filtro`)."""
     norm_in = _normalizar_texto_auth(texto_in)
     if not norm_in:
         return None
+
+    if opciones_numeradas:
+        idx_opt = _extraer_indice_opcion_es(norm_in, max_n=len(opciones_numeradas))
+        if idx_opt is not None:
+            e_sel = opciones_numeradas[idx_opt - 1]
+            return {
+                "area": e_sel.get("area") or (area_filtro or "General"),
+                "sala": e_sel.get("sala") or "Planta",
+                "equipo": e_sel.get("nombre") or e_sel.get("equipo") or "",
+                "codigo_equipo": e_sel.get("codigo") or e_sel.get("codigo_equipo") or "",
+            }
+
     stop_w = {
         "crear", "crea", "nuevo", "nueva", "ticket", "orden", "trabajo", "solicitud",
         "abrir", "abre", "generar", "genera", "reportar", "reporta", "para", "del", "de",
         "la", "el", "los", "las", "un", "una", "con", "por", "porque", "que", "esta", "en",
         "asignar", "asigna", "asignado", "asignale", "asignaselo", "tecnico", "prioridad",
         "critica", "alta", "media", "baja", "falla", "problema", "averia", "equipo", "maquina",
+        "area", "general", "zona",
     }
     toks_in = [t for t in norm_in.split() if len(t) >= 2 and t not in stop_w]
 
-    mejor = None
-    mejor_sc = 0
-    for area_k, eqs_l in (cfg.get("equiposPorArea") or {}).items():
-        for e in (eqs_l or []):
-            nom = str(e.get("nombre") or "").strip()
-            cod = str(e.get("codigo") or "").strip()
-            sala = str(e.get("sala") or "").strip()
-            n_norm = _normalizar_texto_auth(nom)
-            c_norm = _normalizar_texto_auth(cod)
-            sc = 0
-            if c_norm and len(c_norm) >= 3 and re.search(r"\b" + re.escape(c_norm) + r"\b", norm_in):
-                sc = 120
-            elif n_norm and n_norm in norm_in:
-                sc = 110 + len(n_norm)
-            else:
-                n_short = _normalizar_texto_auth(re.sub(r"\([^)]*\)", "", nom))
-                if n_short and len(n_short) >= 4 and n_short in norm_in:
-                    sc = 98 + len(n_short)
+    def _scan_areas(area_items, min_sc: int):
+        best = None
+        best_s = 0
+        for area_k, eqs_l in area_items:
+            for e in (eqs_l or []):
+                nom = str(e.get("nombre") or "").strip()
+                cod = str(e.get("codigo") or "").strip()
+                sala = str(e.get("sala") or "").strip()
+                n_norm = _normalizar_texto_auth(nom)
+                c_norm = _normalizar_texto_auth(cod)
+                sc = 0
+                if c_norm and len(c_norm) >= 3 and re.search(r"\b" + re.escape(c_norm) + r"\b", norm_in):
+                    sc = 125
+                elif n_norm and (norm_in == n_norm or n_norm in norm_in):
+                    sc = 112 + len(n_norm)
                 else:
-                    n_toks = [t for t in n_short.split() if len(t) >= 2 and t not in stop_w]
-                    if n_toks and toks_in:
-                        hits = 0
-                        for nt in n_toks:
-                            if nt in toks_in or (nt.isdigit() and (nt.lstrip("0") or "0") in [x.lstrip("0") or "0" for x in toks_in if x.isdigit()]):
-                                hits += 1
-                            elif len(nt) >= 4 and any(nt in ti or ti in nt for ti in toks_in if len(ti) >= 4):
-                                hits += 1
-                        if hits > 0:
-                            nums_eq = {t.lstrip("0") or "0" for t in n_toks if t.isdigit()}
-                            nums_in = {t.lstrip("0") or "0" for t in toks_in if t.isdigit()}
-                            bonus_num = 15 if (nums_eq and nums_in and nums_eq.intersection(nums_in)) else (-18 if (nums_eq and nums_in and not nums_eq.intersection(nums_in)) else 0)
-                            sc = int(75 * hits / max(1, len(n_toks))) + hits * 8 + bonus_num
-            if sc > mejor_sc:
-                mejor_sc = sc
-                mejor = {"area": area_k, "sala": sala or "Planta", "equipo": nom, "codigo_equipo": cod}
+                    n_short = _normalizar_texto_auth(re.sub(r"\([^)]*\)", "", nom))
+                    if n_short and len(n_short) >= 4 and n_short in norm_in:
+                        sc = 100 + len(n_short)
+                    else:
+                        n_toks = [t for t in n_short.split() if len(t) >= 2 and t not in stop_w]
+                        if n_toks and toks_in:
+                            hits = 0
+                            for nt in n_toks:
+                                nt_st = nt.rstrip("s") if len(nt) >= 4 else nt
+                                if nt in toks_in or (nt.isdigit() and (nt.lstrip("0") or "0") in [x.lstrip("0") or "0" for x in toks_in if x.isdigit()]):
+                                    hits += 1
+                                elif len(nt_st) >= 4 and any(nt_st in ti or ti in nt_st for ti in toks_in if len(ti) >= 4):
+                                    hits += 1
+                            if hits > 0:
+                                nums_eq = {t.lstrip("0") or "0" for t in n_toks if t.isdigit()}
+                                nums_in = {t.lstrip("0") or "0" for t in toks_in if t.isdigit()}
+                                bonus_num = 15 if (nums_eq and nums_in and nums_eq.intersection(nums_in)) else (-20 if (nums_eq and nums_in and not nums_eq.intersection(nums_in)) else 0)
+                                sc = int(75 * hits / max(1, len(n_toks))) + hits * 8 + bonus_num
+                if sc > best_s:
+                    best_s = sc
+                    best = {"area": area_k, "sala": sala or "Planta", "equipo": nom, "codigo_equipo": cod}
+        return best if best_s >= min_sc else None
 
-    return mejor if mejor_sc >= 42 else None
+    eq_por_area = cfg.get("equiposPorArea") or {}
+    if area_filtro and area_filtro in eq_por_area:
+        hit_local = _scan_areas([(area_filtro, eq_por_area[area_filtro])], min_sc=38)
+        if hit_local:
+            return hit_local
+        # Solo si mencionó un nombre/código casi exacto de otra área
+        return _scan_areas([(k, v) for k, v in eq_por_area.items() if k != area_filtro], min_sc=95)
+
+    return _scan_areas(list(eq_por_area.items()), min_sc=48)
 
 
 def _parse_tiempo_horas_es(texto_in: str) -> float | None:
@@ -4341,27 +4515,99 @@ def _cerrar_ticket_confirmado_beta(borr: dict, db, logic, user: dict) -> tuple[b
     return True, f"Ticket **{borr['codigo']}** ({borr.get('equipo', '')}) cerrado correctamente ({hi}h {mi}m)."
 
 
+def _distribuir_items_en_tarjetas_hud(
+    items_txt: list[str],
+    titulo_base: str,
+    color: str = "#38bdf8",
+    max_cards: int = 4,
+    estado: str = "info",
+    nota_final: str = "",
+) -> list[dict]:
+    """Reparte una lista de opciones en 2 o 4 tarjetas holográficas equilibradas para el HUD de BETA."""
+    if not items_txt:
+        return []
+    n_tot = len(items_txt)
+    n_cards = 2 if n_tot <= 8 else min(max_cards, 4)
+    per_c = max(1, (n_tot + n_cards - 1) // n_cards)
+    tarjetas = []
+    for ci in range(n_cards):
+        ini = ci * per_c
+        chunk = items_txt[ini:ini + per_c]
+        if not chunk:
+            continue
+        fin = ini + len(chunk)
+        if nota_final and ci == n_cards - 1:
+            chunk = list(chunk) + [nota_final]
+        tarjetas.append({
+            "titulo": f"{titulo_base} ({ini + 1}–{fin})" if n_cards > 1 else titulo_base,
+            "valor": f"{len(chunk)} ítem(s)" if not (nota_final and ci == n_cards - 1) else f"{fin} de {n_tot}+",
+            "items": chunk,
+            "color": color,
+            "estado": estado,
+        })
+    return tarjetas
+
+
 def _paso_siguiente_crear_ticket(wiz: dict, db, cfg: dict, user: dict, tecs_activos: list[dict]) -> dict:
-    """Evalúa qué dato falta en `beta_ticket_wizard` y pregunta por el siguiente paso o presenta el borrador para confirmar."""
+    """
+    Flujo guiado completo en el HUD holográfico (sin formularios debajo de la esfera):
+      1) Área (mostrando todas las áreas disponibles)
+      2) Equipo de esa Área (mostrando todos los equipos del área o una muestra amplia si son muchos)
+      3) Falla / Trabajo a reportar
+      4) Técnico asignado (o automático)
+      5) Confirmación final por voz o chat («confirmar» / «cancelar»)
+    'Con gusto.' se dice ÚNICAMENTE al inicio cuando el usuario solicita crear el nuevo ticket.
+    """
     wiz["expira_ts"] = time.time() + 180.0
-    if not wiz.get("equipo"):
-        wiz["step"] = "equipo"
+    saludo_ini = bool(wiz.pop("saludo_inicial", False))
+    pref_voz = "Con gusto. " if saludo_ini else ""
+    eq_por_area = cfg.get("equiposPorArea") or {}
+
+    # PASO 1: PEDIR EL ÁREA
+    if not wiz.get("area"):
+        wiz["step"] = "area"
+        areas_all = list(eq_por_area.keys())
+        # Priorizar áreas que tengan equipos registrados
+        areas_con_eq = [a for a in areas_all if (eq_por_area.get(a) or [])]
+        areas_disp = areas_con_eq if areas_con_eq else areas_all
+        wiz["areas_opciones"] = areas_disp
         st.session_state["beta_ticket_wizard"] = wiz
-        muestra_eqs = []
-        for a_k, eqs_l in (cfg.get("equiposPorArea") or {}).items():
-            for e in (eqs_l or [])[:2]:
-                muestra_eqs.append(f"{e.get('nombre', '')} (`{e.get('codigo', '')}`)" if e.get("codigo") else str(e.get("nombre", "")))
-            if len(muestra_eqs) >= 6:
-                break
-        ej_s = ", ".join(muestra_eqs[:4]) if muestra_eqs else "Caldera Industrial 01, Bomba Agua Fría 1"
+
+        items_areas = [
+            f"{idx}. {a} ({len(eq_por_area.get(a) or [])} eq.)"
+            for idx, a in enumerate(areas_disp[:24], start=1)
+        ]
+        nota_mas_a = f"+{len(areas_disp) - 24} área(s) más disponibles" if len(areas_disp) > 24 else ""
+        tarjetas_a = _distribuir_items_en_tarjetas_hud(
+            items_areas,
+            titulo_base="ÁREAS DISPONIBLES",
+            color="#38bdf8",
+            max_cards=4,
+            estado="info",
+            nota_final=nota_mas_a,
+        ) or [{
+            "titulo": "ÁREAS DE PLANTA",
+            "valor": "Sin catálogo",
+            "items": ["Indica el nombre del área o di «cancelar»."],
+            "color": "#38bdf8",
+            "estado": "info",
+        }]
+        hud_v = {
+            "pregunta": "Nuevo Ticket — Paso 1/4: Seleccionar Área",
+            "resumen": "¿Para qué área deseas crear el ticket? Menciona el nombre o número del área (o di «cancelar»).",
+            "tarjetas": tarjetas_a,
+            "tools": ["crear_ticket_guiado"],
+            "tiene_extra_debajo": False,
+            "ts": datetime.now().strftime("%H:%M:%S"),
+        }
         return {
             "ok": True,
             "texto": (
-                "Vamos a crear un **nuevo ticket**. ¿Para qué equipo deseas abrirlo?\n\n"
-                f"* **Ejemplos de planta:** {ej_s}\n"
-                "* **Atajo:** Puedes decir el equipo, la falla y el técnico juntos, o decir *«cancelar»*."
+                "¿Para qué **área** deseas crear el ticket? Menciona el nombre o número del área:\n\n"
+                + "\n".join(f"* **{it}**" for it in items_areas[:12])
             ),
-            "texto_voz_corto": "Con gusto. ¿Para qué equipo deseas crear el ticket?",
+            "texto_voz_corto": f"{pref_voz}¿Para qué área deseas crear el ticket?",
+            "hud_view": hud_v,
             "modelo": "tickets-beta",
             "tools_usadas": ["crear_ticket_guiado"],
             "pending_actions": {},
@@ -4369,19 +4615,126 @@ def _paso_siguiente_crear_ticket(wiz: dict, db, cfg: dict, user: dict, tecs_acti
             "error": "",
         }
 
+    # PASO 2: PEDIR EL EQUIPO DEL ÁREA SELECCIONADA
+    if not wiz.get("equipo"):
+        wiz["step"] = "equipo"
+        area_sel = wiz["area"]
+        eqs_raw = list(eq_por_area.get(area_sel) or [])
+        eqs_norm = [
+            {
+                "area": area_sel,
+                "sala": str(e.get("sala") or "Planta").strip(),
+                "nombre": str(e.get("nombre") or "").strip(),
+                "codigo": str(e.get("codigo") or "").strip(),
+            }
+            for e in eqs_raw
+            if str(e.get("nombre") or "").strip()
+        ]
+        wiz["equipos_opciones"] = eqs_norm
+        st.session_state["beta_ticket_wizard"] = wiz
+
+        max_show = 24
+        mostrados = eqs_norm[:max_show]
+        restantes = max(0, len(eqs_norm) - len(mostrados))
+        items_eqs = [
+            f"{idx}. {e['nombre']}" + (f" [{e['codigo']}]" if e["codigo"] else "")
+            for idx, e in enumerate(mostrados, start=1)
+        ]
+        nota_mas_e = (
+            f"+{restantes} equipo(s) más en {area_sel} (puedes mencionar cualquiera por nombre o código)"
+            if restantes > 0 else ""
+        )
+        tarjetas_e = _distribuir_items_en_tarjetas_hud(
+            items_eqs,
+            titulo_base=f"EQUIPOS • {area_sel[:16].upper()}",
+            color="#38bdf8",
+            max_cards=4,
+            estado="info",
+            nota_final=nota_mas_e,
+        ) or [{
+            "titulo": f"ÁREA: {area_sel.upper()}",
+            "valor": "0 equipos",
+            "items": ["No hay equipos registrados en esta área. Menciona el nombre del equipo o di «cancelar»."],
+            "color": "#f59e0b",
+            "estado": "warn",
+        }]
+        resumen_eq = (
+            f"Área {area_sel} ({len(eqs_norm)} equipo(s)). Menciona el nombre, código o número del equipo:"
+            if eqs_norm else f"Área {area_sel}. Indica el nombre del equipo para el ticket:"
+        )
+        hud_v = {
+            "pregunta": f"Nuevo Ticket — Paso 2/4: Equipo en {area_sel}",
+            "resumen": resumen_eq,
+            "tarjetas": tarjetas_e,
+            "tools": ["crear_ticket_guiado"],
+            "tiene_extra_debajo": False,
+            "ts": datetime.now().strftime("%H:%M:%S"),
+        }
+        voz_eq = (
+            f"{pref_voz}Área {area_sel}. En pantalla tienes sus equipos. ¿Para qué equipo deseas crear el ticket?"
+            if eqs_norm else
+            f"{pref_voz}Área {area_sel}. ¿Para qué equipo deseas crear el ticket?"
+        )
+        return {
+            "ok": True,
+            "texto": (
+                f"Área **{area_sel}** ({len(eqs_norm)} equipo(s)). ¿Para qué equipo deseas crear el ticket?\n\n"
+                + ("\n".join(f"* **{it}**" for it in items_eqs[:12]) if items_eqs else "* Indica el nombre del equipo.")
+            ),
+            "texto_voz_corto": voz_eq,
+            "hud_view": hud_v,
+            "modelo": "tickets-beta",
+            "tools_usadas": ["crear_ticket_guiado"],
+            "pending_actions": {},
+            "auto_arm_after": True,
+            "error": "",
+        }
+
+    # PASO 3: PEDIR LA FALLA / DESCRIPCIÓN
     if not wiz.get("descripcion"):
         wiz["step"] = "descripcion"
         st.session_state["beta_ticket_wizard"] = wiz
         eq_n = wiz["equipo"]
-        tec_info = f" • Técnico preseleccionado: **{wiz['tecnico_asignado']}**" if wiz.get("tecnico_asignado") else ""
+        area_n = wiz.get("area", "General")
+        sala_n = wiz.get("sala") or "Planta"
+        cod_n = wiz.get("codigo_equipo") or ""
+        tec_info = [f"Técnico preseleccionado: {wiz['tecnico_asignado']}"] if wiz.get("tecnico_asignado") else []
+        hud_v = {
+            "pregunta": f"Nuevo Ticket — Paso 3/4: Falla en {eq_n}",
+            "resumen": f"¿Cuál es la falla o trabajo a reportar en {eq_n}? (o di «cancelar»).",
+            "tarjetas": [
+                {
+                    "titulo": "ACTIVO SELECCIONADO",
+                    "valor": cod_n or area_n,
+                    "items": [f"Área: {area_n}", f"Sala: {sala_n}", f"Equipo: {eq_n}"] + tec_info,
+                    "color": "#22c55e",
+                    "estado": "ok",
+                },
+                {
+                    "titulo": "DESCRIPCIÓN REQUERIDA",
+                    "valor": "Paso 3/4",
+                    "items": [
+                        "Describe brevemente la falla o trabajo.",
+                        "Ejemplo: «fuga de aire en válvula» o «no arranca».",
+                        "Di «cancelar» para anular.",
+                    ],
+                    "color": "#38bdf8",
+                    "estado": "info",
+                },
+            ],
+            "tools": ["crear_ticket_guiado"],
+            "tiene_extra_debajo": False,
+            "ts": datetime.now().strftime("%H:%M:%S"),
+        }
         return {
             "ok": True,
             "texto": (
-                f"Equipo seleccionado: **{eq_n}** ({wiz.get('area', '')}){tec_info}.\n\n"
+                f"Equipo seleccionado: **{eq_n}** ({area_n}).\n\n"
                 "* **Siguiente paso:** ¿Cuál es la falla o trabajo a reportar?\n"
                 "* **Cancelar:** Di *«cancelar»* para anular."
             ),
-            "texto_voz_corto": f"Perfecto, para {eq_n}. ¿Cuál es la falla o trabajo a reportar?",
+            "texto_voz_corto": f"{pref_voz}Equipo {eq_n}. ¿Cuál es la falla o trabajo a reportar?",
+            "hud_view": hud_v,
             "modelo": "tickets-beta",
             "tools_usadas": ["crear_ticket_guiado"],
             "pending_actions": {},
@@ -4389,19 +4742,54 @@ def _paso_siguiente_crear_ticket(wiz: dict, db, cfg: dict, user: dict, tecs_acti
             "error": "",
         }
 
+    # PASO 4: PEDIR TÉCNICO ASIGNADO
     if not wiz.get("tecnico_elegido"):
         wiz["step"] = "tecnico"
+        noms_t = [t["nombre"] for t in tecs_activos if t.get("nombre")]
+        wiz["tecnicos_opciones"] = noms_t
         st.session_state["beta_ticket_wizard"] = wiz
-        noms_t = [t["nombre"] for t in tecs_activos[:6] if t.get("nombre")]
-        t_list_s = ", ".join(noms_t) if noms_t else "Automático"
+        items_tecs = [f"{i}. {nm}" for i, nm in enumerate(noms_t[:10], start=1)]
+        if not items_tecs:
+            items_tecs = ["Di «automático» para asignar automáticamente."]
+        else:
+            items_tecs.append("O di «automático» para asignación inteligente.")
+
+        hud_v = {
+            "pregunta": f"Nuevo Ticket — Paso 4/4: Técnico para {wiz['equipo']}",
+            "resumen": "¿A qué técnico deseas asignar este ticket? Menciona su nombre, número o di «automático».",
+            "tarjetas": [
+                {
+                    "titulo": "TICKET EN CURSO",
+                    "valor": wiz.get("prioridad") or "Media",
+                    "items": [
+                        f"Área: {wiz.get('area', 'General')}",
+                        f"Equipo: {wiz['equipo']}",
+                        f"Falla: {wiz['descripcion']}",
+                    ],
+                    "color": "#38bdf8",
+                    "estado": "info",
+                },
+                {
+                    "titulo": "TÉCNICOS ACTIVOS",
+                    "valor": f"{len(noms_t)} disp.",
+                    "items": items_tecs,
+                    "color": "#22c55e",
+                    "estado": "ok",
+                },
+            ],
+            "tools": ["crear_ticket_guiado"],
+            "tiene_extra_debajo": False,
+            "ts": datetime.now().strftime("%H:%M:%S"),
+        }
         return {
             "ok": True,
             "texto": (
                 f"¿A qué técnico deseas asignar el ticket de **{wiz['equipo']}**?\n\n"
-                f"* **Técnicos activos:** {t_list_s}\n"
-                "* **Opción rápida:** Di el nombre de un técnico o di *«automático»*."
+                f"* **Técnicos activos:** {', '.join(noms_t[:6]) if noms_t else 'Automático'}\n"
+                "* **Opción rápida:** Di el nombre, el número o di *«automático»*."
             ),
-            "texto_voz_corto": f"¿A qué técnico deseas asignar el ticket de {wiz['equipo']}? Puedes decir su nombre o decir automático.",
+            "texto_voz_corto": f"{pref_voz}¿A qué técnico deseas asignarlo? Di su nombre o di automático.",
+            "hud_view": hud_v,
             "modelo": "tickets-beta",
             "tools_usadas": ["crear_ticket_guiado"],
             "pending_actions": {},
@@ -4409,6 +4797,7 @@ def _paso_siguiente_crear_ticket(wiz: dict, db, cfg: dict, user: dict, tecs_acti
             "error": "",
         }
 
+    # PASO 5: CONFIRMACIÓN FINAL (100% EN HUD, SIN FORMULARIO DEBAJO)
     wiz["step"] = "confirmar"
     tec_final = wiz.get("tecnico_asignado") or ""
     sug_motivo = ""
@@ -4442,19 +4831,58 @@ def _paso_siguiente_crear_ticket(wiz: dict, db, cfg: dict, user: dict, tecs_acti
     st.session_state["beta_ticket_wizard"] = wiz
     st.session_state["beta_pending_ticket"] = borrador
     tec_lbl = tec_final or "Asignación automática"
+
+    hud_v = {
+        "pregunta": f"Confirmar Ticket {next_c}",
+        "resumen": "Revisa el resumen alrededor de la esfera. Di o escribe «confirmar» para registrarlo, o «cancelar».",
+        "tarjetas": [
+            {
+                "titulo": "ÁREA Y UBICACIÓN",
+                "valor": borrador["area"],
+                "items": [f"Sala: {borrador['sala']}"],
+                "color": "#38bdf8",
+                "estado": "info",
+            },
+            {
+                "titulo": "EQUIPO",
+                "valor": borrador["codigo_equipo"] or "Activo",
+                "items": [borrador["equipo"]],
+                "color": "#38bdf8",
+                "estado": "info",
+            },
+            {
+                "titulo": "FALLA / TRABAJO",
+                "valor": f"{borrador['prioridad']} • {borrador['tipo_tarea']}",
+                "items": [borrador["descripcion"]],
+                "color": "#f59e0b",
+                "estado": "warn",
+            },
+            {
+                "titulo": "TÉCNICO Y ACCIÓN",
+                "valor": tec_lbl,
+                "items": ["Di «confirmar» para registrar", "Di «cancelar» para descartar"],
+                "color": "#22c55e",
+                "estado": "ok",
+            },
+        ],
+        "tools": ["preparar_borrador_ticket"],
+        "tiene_extra_debajo": False,
+        "ts": datetime.now().strftime("%H:%M:%S"),
+    }
     return {
         "ok": True,
         "texto": (
             f"Borrador listo para el ticket **`{next_c}`**. Di **«confirmar»** para registrarlo o **«cancelar»**:\n\n"
-            f"* **Equipo:** {borrador['equipo']} ({borrador['area']})\n"
+            f"* **Área:** {borrador['area']} ({borrador['sala']})\n"
+            f"* **Equipo:** {borrador['equipo']}\n"
             f"* **Falla / Trabajo:** {borrador['descripcion']}\n"
-            f"* **Técnico asignado:** {tec_lbl}\n"
-            f"* **Prioridad / Tipo:** {borrador['prioridad']} • {borrador['tipo_tarea']}"
+            f"* **Técnico asignado:** {tec_lbl} ({borrador['prioridad']} • {borrador['tipo_tarea']})"
         ),
         "texto_voz_corto": (
-            f"Listo el borrador del ticket para {borrador['equipo']}, falla: {borrador['descripcion']}, "
-            f"asignado a {tec_lbl}. ¿Confirmas para registrarlo? Di confirmar o cancelar."
+            f"{pref_voz}Borrador listo para {borrador['equipo']} en {borrador['area']}, "
+            f"falla: {borrador['descripcion']}, asignado a {tec_lbl}. ¿Confirmas para registrarlo? Di confirmar o cancelar."
         ),
+        "hud_view": hud_v,
         "modelo": "tickets-beta",
         "tools_usadas": ["preparar_borrador_ticket"],
         "pending_actions": {"ticket": borrador},
@@ -4654,13 +5082,96 @@ def _intentar_comando_ticket_interactivo(
                     "error": "",
                 }
 
+            if step == "area":
+                areas_opts = wiz.get("areas_opciones") or list((cfg.get("equiposPorArea") or {}).keys())
+                area_m = _buscar_area_en_texto(raw, cfg, areas_opciones=areas_opts)
+                eq_m = _buscar_equipo_en_texto(raw, cfg, area_filtro=area_m or None)
+                if eq_m and (not area_m or eq_m["area"] == area_m):
+                    wiz.update(eq_m)
+                elif area_m:
+                    wiz["area"] = area_m
+                else:
+                    # Re-mostrar áreas sin decir 'Con gusto'
+                    items_a = [
+                        f"{i}. {a} ({len((cfg.get('equiposPorArea') or {}).get(a) or [])} eq.)"
+                        for i, a in enumerate(areas_opts[:24], start=1)
+                    ]
+                    hud_retry_a = {
+                        "pregunta": "Nuevo Ticket — Seleccionar Área",
+                        "resumen": f"No reconocí el área «{raw[:40]}». Menciona el nombre o número de una de las áreas en pantalla (o di «cancelar»).",
+                        "tarjetas": _distribuir_items_en_tarjetas_hud(items_a, "ÁREAS DISPONIBLES", "#f59e0b", 4, "warn"),
+                        "tools": ["crear_ticket_guiado"],
+                        "tiene_extra_debajo": False,
+                        "ts": datetime.now().strftime("%H:%M:%S"),
+                    }
+                    wiz["expira_ts"] = now_ts + 180.0
+                    st.session_state["beta_ticket_wizard"] = wiz
+                    return {
+                        "ok": True,
+                        "texto": f"No reconocí el área «{raw}». Elige una de las áreas en pantalla o di *«cancelar»*.",
+                        "texto_voz_corto": "No reconocí esa área. Indica el nombre o número de una de las áreas en pantalla, o di cancelar.",
+                        "hud_view": hud_retry_a,
+                        "modelo": "tickets-beta",
+                        "tools_usadas": ["crear_ticket_guiado"],
+                        "pending_actions": {},
+                        "auto_arm_after": True,
+                        "error": "",
+                    }
+                tec_m = _buscar_tecnico_en_texto(raw, tecs_act)
+                if tec_m:
+                    wiz["tecnico_asignado"] = tec_m
+                    wiz["tecnico_elegido"] = True
+                desc_m = _extraer_descripcion_ticket_es(raw, tec_nom=tec_m)
+                if desc_m:
+                    wiz["descripcion"] = desc_m
+                pr_m = _extraer_prioridad_es(raw)
+                if pr_m:
+                    wiz["prioridad"] = pr_m
+                return _paso_siguiente_crear_ticket(wiz, db, cfg, user or {}, tecs_act)
+
             if step == "equipo":
-                eq_m = _buscar_equipo_en_texto(raw, cfg)
+                area_cur = wiz.get("area") or None
+                opts_eq = wiz.get("equipos_opciones") or None
+                eq_m = _buscar_equipo_en_texto(raw, cfg, area_filtro=area_cur, opciones_numeradas=opts_eq)
                 if eq_m:
                     wiz.update(eq_m)
+                elif not opts_eq:
+                    # Si el área no tiene equipos cargados en catálogo, aceptar el nombre dictado
+                    wiz["equipo"] = raw.strip()
+                    wiz["sala"] = wiz.get("sala") or "Planta"
                 else:
-                    res_eq = _resolver_equipo_catalogo(cfg, raw)
-                    wiz.update(res_eq)
+                    # Verificar si el usuario pidió cambiar de área
+                    nueva_a = _buscar_area_en_texto(raw, cfg)
+                    if nueva_a and nueva_a != area_cur and re.search(r"\b(?:cambiar|otra|area)\b", norm):
+                        wiz["area"] = nueva_a
+                        wiz["equipo"] = ""
+                        return _paso_siguiente_crear_ticket(wiz, db, cfg, user or {}, tecs_act)
+                    mostrados_r = (opts_eq or [])[:24]
+                    items_er = [
+                        f"{i}. {e['nombre']}" + (f" [{e['codigo']}]" if e.get("codigo") else "")
+                        for i, e in enumerate(mostrados_r, start=1)
+                    ]
+                    hud_retry_e = {
+                        "pregunta": f"Nuevo Ticket — Equipo en {area_cur}",
+                        "resumen": f"No encontré «{raw[:40]}» en {area_cur}. Menciona el nombre, código o número de un equipo en pantalla (o di «cancelar»).",
+                        "tarjetas": _distribuir_items_en_tarjetas_hud(items_er, f"EQUIPOS • {(area_cur or '')[:16].upper()}", "#f59e0b", 4, "warn"),
+                        "tools": ["crear_ticket_guiado"],
+                        "tiene_extra_debajo": False,
+                        "ts": datetime.now().strftime("%H:%M:%S"),
+                    }
+                    wiz["expira_ts"] = now_ts + 180.0
+                    st.session_state["beta_ticket_wizard"] = wiz
+                    return {
+                        "ok": True,
+                        "texto": f"No encontré el equipo «{raw}» en **{area_cur}**. Indica uno de los mostrados en pantalla o di *«cancelar»*.",
+                        "texto_voz_corto": f"No encontré ese equipo en {area_cur}. Menciona uno de los equipos en pantalla o di cancelar.",
+                        "hud_view": hud_retry_e,
+                        "modelo": "tickets-beta",
+                        "tools_usadas": ["crear_ticket_guiado"],
+                        "pending_actions": {},
+                        "auto_arm_after": True,
+                        "error": "",
+                    }
                 tec_m = _buscar_tecnico_en_texto(raw, tecs_act)
                 if tec_m:
                     wiz["tecnico_asignado"] = tec_m
@@ -4697,6 +5208,10 @@ def _intentar_comando_ticket_interactivo(
                     wiz["tecnico_elegido"] = True
                 else:
                     tec_m = _buscar_tecnico_en_texto(raw, tecs_act)
+                    if not tec_m and wiz.get("tecnicos_opciones"):
+                        idx_t = _extraer_indice_opcion_es(norm, max_n=len(wiz["tecnicos_opciones"]))
+                        if idx_t is not None:
+                            tec_m = wiz["tecnicos_opciones"][idx_t - 1]
                     if tec_m:
                         wiz["tecnico_asignado"] = tec_m
                         wiz["tecnico_elegido"] = True
@@ -4887,14 +5402,15 @@ def _intentar_comando_ticket_interactivo(
     ))
     if quiere_crear_tkt:
         tecs_act = db.get_tecnicos_planta(solo_activos=True) or []
-        eq_m = _buscar_equipo_en_texto(raw, cfg)
+        area_m = _buscar_area_en_texto(raw, cfg)
+        eq_m = _buscar_equipo_en_texto(raw, cfg, area_filtro=area_m or None)
         tec_m = _buscar_tecnico_en_texto(raw, tecs_act)
         desc_m = _extraer_descripcion_ticket_es(raw, tec_nom=tec_m)
         pr_m = _extraer_prioridad_es(raw) or "Media"
         tipo_t = "Preventivo" if "preventiv" in norm else ("Mejora" if "mejora" in norm else "Correctivo")
 
         wiz_new = {
-            "area": (eq_m or {}).get("area", ""),
+            "area": (eq_m or {}).get("area") or area_m or "",
             "sala": (eq_m or {}).get("sala", ""),
             "equipo": (eq_m or {}).get("equipo", ""),
             "codigo_equipo": (eq_m or {}).get("codigo_equipo", ""),
@@ -4903,6 +5419,7 @@ def _intentar_comando_ticket_interactivo(
             "tecnico_elegido": bool(tec_m),
             "prioridad": pr_m,
             "tipo_tarea": tipo_t,
+            "saludo_inicial": True,
             "expira_ts": now_ts + 180.0,
         }
         return _paso_siguiente_crear_ticket(wiz_new, db, cfg, user or {}, tecs_act)
@@ -6125,6 +6642,8 @@ def limpiar_estado_consultas_beta(limpiar_auth: bool = False) -> None:
         st.session_state.pop("beta_logout_auth_pending", None)
         st.session_state.pop("beta_ticket_wizard", None)
         st.session_state.pop("beta_cierre_wizard", None)
+        st.session_state.pop("beta_pending_ticket", None)
+        st.session_state.pop("beta_pending_cierre", None)
     st.session_state["beta_messages"] = []
 
 
@@ -6672,10 +7191,27 @@ def render_beta_hologram_hud(
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 5px;
     border-bottom: 1px solid rgba(56, 189, 248, 0.22);
     padding-bottom: 4px;
     margin-bottom: 5px;
+    flex-shrink: 0;
+    min-width: 0;
+  }}
+  .t-head .m-label {{
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1 1 auto;
+  }}
+  .m-mr .t-head .m-label {{
+    font-size: 9.2px;
+    letter-spacing: 0.35px;
+  }}
+  .m-mr .t-count-badge {{
+    font-size: 9px;
+    padding: 1px 5.5px;
     flex-shrink: 0;
   }}
   .t-count-badge {{
@@ -6871,13 +7407,17 @@ def render_beta_hologram_hud(
   @media (max-width: 1020px) {{
     .pill.model-pill {{ display: none; }}
     .m-card {{ width: 164px; padding: 8px 10px; }}
-    .m-ml, .m-mr {{ width: 186px; padding: 7px 9px; }}
+    .m-ml {{ width: 186px; padding: 7px 9px; }}
+    .m-mr {{ width: 196px; padding: 7px 9px; }}
+    .m-mr .t-head .m-label {{ font-size: 8.8px; letter-spacing: 0.2px; }}
+    .m-mr .t-count-badge {{ font-size: 8.5px; padding: 1px 4.5px; }}
     .m-val {{ font-size: 20px; }}
     .p-card {{ width: 42vw; }}
   }}
   @media (max-width: 720px) {{
     .m-card {{ width: 138px; padding: 6px 8px; }}
-    .m-ml, .m-mr {{ width: 152px; padding: 6px 7px; }}
+    .m-ml, .m-mr {{ width: 156px; padding: 6px 7px; }}
+    .m-mr .t-head .m-label {{ font-size: 8.2px; letter-spacing: 0.1px; }}
     .m-val {{ font-size: 16px; }}
     .hud-hint {{ display: none; }}
   }}
@@ -8508,103 +9048,6 @@ def render_beta_tab(
     if hud_view_cur and st.session_state.get("beta_hud_active_relevo"):
         _render_tarjeta_relevo_turno(st.session_state["beta_hud_active_relevo"], key_prefix="beta_hud_live_rel", allow_export_pdf=ver_beta_pdf)
 
-    pend_tkt = st.session_state.get("beta_pending_ticket")
-    if pend_tkt:
-        with st.container(border=True):
-            st.markdown(f"### 🎫 Borrador de Ticket Preparado por BETA (`{pend_tkt.get('codigo_sugerido', 'TKT')}`)")
-            st.caption("Revisa o ajusta cualquier campo antes de confirmar. Ningún ticket se registra sin tu clic.")
-            areas_cat = list((cfg.get("equiposPorArea") or {}).keys()) or [pend_tkt.get("area", "General")]
-            if pend_tkt.get("area") and pend_tkt["area"] not in areas_cat:
-                areas_cat.append(pend_tkt["area"])
-            tecs_act_j = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
-            tec_opts_j = [""] + tecs_act_j
-            if pend_tkt.get("tecnico_asignado") and pend_tkt["tecnico_asignado"] not in tec_opts_j:
-                tec_opts_j.append(pend_tkt["tecnico_asignado"])
-
-            tc1, tc2, tc3 = st.columns(3)
-            jt_area = tc1.selectbox("Área *", areas_cat, index=areas_cat.index(pend_tkt.get("area", areas_cat[0])), key="j_tkt_area")
-            jt_sala = tc2.text_input("Sala / Ubicación", value=pend_tkt.get("sala", "Planta"), key="j_tkt_sala")
-            jt_eq = tc3.text_input("Equipo *", value=pend_tkt.get("equipo", ""), key="j_tkt_eq")
-
-            tc4, tc5, tc6, tc7 = st.columns([0.9, 1.0, 1.0, 1.3])
-            jt_cod = tc4.text_input("Cód. Equipo", value=pend_tkt.get("codigo_equipo", ""), key="j_tkt_cod")
-            prios_l = list(db.PRIORIDADES_TICKET)
-            jt_prio = tc5.selectbox(
-                "Prioridad",
-                prios_l,
-                index=prios_l.index(pend_tkt.get("prioridad", "Media")) if pend_tkt.get("prioridad") in prios_l else 2,
-                key="j_tkt_prio",
-            )
-            tipos_l = ["Correctivo", "Preventivo", "Mejora"]
-            jt_tipo = tc6.selectbox(
-                "Tipo Tarea",
-                tipos_l,
-                index=tipos_l.index(pend_tkt.get("tipo_tarea", "Correctivo")) if pend_tkt.get("tipo_tarea") in tipos_l else 0,
-                key="j_tkt_tipo",
-            )
-            jt_tec = tc7.selectbox(
-                "Técnico Asignado",
-                tec_opts_j,
-                index=tec_opts_j.index(pend_tkt.get("tecnico_asignado", "")) if pend_tkt.get("tecnico_asignado", "") in tec_opts_j else 0,
-                format_func=lambda x: "Asignación automática" if x == "" else x,
-                key="j_tkt_tec",
-            )
-            jt_desc = st.text_area("Descripción del Problema / Trabajo *", value=pend_tkt.get("descripcion", ""), height=85, key="j_tkt_desc")
-            if pend_tkt.get("motivo_tecnico"):
-                st.caption(f"👷 Sugerencia automática: {pend_tkt['motivo_tecnico']}")
-
-            cb1, cb2 = st.columns([1.4, 0.8])
-            if cb1.button("✅ Confirmar y Registrar Ticket en Portal", type="primary", use_container_width=True, key="btn_j_confirm_tkt"):
-                if not jt_eq.strip() or not jt_desc.strip():
-                    st.error("Completa el Equipo y la Descripción para registrar el ticket.")
-                else:
-                    now_tk = datetime.now()
-                    cod_final = db.get_next_ticket_code()
-                    ok_tk, msg_tk = db.create_ticket({
-                        "codigo": cod_final,
-                        "anio": str(now_tk.year),
-                        "mes": logic.NOMBRES_MESES[now_tk.month - 1],
-                        "fechaVisual": now_tk.strftime("%d/%m/%Y"),
-                        "horaVisual": now_tk.strftime("%I:%M %p").lstrip("0"),
-                        "area": jt_area,
-                        "sala": jt_sala.strip() or "Planta",
-                        "equipo": jt_eq.strip(),
-                        "codigoEquipo": jt_cod.strip(),
-                        "solicitante": user.get("name") or pend_tkt.get("solicitante", "Usuario"),
-                        "codigoEmpleado": "BETA-IA",
-                        "origen": user.get("departamento") or pend_tkt.get("origen", "Mantenimiento"),
-                        "tipoTarea": jt_tipo,
-                        "prioridad": jt_prio,
-                        "tecnicoAsignado": jt_tec if jt_tec else "AUTO",
-                        "descripcion": jt_desc.strip(),
-                    })
-                    if ok_tk:
-                        _v_set = st.session_state.get("mant_tickets_vistos_codes")
-                        if isinstance(_v_set, set):
-                            _v_set.add(cod_final)
-                        st.session_state.pop("beta_ticket_wizard", None)
-                        st.session_state.pop("beta_pending_ticket", None)
-                        msg_ok_t = f"✅ Confirmado. He registrado el ticket **`{cod_final}`** para **{jt_eq.strip()}** ({jt_area}) con prioridad **{jt_prio}**."
-                        st.session_state["beta_action_feedback"] = f"✅ Ticket **{cod_final}** creado exitosamente para **{jt_eq.strip()}** ({jt_prio})."
-                        st.session_state["beta_messages"].append({
-                            "role": "assistant",
-                            "content": msg_ok_t,
-                            "tools": ["create_ticket"],
-                            "modelo": "Acción Confirmada",
-                        })
-                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta("Registro de Ticket", msg_ok_t, ["create_ticket"])
-                        if voz_activa:
-                            st.session_state["beta_speak_pending"] = {
-                                "texto": f"Confirmado. Ticket {cod_final.replace('-', ' ')} registrado para {jt_eq.strip()} con prioridad {jt_prio}.",
-                                "nonce": f"jtk_{cod_final}_{datetime.now().strftime('%H%M%S%f')}",
-                            }
-                        st.rerun()
-                    else:
-                        st.error(f"❌ No se pudo crear el ticket: {msg_tk}")
-            if cb2.button("❌ Descartar Borrador", use_container_width=True, key="btn_j_cancel_tkt"):
-                st.session_state.pop("beta_pending_ticket", None)
-                st.rerun()
-
     pend_rca = st.session_state.get("beta_pending_rca")
     if pend_rca:
         with st.container(border=True):
@@ -8712,8 +9155,9 @@ def render_beta_tab(
             if p_loc.get("hud_clear"):
                 limpiar_estado_consultas_beta(limpiar_auth=True)
             else:
-                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
-                    prompt_final, _loc_fast["texto"], _loc_fast["tools_usadas"]
+                st.session_state["beta_hud_active_view"] = (
+                    _loc_fast.get("hud_view")
+                    or _extraer_tarjetas_holograficas_beta(prompt_final, _loc_fast["texto"], _loc_fast["tools_usadas"])
                 )
             if voz_activa:
                 st.session_state["beta_speak_pending"] = {
@@ -8783,11 +9227,12 @@ def render_beta_tab(
             else:
                 tiene_extra = bool(
                     p_acts.get("chart") or p_acts.get("relevo") or any(
-                        p_acts.get(k_e) for k_e in ("ticket", "rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
+                        p_acts.get(k_e) for k_e in ("rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
                     )
                 )
-                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
-                    etq_usuario, res_j["texto"], res_j["tools_usadas"], tiene_extra_debajo=tiene_extra
+                st.session_state["beta_hud_active_view"] = (
+                    res_j.get("hud_view")
+                    or _extraer_tarjetas_holograficas_beta(etq_usuario, res_j["texto"], res_j["tools_usadas"], tiene_extra_debajo=tiene_extra)
                 )
                 if p_acts.get("chart"):
                     st.session_state["beta_hud_active_chart"] = p_acts["chart"]
@@ -9211,6 +9656,10 @@ def render_beta_global_overlay(
         cmd_txt = cmd_txt.strip()
         if sig_w and cmd_txt and sig_w != st.session_state.get("beta_last_wake_sig"):
             st.session_state["beta_last_wake_sig"] = sig_w
+            _es_eco_w = _es_eco_propio_beta(cmd_txt)
+        else:
+            _es_eco_w = True
+        if not _es_eco_w:
             limpiar_estado_consultas_beta()
             hist_prev = []
 
@@ -9264,11 +9713,12 @@ def render_beta_global_overlay(
                     else:
                         tiene_extra_w = bool(
                             p_acts.get("chart") or p_acts.get("relevo") or any(
-                                p_acts.get(k_e) for k_e in ("ticket", "rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
+                                p_acts.get(k_e) for k_e in ("rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
                             )
                         )
-                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
-                            cmd_txt, res_w["texto"], res_w["tools_usadas"], tiene_extra_debajo=tiene_extra_w
+                        st.session_state["beta_hud_active_view"] = (
+                            res_w.get("hud_view")
+                            or _extraer_tarjetas_holograficas_beta(cmd_txt, res_w["texto"], res_w["tools_usadas"], tiene_extra_debajo=tiene_extra_w)
                         )
                         if p_acts.get("chart"):
                             st.session_state["beta_hud_active_chart"] = p_acts["chart"]
@@ -9366,8 +9816,9 @@ def render_beta_global_overlay(
                             "nonce": f"gw_itk_{sig_w}",
                         }
                         st.rerun()
-                    st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
-                        cmd_txt, _f_obj["texto"], _f_obj["tools_usadas"]
+                    st.session_state["beta_hud_active_view"] = (
+                        _f_obj.get("hud_view")
+                        or _extraer_tarjetas_holograficas_beta(cmd_txt, _f_obj["texto"], _f_obj["tools_usadas"])
                     )
                     st.session_state["beta_global_response"] = {
                         "pregunta": cmd_txt,
