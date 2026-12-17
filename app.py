@@ -7925,6 +7925,16 @@ def render_dashboard():
 
     seccion_activa = st.session_state.seccion_activa
 
+    # Capturador global RFID USB manos libres (activo en cualquier página sin hacer clic)
+    modulo_asistencia_extras.render_rfid_global_listener(
+        db_module=db,
+        user=user,
+        cfg=cfg,
+        modo_taller_on=bool(st.session_state.get("modo_pantalla_taller", False)),
+        seccion_activa=seccion_activa,
+        home_key=SECCIONES_MENU[14],
+    )
+
     # ==========================================================
     # PESTAÑA 1: REGISTRO DE SOLICITUDES (CREAR + CERRAR + ACTIVAS)
     # ==========================================================

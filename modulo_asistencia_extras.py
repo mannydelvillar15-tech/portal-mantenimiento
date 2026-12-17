@@ -1,8 +1,10 @@
 """
-Energy & Control — Módulo de Fichaje de Taller (RFID USB + PIN), Régimen Operativo y Horas Extras
+Energy & Control — Módulo de Fichaje de Taller (RFID USB Global + Voz BETA + PIN), Régimen Operativo y Horas Extras
 Archivo: modulo_asistencia_extras.py
 
 Incluye:
+  0. Motor Global RFID USB Manos Libres (captura el token desde cualquier página sin hacer clic ni enfocar campos)
+     + Integración bidireccional con BETA ("Beta, entrada/salida de <Técnico>" -> BETA pide token -> registro automático).
   1. render_widget_fichaje_taller          -> Tarjeta compacta de Fichaje Entrada/Salida en Pantalla de Inicio (solo sesiones autorizadas).
   2. render_bloque_regimen_y_horas_extras  -> Régimen de turnos/feriados y Registro Único de Horas Extras (Análisis de Fallas).
   3. render_bloque_asistencia_y_extras_personal -> Tablero diario en vivo, cierre de olvidos de salida y consolidado mensual (Control de Personal).
@@ -10,12 +12,897 @@ Incluye:
 
 from __future__ import annotations
 
+import difflib
 import html
 import json
+import re
+import time
+import unicodedata
 from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+
+
+# ==============================================================================
+# 0. MOTOR GLOBAL RFID USB MANOS LIBRES + FLUJO DE VOZ CON BETA
+# ==============================================================================
+
+_RFID_GLOBAL_ENGINE_JS = r"""(function() {
+    var W = window;
+    var D = W.document;
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.0") return;
+
+    var R = {
+        version: "1.0",
+        enabled: false,
+        awaitingToken: false,
+        awaitingLabel: "",
+        buf: "",
+        firstKeyAt: 0,
+        lastKeyAt: 0,
+        maxGapMs: 0,
+        snapEl: null,
+        snapVal: "",
+        idleTimer: null,
+        lastSentUid: "",
+        lastSentAt: 0,
+        listenersAttached: false
+    };
+
+    function isEditableEl(el) {
+        if (!el || el === D.body || el === D.documentElement) return false;
+        var tag = (el.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+        if (el.isContentEditable) return true;
+        return false;
+    }
+
+    function isWhitelistedInput(el) {
+        if (!el) return false;
+        var type = (el.getAttribute && (el.getAttribute("type") || "") || "").toLowerCase();
+        if (type === "password") return true;
+        var aria = ((el.getAttribute && el.getAttribute("aria-label")) || "").toLowerCase();
+        var ph = ((el.getAttribute && el.getAttribute("placeholder")) || "").toLowerCase();
+        if (aria.indexOf("rfid") !== -1 || aria.indexOf("llavero") !== -1 || aria.indexOf("pin") !== -1 || aria.indexOf("bridge") !== -1) {
+            return true;
+        }
+        if (ph.indexOf("rfid") !== -1 || ph.indexOf("llavero") !== -1) {
+            return true;
+        }
+        var cur = el;
+        for (var i = 0; i < 7 && cur; i++) {
+            var cls = (cur.className && typeof cur.className === "string") ? cur.className : "";
+            if (
+                cls.indexOf("st-key-rfid_global_bridge") !== -1 ||
+                cls.indexOf("st-key-beta_global_wake_bridge") !== -1 ||
+                cls.indexOf("st-key-inp_rfid_taller") !== -1 ||
+                cls.indexOf("st-key-cp_rfid_") !== -1 ||
+                cls.indexOf("st-key-add_tec_rfid") !== -1 ||
+                cls.indexOf("st-key-ed_t_rfid_") !== -1 ||
+                cls.indexOf("st-key-fch_pin_code") !== -1
+            ) {
+                return true;
+            }
+            cur = cur.parentElement;
+        }
+        return false;
+    }
+
+    function clearIdle() {
+        if (R.idleTimer) {
+            W.clearTimeout(R.idleTimer);
+            R.idleTimer = null;
+        }
+    }
+
+    function resetBuf() {
+        clearIdle();
+        R.buf = "";
+        R.firstKeyAt = 0;
+        R.lastKeyAt = 0;
+        R.maxGapMs = 0;
+        R.snapEl = null;
+        R.snapVal = "";
+    }
+
+    R.setBadge = function(mode, text) {
+        try {
+            var el = D.getElementById("ec-rfid-global-pill");
+            if (!R.enabled || mode === "hide") {
+                if (el) el.remove();
+                return;
+            }
+            if (!el) {
+                el = D.createElement("div");
+                el.id = "ec-rfid-global-pill";
+                el.style.cssText = [
+                    "position:fixed", "bottom:54px", "right:16px", "z-index:999998",
+                    "display:flex", "align-items:center", "gap:8px",
+                    "padding:8px 14px", "border-radius:999px",
+                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
+                    "color:#f8fafc", "background:linear-gradient(135deg,#0f294a,#0369a1)",
+                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.38)",
+                    "pointer-events:none", "user-select:none", "max-width:340px",
+                    "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"
+                ].join(";");
+                if (D.body) D.body.appendChild(el);
+            }
+            var dotCol = mode === "awaiting" ? "#22c55e" : "#38bdf8";
+            var bdrCol = mode === "awaiting" ? "#22c55e" : "#38bdf8";
+            el.style.borderColor = bdrCol;
+            el.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+        } catch (eB) {}
+    };
+
+    R.dispatchUid = function(rawUid) {
+        var uid = String(rawUid || "").replace(/[^A-Za-z0-9:_-]/g, "").trim().toUpperCase();
+        if (uid.length < 4) return;
+        var now = Date.now();
+        if (uid === R.lastSentUid && (now - R.lastSentAt) < 1200) return;
+
+        R.lastSentUid = uid;
+        R.lastSentAt = now;
+        R.setBadge("sending", "💳 Token RFID detectado — procesando...");
+
+        var payload = String(now) + "||" + uid;
+
+        function trySend(attempt) {
+            var inp = D.querySelector(".st-key-rfid_global_bridge input");
+            if (!inp) {
+                if (attempt < 4) {
+                    W.setTimeout(function() { trySend(attempt + 1); }, 250);
+                } else if (!R.awaitingToken) {
+                    R.setBadge("hide", "");
+                }
+                return;
+            }
+            try {
+                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
+                if (inp._valueTracker) {
+                    inp._valueTracker.setValue("__rfid_prev_" + String(now) + "_" + String(attempt));
+                }
+                nativeSetter.call(inp, payload);
+                inp.dispatchEvent(new W.Event("input", { bubbles: true }));
+                W.setTimeout(function() {
+                    try {
+                        inp.dispatchEvent(new W.KeyboardEvent("keydown", {
+                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+                        }));
+                        inp.dispatchEvent(new W.KeyboardEvent("keypress", {
+                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+                        }));
+                        inp.dispatchEvent(new W.KeyboardEvent("keyup", {
+                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true
+                        }));
+                        inp.dispatchEvent(new W.Event("change", { bubbles: true }));
+                        inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));
+                    } catch (eK) {}
+                }, 55);
+            } catch (eD) {}
+        }
+
+        trySend(0);
+
+        W.setTimeout(function() {
+            if (R.awaitingToken && R.enabled) {
+                R.setBadge("awaiting", R.awaitingLabel || "💳 Esperando token RFID...");
+            } else {
+                R.setBadge("hide", "");
+            }
+        }, 3200);
+    };
+
+    function restoreSnapInput() {
+        try {
+            if (!R.snapEl) return;
+            var el = R.snapEl;
+            var proto = (el.tagName || "").toUpperCase() === "TEXTAREA"
+                ? W.HTMLTextAreaElement.prototype
+                : W.HTMLInputElement.prototype;
+            var setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+            if (el._valueTracker) {
+                el._valueTracker.setValue("__restore_" + String(Date.now()));
+            }
+            setter.call(el, R.snapVal);
+            el.dispatchEvent(new W.Event("input", { bubbles: true }));
+        } catch (eR) {}
+    }
+
+    function onKeyDown(e) {
+        if (!R.enabled) return;
+        if (!e || e.ctrlKey || e.altKey || e.metaKey) return;
+
+        var key = e.key || "";
+        // Ignorar teclas modificadoras puras (ej. Shift antes de hex A-F)
+        if (key === "Shift" || key === "CapsLock" || key === "NumLock" || key === "Unidentified") return;
+
+        var active = D.activeElement;
+        if (isWhitelistedInput(active)) {
+            resetBuf();
+            return;
+        }
+
+        var inEditable = isEditableEl(active);
+        var now = Date.now();
+        var maxAllowedGap = inEditable ? 60 : (R.awaitingToken ? 140 : 115);
+
+        // Terminador Enter o Tab
+        if (key === "Enter" || key === "Tab") {
+            var totalDur = R.firstKeyAt ? (now - R.firstKeyAt) : 9999;
+            var minLen = inEditable ? 6 : 4;
+            var maxTotal = inEditable ? 520 : 1200;
+            if (R.buf.length >= minLen && R.maxGapMs <= maxAllowedGap && totalDur <= maxTotal) {
+                var captured = R.buf;
+                try {
+                    e.preventDefault();
+                    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+                } catch (eP) {}
+                if (inEditable && R.snapEl === active) {
+                    restoreSnapInput();
+                }
+                resetBuf();
+                R.dispatchUid(captured);
+                return;
+            }
+            resetBuf();
+            return;
+        }
+
+        // Caracteres válidos de UID RFID (dígitos, letras, :, -, _)
+        if (key.length === 1 && /^[A-Za-z0-9:_-]$/.test(key)) {
+            if (R.buf.length > 0) {
+                var gap = now - R.lastKeyAt;
+                if (gap > maxAllowedGap) {
+                    resetBuf();
+                } else if (gap > R.maxGapMs) {
+                    R.maxGapMs = gap;
+                }
+            }
+            if (R.buf.length === 0) {
+                R.firstKeyAt = now;
+                R.maxGapMs = 0;
+                if (inEditable && active && typeof active.value === "string") {
+                    R.snapEl = active;
+                    R.snapVal = active.value;
+                } else {
+                    R.snapEl = null;
+                    R.snapVal = "";
+                }
+            }
+            R.buf += key;
+            R.lastKeyAt = now;
+
+            // Respaldo para lectores RFID configurados SIN Enter final (solo fuera de campos editables)
+            clearIdle();
+            if (!inEditable && R.buf.length >= 8) {
+                R.idleTimer = W.setTimeout(function() {
+                    var cand = R.buf;
+                    var durI = R.firstKeyAt ? (Date.now() - R.firstKeyAt) : 9999;
+                    if (cand.length >= 8 && R.maxGapMs <= 70 && durI <= 900 && !isEditableEl(D.activeElement)) {
+                        resetBuf();
+                        R.dispatchUid(cand);
+                    } else {
+                        resetBuf();
+                    }
+                }, 170);
+            }
+            return;
+        }
+
+        // Cualquier otra tecla (espacio, flechas, Backspace, Escape) reinicia el buffer
+        resetBuf();
+    }
+
+    R.configure = function(cfg) {
+        cfg = cfg || {};
+        R.enabled = !!cfg.enabled;
+        R.awaitingToken = !!cfg.awaitingToken;
+        R.awaitingLabel = cfg.awaitingLabel || "";
+
+        if (!R.listenersAttached) {
+            R.listenersAttached = true;
+            D.addEventListener("keydown", onKeyDown, true);
+        }
+
+        if (!R.enabled) {
+            resetBuf();
+            R.setBadge("hide", "");
+            return;
+        }
+
+        if (R.awaitingToken) {
+            R.setBadge("awaiting", R.awaitingLabel || "💳 Esperando token RFID...");
+        } else {
+            R.setBadge("hide", "");
+        }
+    };
+
+    W.__ecRfidGlobalEngine = R;
+})();"""
+
+
+def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, awaiting_label: str = "") -> None:
+    """Inyecta y configura el capturador global de lector RFID USB en window.parent (sin requerir foco en ningún campo)."""
+    eng_lit = json.dumps(_RFID_GLOBAL_ENGINE_JS, ensure_ascii=False).replace("</", "<\\/")
+    cfg_lit = json.dumps(
+        {
+            "enabled": bool(activo),
+            "awaitingToken": bool(awaiting_token),
+            "awaitingLabel": str(awaiting_label or ""),
+        },
+        ensure_ascii=False,
+    ).replace("</", "<\\/")
+    html_payload = (
+        "<script>"
+        "(function(){"
+        "try{"
+        "var W=window.parent||window;var D=W.document;"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.0'){"
+        "var src=" + eng_lit + ";"
+        "try{"
+        "var old=D.getElementById('ec-rfid-global-engine-v1');"
+        "if(old)old.remove();"
+        "var s=D.createElement('script');"
+        "s.id='ec-rfid-global-engine-v1';"
+        "s.textContent=src;"
+        "(D.head||D.documentElement||D.body).appendChild(s);"
+        "}catch(eI){}"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.0'){"
+        "try{(new W.Function(src))();}catch(eF){}"
+        "}"
+        "}"
+        "if(W.__ecRfidGlobalEngine){W.__ecRfidGlobalEngine.configure(" + cfg_lit + ");}"
+        "}catch(e){}"
+        "})();"
+        "</script>"
+    )
+    components.html(html_payload, height=0, width=0)
+
+
+def _norm_sin_tildes(txt: str) -> str:
+    s = "".join(
+        c for c in unicodedata.normalize("NFD", str(txt or "").lower())
+        if unicodedata.category(c) != "Mn"
+    )
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def buscar_tecnico_por_nombre(db_module, nombre_q: str) -> tuple[dict | None, list[dict]]:
+    """
+    Busca un técnico activo por nombre completo, parcial o aproximación fonética (STT).
+    Retorna `(tecnico_unico_o_None, lista_candidatos_ambiguos)`.
+    """
+    q_clean = re.sub(r"[^a-z0-9\s]", " ", _norm_sin_tildes(nombre_q))
+    stop_w = {"el", "la", "los", "las", "de", "del", "para", "al", "tecnico", "ingeniero", "senor", "sr", "por", "favor"}
+    q_toks = [t for t in q_clean.split() if t and t not in stop_w]
+    q_joined = " ".join(q_toks).strip()
+    if len(q_joined) < 2:
+        return None, []
+
+    tecs = db_module.get_tecnicos_planta(solo_activos=True)
+    scored: list[tuple[float, dict]] = []
+    for t in tecs:
+        nom_n = re.sub(r"[^a-z0-9\s]", " ", _norm_sin_tildes(t.get("nombre", "")))
+        nom_n = re.sub(r"\s+", " ", nom_n).strip()
+        nom_toks = [w for w in nom_n.split() if w]
+        cod_n = _norm_sin_tildes(t.get("codigo_empleado", ""))
+        if not nom_n:
+            continue
+
+        score = 0.0
+        if q_joined == nom_n or (cod_n and q_joined == cod_n):
+            score = 100.0
+        elif len(q_joined) >= 4 and (q_joined in nom_n or nom_n in q_joined):
+            score = 90.0
+        else:
+            # Coincidencia por palabras (permite "luis montas" -> "luis felipe montas", "johan cruz", "joan cruz")
+            if q_toks and nom_toks:
+                tok_scores = []
+                for qt in q_toks:
+                    best_wt = max(
+                        (1.0 if qt == nt else (0.92 if (len(qt) >= 3 and nt.startswith(qt)) else difflib.SequenceMatcher(None, qt, nt).ratio()))
+                        for nt in nom_toks
+                    )
+                    tok_scores.append(best_wt)
+                avg_tok = sum(tok_scores) / len(tok_scores)
+                full_rat = difflib.SequenceMatcher(None, q_joined, nom_n).ratio()
+                score = max(avg_tok * 88.0, full_rat * 85.0)
+                if all(s >= 0.78 for s in tok_scores) and len(q_toks) >= 2:
+                    score = max(score, 87.0)
+
+        if score >= 62.0:
+            scored.append((score, t))
+
+    if not scored:
+        return None, []
+    scored.sort(key=lambda x: x[0], reverse=True)
+    top_sc, top_t = scored[0]
+    if len(scored) > 1 and (top_sc - scored[1][0]) < 4.5 and top_sc < 95.0:
+        cands = [t for sc, t in scored[:3] if (top_sc - sc) < 4.5]
+        return None, cands
+    return top_t, []
+
+
+_PALABRAS_NO_TECNICO_FICHAJE = {
+    "repuesto", "repuestos", "filtro", "filtros", "rodamiento", "rodamientos",
+    "herramienta", "herramientas", "almacen", "stock", "aceite", "grasa", "sello",
+    "correa", "correas", "contactor", "ticket", "orden", "material", "pieza", "piezas",
+    "caldera", "compresor", "chiller", "bomba", "generador", "motor", "maquina",
+}
+
+
+def detectar_comando_fichaje_voz(texto: str, db_module=None) -> dict | None:
+    """
+    Detecta órdenes habladas para BETA relacionadas con fichaje por token:
+      - 'entrada de Johan Cruz', 'salida de Luis Felipe Montas', 'registrar entrada de ...',
+        'marcar salida para ...', 'fichar entrada de ...', 'Johan Cruz va entrando/saliendo'
+      - 'cancelar fichaje' / 'cancelar token' si hay una espera activa.
+    Evita colisiones con comandos de almacén/repuestos (ej. 'entrada de 5 filtros').
+    """
+    raw = str(texto or "").strip()
+    if not raw or len(raw) < 4:
+        return None
+    norm = _norm_sin_tildes(raw)
+    norm_clean = re.sub(r"[¿?¡!.,;:\"'()]", " ", norm)
+    norm_clean = re.sub(r"\s+", " ", norm_clean).strip()
+
+    # 1. Cancelación si hay espera de token activa
+    if st.session_state.get("beta_fichaje_espera_token"):
+        if any(p in norm_clean for p in ("cancelar", "anular", "detener espera", "ya no", "descartar")):
+            return {"tipo": "cancelar_espera"}
+
+    # 2. Patrones de inicio de fichaje con nombre de técnico
+    accion = None
+    nombre_cand = ""
+    explicito_fichaje = any(w in norm_clean for w in ("fichaje", "fichar", "ponchar", "ponche", "tecnico", "turno", "puesto de trabajo", "asistencia"))
+
+    patrones = [
+        # "entrada de Johan Cruz" / "registrar la salida de Luis Felipe Montas" / "marcar entrada para Johan"
+        r"^(?:por favor\s+)?(?:registrar|registra|marcar|marca|fichar|ficha|ponchar|poncha|anotar|anota|iniciar|inicia|hacer|haz)?\s*(?:la\s+|el\s+)?(?:fichaje\s+de\s+)?(entrada|salida)\s+(?:de|del|para|al|a)\s+(?:el\s+)?(?:tecnico\s+)?(.+)$",
+        # "entrada tecnico Johan Cruz" / "salida Luis Felipe Montas"
+        r"^(?:por favor\s+)?(?:registrar|registra|marcar|marca|fichar|ficha|ponchar|poncha)?\s*(entrada|salida)\s+(?:tecnico\s+)?([a-z]+(?:\s+[a-z]+){0,3})$",
+        # "Johan Cruz va entrando" / "Luis Felipe Montas esta saliendo"
+        r"^([a-z]+(?:\s+[a-z]+){0,3})\s+(?:va\s+|esta\s+)?(entrando|saliendo)(?:\s+(?:al|a|del|de)\s+(?:taller|trabajo|puesto|turno|planta))?$",
+        # "fichaje de Johan Cruz entrada" / "Johan Cruz entrada"
+        r"^(?:fichaje|fichar|ponchar|registrar)\s+(?:de\s+|a\s+)?(.+?)\s+(entrada|salida)$",
+    ]
+
+    for pat in patrones:
+        m = re.match(pat, norm_clean)
+        if not m:
+            continue
+        g1, g2 = m.group(1).strip(), m.group(2).strip()
+        if g1 in ("entrada", "salida", "entrando", "saliendo"):
+            accion = "entrada" if g1.startswith("entr") else "salida"
+            nombre_cand = g2
+        else:
+            accion = "entrada" if g2.startswith("entr") else "salida"
+            nombre_cand = g1
+        break
+
+    if not accion or not nombre_cand:
+        return None
+
+    # Limpiar colas frecuentes del dictado ("al taller", "de su puesto de trabajo", "por favor", "con token")
+    nombre_cand = re.sub(
+        r"\b(?:al|en|a|de|del)\s+(?:su\s+)?(?:puesto(?:\s+de\s+trabajo)?|taller|trabajo|turno|planta)\b.*$",
+        "",
+        nombre_cand,
+    ).strip()
+    nombre_cand = re.sub(r"\b(?:por\s+favor|con\s+token|con\s+rfid|ahora|hoy)\b", "", nombre_cand).strip()
+    nombre_cand = re.sub(r"\s+", " ", nombre_cand).strip()
+
+    if len(nombre_cand) < 2 or re.search(r"\d", nombre_cand):
+        return None
+
+    palabras_cand = set(nombre_cand.split())
+    if palabras_cand & _PALABRAS_NO_TECNICO_FICHAJE:
+        return None
+    # Evitar palabras sueltas genéricas como "entrada de datos" o "salida de agua"
+    if nombre_cand in ("datos", "agua", "aire", "vapor", "energia", "corriente", "voltaje", "presion", "turno", "planta", "taller"):
+        return None
+
+    # Si tenemos db_module, verificar si realmente coincide con un técnico (o si el comando mencionó explícitamente fichaje/técnico)
+    if db_module is not None:
+        t_ok, t_amb = buscar_tecnico_por_nombre(db_module, nombre_cand)
+        if not t_ok and not t_amb and not explicito_fichaje:
+            return None
+
+    return {"tipo": "solicitar_token", "accion": accion, "tecnico": nombre_cand}
+
+
+def iniciar_espera_token_beta(
+    db_module,
+    accion: str,
+    tecnico_q: str,
+    user: dict | None = None,
+    cfg: dict | None = None,
+    modo_taller_on: bool = False,
+    timeout_seg: int = 60,
+) -> tuple[bool, str, dict]:
+    """
+    Inicia una ventana de espera activa para que el técnico nombrado por voz con BETA
+    acerque su token RFID al lector USB y complete su Entrada o Salida automáticamente.
+    """
+    if not db_module.sesion_autorizada_fichaje(user, cfg=cfg, modo_taller_on=modo_taller_on):
+        return (
+            False,
+            "Esta sesión no está autorizada como estación de fichaje de taller. Abre sesión en la PC autorizada del taller para fichar con token.",
+            {"error": "sesion_no_autorizada"},
+        )
+
+    acc = str(accion or "").strip().lower()
+    if acc not in ("entrada", "salida"):
+        return False, "Indícame si deseas registrar una entrada o una salida.", {"error": "accion_invalida"}
+
+    db_module.revisar_olvidos_salida_asistencia()
+    t_match, amb = buscar_tecnico_por_nombre(db_module, tecnico_q)
+    if amb:
+        noms = ", ".join(t["nombre"] for t in amb)
+        return (
+            False,
+            f"Encontré varios técnicos parecidos a '{tecnico_q}': {noms}. Por favor dime el nombre completo para pedir su token.",
+            {"error": "ambiguo", "candidatos": [t["nombre"] for t in amb]},
+        )
+    if not t_match:
+        return (
+            False,
+            f"No encontré a '{tecnico_q}' en la plantilla de técnicos activos. Verifica el nombre en Control de Personal.",
+            {"error": "no_encontrado"},
+        )
+
+    rfid_asig = (t_match.get("codigo_rfid") or "").strip().upper()
+    if not rfid_asig:
+        return (
+            False,
+            f"{t_match['nombre']} aún no tiene un token RFID vinculado en su ficha. Pide al Administrador registrarlo en Control de Personal o ficha usando su PIN.",
+            {"error": "sin_rfid", "tecnico": t_match["nombre"]},
+        )
+
+    est_t = db_module.get_estado_fichaje_actual_tecnico(t_match["id"])
+    ab = est_t["turno_abierto"]
+    if acc == "entrada" and ab:
+        return (
+            False,
+            f"{t_match['nombre']} ya tiene una entrada abierta hoy desde las {ab['hora_entrada']}. Si ya va saliendo, dime «Beta, salida de {t_match['nombre']}».",
+            {"error": "ya_en_turno", "tecnico": t_match["nombre"], "hora_entrada": ab["hora_entrada"]},
+        )
+    if acc == "salida" and not ab:
+        return (
+            False,
+            f"{t_match['nombre']} no tiene ninguna entrada abierta en este momento para cerrar. Si está llegando, dime «Beta, entrada de {t_match['nombre']}».",
+            {"error": "sin_entrada", "tecnico": t_match["nombre"]},
+        )
+
+    estacion_lbl = f"@{(user or {}).get('username', '')}" + (" (Modo Taller)" if modo_taller_on else "")
+    now_ts = time.time()
+    espera = {
+        "tecnico_id": int(t_match["id"]),
+        "tecnico_nombre": t_match["nombre"],
+        "codigo_rfid_esperado": rfid_asig,
+        "accion": acc,
+        "estacion": estacion_lbl,
+        "creado_ts": now_ts,
+        "expira_ts": now_ts + max(20, int(timeout_seg)),
+        "origen": "Voz BETA",
+    }
+    st.session_state["beta_fichaje_espera_token"] = espera
+    # Limpiar cualquier confirmación manual anterior para evitar confusiones
+    st.session_state.pop("fichaje_pendiente", None)
+
+    if acc == "entrada":
+        msg = (
+            f"Listo, **{t_match['nombre']}**. Acerca tu token RFID al lector para completar tu **entrada** al puesto de trabajo."
+        )
+    else:
+        msg = (
+            f"Listo, **{t_match['nombre']}** (entrada registrada a las {ab['hora_entrada']}). "
+            f"Acerca tu token RFID al lector para completar tu **salida** y registrar tus horas trabajadas."
+        )
+    return True, msg, espera
+
+
+def procesar_lectura_rfid_taller(
+    db_module,
+    uid_raw: str,
+    user: dict | None = None,
+    cfg: dict | None = None,
+    modo_taller_on: bool = False,
+    origen: str = "RFID Global",
+) -> tuple[bool, str]:
+    """
+    Procesa cualquier lectura RFID (venga del capturador global manos libres o del cuadro manual):
+      1. Si BETA está esperando el token de un técnico para Entrada/Salida -> valida identidad y registra de inmediato.
+      2. Si no hay espera activa -> identifica al técnico y registra (directo o pidiendo confirmación según config).
+    """
+    uid_c = re.sub(r"[^A-Za-z0-9:_-]", "", str(uid_raw or "").strip()).upper()
+    nonce = f"rf_{datetime.now().strftime('%H%M%S%f')}"
+    if not uid_c:
+        st.session_state["fichaje_msg_warn"] = "⚠️ Acerca tu llavero RFID al lector USB."
+        return False, "Token vacío."
+
+    db_module.revisar_olvidos_salida_asistencia()
+    fcfg = db_module.get_fichaje_config(cfg)
+    estacion_lbl = f"@{(user or {}).get('username', '')}" + (" (Modo Taller)" if modo_taller_on else "")
+
+    # Verificar si existe una espera activa iniciada por BETA (no vencida)
+    espera = st.session_state.get("beta_fichaje_espera_token")
+    if isinstance(espera, dict) and float(espera.get("expira_ts", 0)) < time.time():
+        st.session_state.pop("beta_fichaje_espera_token", None)
+        espera = None
+
+    t_match = db_module.buscar_tecnico_por_rfid(uid_c)
+
+    # --- FLUJO A: COMPLETANDO UNA ORDEN DE VOZ DE BETA ("Beta, entrada/salida de <Técnico>") ---
+    if isinstance(espera, dict):
+        esp_nom = espera.get("tecnico_nombre", "")
+        esp_acc = espera.get("accion", "entrada")
+        esp_tid = int(espera.get("tecnico_id", 0))
+
+        if not t_match:
+            msg_nr = f"El token `{uid_c}` no está registrado en el sistema. Sigo esperando el token de {esp_nom} para su {esp_acc}."
+            st.session_state["fichaje_msg_warn"] = f"⚠️ {msg_nr}"
+            st.session_state["fichaje_chime"] = ("warn", nonce)
+            st.session_state["fichaje_beta_speak"] = {"texto": msg_nr.replace("`", ""), "nonce": f"sp_{nonce}"}
+            return False, msg_nr
+
+        if int(t_match["id"]) != esp_tid:
+            msg_mm = (
+                f"Atención: ese token pertenece a {t_match['nombre']}, pero estoy esperando el token de {esp_nom} "
+                f"para registrar su {esp_acc}. Acerca el token correcto o cancela la espera."
+            )
+            st.session_state["fichaje_msg_warn"] = f"⚠️ {msg_mm}"
+            st.session_state["fichaje_chime"] = ("warn", nonce)
+            st.session_state["fichaje_beta_speak"] = {"texto": msg_mm, "nonce": f"sp_{nonce}"}
+            return False, msg_mm
+
+        # Coincidencia verificada: registrar Entrada o Salida inmediatamente
+        ok_r, msg_r, info_r = db_module.registrar_fichaje_tecnico(
+            tecnico_id=esp_tid,
+            accion=esp_acc,
+            metodo="RFID + Voz BETA",
+            estacion=espera.get("estacion") or estacion_lbl,
+        )
+        st.session_state.pop("beta_fichaje_espera_token", None)
+        st.session_state.pop("fichaje_pendiente", None)
+
+        # Limpiar banner previo de BETA ("Acerca tu token...") para evitar mensajes obsoletos
+        g_resp = st.session_state.get("beta_global_response")
+        if isinstance(g_resp, dict) and "solicitar_fichaje_con_token" in (g_resp.get("tools") or []):
+            st.session_state.pop("beta_global_response", None)
+
+        if ok_r:
+            st.session_state["fichaje_msg_ok"] = f"✅ {msg_r}"
+            st.session_state["fichaje_chime"] = (esp_acc, nonce)
+            if esp_acc == "salida" and isinstance(info_r, dict) and info_r.get("horas") is not None:
+                voz_ok = f"Salida registrada para {esp_nom} a las {info_r.get('hora', '')}. Horas trabajadas hoy: {float(info_r['horas']):.2f} horas. Buen descanso."
+            else:
+                voz_ok = f"Entrada registrada para {esp_nom} a las {(info_r or {}).get('hora', '')}. Buen turno."
+            st.session_state["fichaje_beta_speak"] = {"texto": voz_ok, "nonce": f"sp_{nonce}"}
+            return True, msg_r
+        else:
+            st.session_state["fichaje_msg_warn"] = f"⚠️ {msg_r}"
+            st.session_state["fichaje_chime"] = ("warn", nonce)
+            st.session_state["fichaje_beta_speak"] = {"texto": msg_r, "nonce": f"sp_{nonce}"}
+            return False, msg_r
+
+    # --- FLUJO B: LECTURA RFID DIRECTA MANOS LIBRES (DESDE CUALQUIER PÁGINA) ---
+    if not t_match:
+        msg_u = f"Llavero `{uid_c}` no registrado. Pide al Administrador vincularlo en Control de Personal → Ficha."
+        st.session_state["fichaje_msg_warn"] = f"⚠️ {msg_u}"
+        st.session_state["fichaje_chime"] = ("warn", nonce)
+        st.session_state["fichaje_beta_speak"] = {
+            "texto": "Token no registrado en el sistema. Solicita al administrador vincular tu llavero.",
+            "nonce": f"sp_{nonce}",
+        }
+        return False, msg_u
+
+    est_t = db_module.get_estado_fichaje_actual_tecnico(t_match["id"])
+    ab = est_t["turno_abierto"]
+    sug = "salida" if ab else "entrada"
+
+    if fcfg.get("confirmacion_explicita", True):
+        st.session_state["fichaje_pendiente"] = {
+            "tecnico_id": t_match["id"],
+            "tecnico_nombre": t_match["nombre"],
+            "metodo": origen,
+            "tiene_abierto": bool(ab),
+            "hora_entrada_abierta": ab["hora_entrada"] if ab else "",
+            "sugerencia": sug,
+            "estacion": estacion_lbl,
+        }
+        st.session_state["fichaje_chime"] = (sug, nonce)
+        st.session_state["fichaje_beta_speak"] = {
+            "texto": f"Hola {t_match['nombre']}. ¿Confirmas tu {sug}? Pulsa el botón o di: Beta, confirmar {sug}.",
+            "nonce": f"sp_{nonce}",
+        }
+        return True, f"Token detectado: {t_match['nombre']} (esperando confirmación de {sug})."
+
+    ok_r, msg_r, info_r = db_module.registrar_fichaje_tecnico(
+        t_match["id"], sug, metodo=origen, estacion=estacion_lbl
+    )
+    if ok_r:
+        st.session_state["fichaje_msg_ok"] = f"✅ {msg_r}"
+        st.session_state["fichaje_chime"] = (sug, nonce)
+        if sug == "salida" and isinstance(info_r, dict) and info_r.get("horas") is not None:
+            voz_ok = f"Salida registrada para {t_match['nombre']} a las {info_r.get('hora', '')}. Jornada de {float(info_r['horas']):.2f} horas."
+        else:
+            voz_ok = f"Entrada registrada para {t_match['nombre']} a las {(info_r or {}).get('hora', '')}."
+        st.session_state["fichaje_beta_speak"] = {"texto": voz_ok, "nonce": f"sp_{nonce}"}
+    else:
+        st.session_state["fichaje_msg_warn"] = f"⚠️ {msg_r}"
+        st.session_state["fichaje_chime"] = ("warn", nonce)
+        st.session_state["fichaje_beta_speak"] = {"texto": msg_r, "nonce": f"sp_{nonce}"}
+    return ok_r, msg_r
+
+
+def _reproducir_voz_fichaje_si_pendiente(db_module, cfg: dict | None = None) -> None:
+    """Reproduce con la voz de BETA cualquier aviso pendiente de fichaje (en cualquier pestaña)."""
+    sp = st.session_state.pop("fichaje_beta_speak", None)
+    if not isinstance(sp, dict) or not sp.get("texto"):
+        return
+    try:
+        import modulo_beta as _mb
+        jcfg = db_module.get_beta_config(cfg) if hasattr(db_module, "get_beta_config") else {}
+        _mb.reproducir_voz_beta_js(
+            sp["texto"],
+            sp.get("nonce", f"fsp_{datetime.now().strftime('%H%M%S%f')}"),
+            con_chime=False,
+            jcfg=jcfg,
+            forzar_completo=True,
+        )
+    except Exception:
+        pass
+
+
+def render_rfid_global_listener(
+    db_module,
+    user: dict,
+    cfg: dict | None = None,
+    modo_taller_on: bool = False,
+    seccion_activa: str = "",
+    home_key: str = "🧭 Empieza aquí",
+) -> None:
+    """
+    Capturador global manos libres de lector RFID USB activo en TODAS las páginas del portal
+    (para sesiones autorizadas como estación de fichaje):
+      - No requiere hacer clic ni colocar el cursor en ningún campo de texto.
+      - Procesa tanto lecturas directas como tokens esperados tras orden hablada a BETA.
+      - Muestra el banner de espera de token (y confirmación/resultado cuando estás fuera de Inicio).
+    """
+    autorizado = db_module.sesion_autorizada_fichaje(user, cfg=cfg, modo_taller_on=modo_taller_on)
+    if not autorizado:
+        _inject_rfid_global_listener_js(False)
+        return
+
+    # Ocultar el input puente fuera de pantalla (0px)
+    st.markdown(
+        """
+        <style>
+            .st-key-rfid_global_bridge {
+                position: fixed !important;
+                left: -9999px !important;
+                top: -9999px !important;
+                width: 1px !important;
+                height: 1px !important;
+                opacity: 0 !important;
+                overflow: hidden !important;
+                pointer-events: none !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    raw_rfid_bridge = st.text_input("rfid_global_bridge", key="rfid_global_bridge", label_visibility="collapsed")
+
+    # Expirar espera de token vencida (> 60s)
+    espera = st.session_state.get("beta_fichaje_espera_token")
+    if isinstance(espera, dict) and float(espera.get("expira_ts", 0)) < time.time():
+        nom_exp = espera.get("tecnico_nombre", "")
+        st.session_state.pop("beta_fichaje_espera_token", None)
+        st.session_state["fichaje_msg_info"] = f"⏱️ Tiempo de espera de token expirado para **{nom_exp}**."
+        espera = None
+
+    # Procesar lectura recién llegada desde cualquier página vía JS global
+    if raw_rfid_bridge and "||" in raw_rfid_bridge:
+        sig_rf, uid_rf = raw_rfid_bridge.split("||", 1)
+        uid_rf = uid_rf.strip()
+        if sig_rf and uid_rf and sig_rf != st.session_state.get("rfid_last_global_sig"):
+            st.session_state["rfid_last_global_sig"] = sig_rf
+            procesar_lectura_rfid_taller(
+                db_module=db_module,
+                uid_raw=uid_rf,
+                user=user,
+                cfg=cfg,
+                modo_taller_on=modo_taller_on,
+                origen="RFID Global",
+            )
+            st.rerun()
+
+    # Inyectar/actualizar listener JS persistente en window.parent
+    espera = st.session_state.get("beta_fichaje_espera_token")
+    awaiting_on = isinstance(espera, dict)
+    awaiting_lbl = (
+        f"💳 Pasa el token de {espera['tecnico_nombre']} ({espera['accion'].upper()})"
+        if awaiting_on else ""
+    )
+    _inject_rfid_global_listener_js(True, awaiting_token=awaiting_on, awaiting_label=awaiting_lbl)
+
+    # Reproducir timbre y voz de confirmación de BETA en cualquier página
+    chime_p = st.session_state.pop("fichaje_chime", None)
+    if chime_p:
+        _play_chime_fichaje(chime_p[0], chime_p[1])
+    _reproducir_voz_fichaje_si_pendiente(db_module, cfg=cfg)
+
+    # Banner prioritario global cuando BETA está esperando el token del técnico (visible en TODA página)
+    if awaiting_on:
+        seg_rest = max(1, int(round(float(espera.get("expira_ts", time.time())) - time.time())))
+        acc_up = str(espera.get("accion", "entrada")).upper()
+        acc_col = "#047857" if acc_up == "ENTRADA" else "#1d4ed8"
+        acc_bg = "#ecfdf5" if acc_up == "ENTRADA" else "#eff6ff"
+        acc_bdr = "#34d399" if acc_up == "ENTRADA" else "#60a5fa"
+        with st.container(border=True):
+            ew1, ew2 = st.columns([3.5, 0.9], vertical_alignment="center")
+            ew1.markdown(
+                f'<div style="background:{acc_bg}; border-left:5px solid {acc_col}; border:1px solid {acc_bdr}; '
+                f'border-radius:10px; padding:10px 14px; color:#0f172a;">'
+                f'<div style="font-size:1.0rem; font-weight:900; color:{acc_col};">💳 BETA esperando token RFID — {acc_up}</div>'
+                f'<div style="font-size:0.9rem; margin-top:2px;"><b>{html.escape(espera["tecnico_nombre"])}</b>, acerca tu llavero o tarjeta al lector USB ahora '
+                f'<span style="color:#475569;">(sin hacer clic en ningún campo • ventana activa ~{seg_rest}s)</span>.</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            if ew2.button("✖️ Cancelar", use_container_width=True, key="btn_beta_wait_rfid_cancel"):
+                st.session_state.pop("beta_fichaje_espera_token", None)
+                st.session_state["fichaje_msg_info"] = "✖️ Espera de token RFID cancelada."
+                st.rerun()
+
+    # Fuera de Pantalla de Inicio: mostrar banners de confirmación y resultado de fichaje en la página actual
+    en_home = (seccion_activa == home_key)
+    if not en_home:
+        if st.session_state.get("fichaje_msg_ok"):
+            st.success(st.session_state.pop("fichaje_msg_ok"))
+        if st.session_state.get("fichaje_msg_warn"):
+            st.warning(st.session_state.pop("fichaje_msg_warn"))
+        if st.session_state.get("fichaje_msg_info"):
+            st.info(st.session_state.pop("fichaje_msg_info"))
+
+        pend = st.session_state.get("fichaje_pendiente")
+        if pend:
+            tiene_ab = bool(pend.get("tiene_abierto"))
+            sug = pend.get("sugerencia", "salida" if tiene_ab else "entrada")
+            est_desc = (
+                f"tienes turno abierto hoy desde las **{pend.get('hora_entrada_abierta', '')}**"
+                if tiene_ab else
+                "no tienes entrada abierta en este momento"
+            )
+            with st.container(border=True):
+                st.info(
+                    f"💳 **Fichaje RFID detectado — {pend['tecnico_nombre']}** ({pend['metodo']}) — {est_desc}.  \n"
+                    f"¿Este marcaje corresponde a **Entrada** o **Salida**? Pulsa un botón o di **«Beta, confirmar {sug}»**."
+                )
+                gc1, gc2, gc3 = st.columns([1.2, 1.2, 0.8])
+                if gc1.button(
+                    "✅ Confirmar Entrada",
+                    type="primary" if sug == "entrada" else "secondary",
+                    use_container_width=True,
+                    key="btn_fch_glb_ent",
+                ):
+                    ejecutar_confirmacion_fichaje(db_module, "entrada")
+                    st.rerun()
+                if gc2.button(
+                    "🚪 Confirmar Salida",
+                    type="primary" if sug == "salida" else "secondary",
+                    use_container_width=True,
+                    key="btn_fch_glb_sal",
+                ):
+                    ejecutar_confirmacion_fichaje(db_module, "salida")
+                    st.rerun()
+                if gc3.button("✖️ Cancelar", use_container_width=True, key="btn_fch_glb_can"):
+                    ejecutar_confirmacion_fichaje(db_module, "cancelar")
+                    st.rerun()
 
 
 def _play_chime_fichaje(tipo: str, nonce: str) -> None:
@@ -94,6 +981,8 @@ def ejecutar_confirmacion_fichaje(db_module, accion: str, origen_lbl: str = "") 
     if ok:
         st.session_state["fichaje_msg_ok"] = f"✅ {msg}"
         st.session_state["fichaje_chime"] = (acc_l, nonce)
+        if not origen_lbl:
+            st.session_state["fichaje_beta_speak"] = {"texto": msg, "nonce": f"sp_{nonce}"}
     else:
         st.session_state["fichaje_msg_warn"] = f"⚠️ {msg}"
         st.session_state["fichaje_chime"] = ("warn", nonce)
@@ -148,7 +1037,8 @@ def render_widget_fichaje_taller(
         st.markdown(
             f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">'
             f'<div><span style="font-size:1.0rem; font-weight:800; color:#0f294a;">⏱️ Fichaje de Taller (Entrada / Salida)</span> '
-            f'<span style="font-size:0.76rem; color:#64748b; font-weight:600;">• Estación autorizada: {html.escape(estacion_lbl)}</span></div>'
+            f'<span style="font-size:0.76rem; color:#64748b; font-weight:600;">• Estación autorizada: {html.escape(estacion_lbl)}</span> '
+            f'<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:1px 8px; border-radius:999px; font-size:0.71rem; font-weight:700;">📡 Lector global sin clic activo</span></div>'
             f'<div style="display:flex; gap:6px; flex-wrap:wrap;">'
             f'<span style="background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; padding:2px 8px; border-radius:999px; font-size:0.74rem; font-weight:700;">🟢 {n_en_planta} en planta</span>'
             f'<span style="background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; padding:2px 8px; border-radius:999px; font-size:0.74rem; font-weight:700;">✅ {n_comp} completados</span>'
@@ -207,44 +1097,21 @@ def render_widget_fichaje_taller(
             with st.form("form_fichaje_rfid_usb", clear_on_submit=True, border=False):
                 rf1, rf2 = st.columns([2.4, 0.85], vertical_alignment="bottom")
                 uid_in = rf1.text_input(
-                    "💳 Lector RFID USB (acerca tu llavero o tarjeta)",
-                    placeholder="Acerca el llavero RFID al lector USB...",
+                    "💳 Lector RFID USB — pasa tu token en cualquier página sin hacer clic (o escribe/pasa aquí)",
+                    placeholder="Pasa el token directamente o di «Beta, entrada/salida de [Nombre]»...",
                     key="inp_rfid_taller",
                 )
                 sub_rfid = rf2.form_submit_button("📡 Leer", type="primary", use_container_width=True)
                 if sub_rfid:
-                    uid_c = (uid_in or "").strip().upper()
-                    if not uid_c:
-                        st.session_state["fichaje_msg_warn"] = "⚠️ Acerca tu llavero RFID o usa el botón Fichar con PIN."
-                        st.rerun()
-                    t_match = db_module.buscar_tecnico_por_rfid(uid_c)
-                    if not t_match:
-                        st.session_state["fichaje_msg_warn"] = (
-                            f"⚠️ Llavero `{uid_c}` no registrado. Pide al Administrador vincularlo en **👷 Control de Personal → Ficha**."
-                        )
-                        st.session_state["fichaje_chime"] = ("warn", f"err_{datetime.now().strftime('%H%M%S%f')}")
-                        st.rerun()
-                    est_t = db_module.get_estado_fichaje_actual_tecnico(t_match["id"])
-                    ab = est_t["turno_abierto"]
-                    sug = "salida" if ab else "entrada"
-                    if fcfg.get("confirmacion_explicita", True):
-                        st.session_state["fichaje_pendiente"] = {
-                            "tecnico_id": t_match["id"],
-                            "tecnico_nombre": t_match["nombre"],
-                            "metodo": "RFID",
-                            "tiene_abierto": bool(ab),
-                            "hora_entrada_abierta": ab["hora_entrada"] if ab else "",
-                            "sugerencia": sug,
-                            "estacion": estacion_lbl,
-                        }
-                        st.rerun()
-                    else:
-                        ok_r, msg_r, _ = db_module.registrar_fichaje_tecnico(
-                            t_match["id"], sug, metodo="RFID", estacion=estacion_lbl
-                        )
-                        st.session_state["fichaje_msg_ok" if ok_r else "fichaje_msg_warn"] = ("✅ " if ok_r else "⚠️ ") + msg_r
-                        st.session_state["fichaje_chime"] = (sug if ok_r else "warn", f"rf_{datetime.now().strftime('%H%M%S%f')}")
-                        st.rerun()
+                    procesar_lectura_rfid_taller(
+                        db_module=db_module,
+                        uid_raw=uid_in,
+                        user=user,
+                        cfg=cfg,
+                        modo_taller_on=modo_taller_on,
+                        origen="RFID",
+                    )
+                    st.rerun()
 
         with col_pin:
             tecs_act = db_module.get_tecnicos_planta(solo_activos=True)
