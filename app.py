@@ -964,7 +964,7 @@ if "authenticated" not in st.session_state:
 if "current_user" not in st.session_state:
     st.session_state.current_user = None
 if "seccion_activa" not in st.session_state or st.session_state.seccion_activa not in SECCIONES_MENU:
-    st.session_state.seccion_activa = "🧭 Empieza aquí"
+    st.session_state.seccion_activa = "💠 BETA"
 
 # Restaurar sesión persistente de Pantalla de Taller (?kiosk=<token>) si el navegador se recargó
 if not st.session_state.authenticated:
@@ -977,7 +977,7 @@ if not st.session_state.authenticated:
                 if _pol_k["timeout_min"] == 0 or _pol_k["accion_expiracion"] == "inicio":
                     st.session_state.current_user = _u_kiosk
                     st.session_state.authenticated = True
-                    st.session_state.seccion_activa = "🧭 Empieza aquí"
+                    st.session_state.seccion_activa = "💠 BETA"
                     st.session_state["last_human_activity_ts"] = time.time()
                     st.session_state["beta_login_greeting_pending"] = True
                     st.session_state.pop("beta_login_greeting_done_sig", None)
@@ -1077,7 +1077,7 @@ def render_auth_screen():
                             db.log_login(user_match)
                             st.session_state.current_user = user_match
                             st.session_state.authenticated = True
-                            st.session_state.seccion_activa = "🧭 Empieza aquí"
+                            st.session_state.seccion_activa = "💠 BETA"
                             st.session_state["last_human_activity_ts"] = time.time()
                             st.session_state["beta_login_greeting_pending"] = True
                             st.session_state.pop("beta_login_greeting_done_sig", None)
@@ -7339,11 +7339,26 @@ def render_dashboard():
         st.session_state.seccion_activa = "🧭 Empieza aquí"
 
     # Garantizar que la pestaña activa esté habilitada para el departamento del usuario
-    if not tabs_perm.get(st.session_state.get("seccion_activa"), True):
-        st.session_state.seccion_activa = next(
-            (s for s in SECCIONES_MENU if tabs_perm.get(s) and (multi_sede_activo or s != "🏢 Control por Sede")),
-            SECCIONES_MENU[0],
-        )
+    _beta_ok_usr = bool(
+        tabs_perm.get(SECCIONES_MENU[19], True)
+        and modulo_beta.usuario_puede_usar_beta(user, db.get_beta_config(cfg), is_admin=is_admin)
+    )
+    if (
+        not tabs_perm.get(st.session_state.get("seccion_activa"), True)
+        or (st.session_state.get("seccion_activa") == SECCIONES_MENU[19] and not _beta_ok_usr)
+    ):
+        if tabs_perm.get("🧭 Empieza aquí", True):
+            st.session_state.seccion_activa = "🧭 Empieza aquí"
+        else:
+            st.session_state.seccion_activa = next(
+                (
+                    s for s in SECCIONES_MENU
+                    if tabs_perm.get(s)
+                    and (multi_sede_activo or s != "🏢 Control por Sede")
+                    and (s != SECCIONES_MENU[19] or _beta_ok_usr)
+                ),
+                SECCIONES_MENU[0],
+            )
 
     # --- IDENTIDAD DE MARCA Y USUARIO (INTEGRADA EN EL LATERAL IZQUIERDO PARA LIBERAR EL LIENZO PRINCIPAL) ---
     logo_data = cfg.get("logo_data")
@@ -7582,7 +7597,7 @@ def render_dashboard():
             st.session_state.authenticated = False
             st.session_state.current_user = None
             st.session_state["modo_pantalla_taller"] = False
-            st.session_state.seccion_activa = "🧭 Empieza aquí"
+            st.session_state.seccion_activa = "💠 BETA"
             for _bk in (
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
@@ -7643,9 +7658,10 @@ def render_dashboard():
                 (pol_ses["retorno_inicio_min"] * 60 if pol_ses["retorno_inicio_min"] > 0 else 0)
             )
             if limit_ini_sec > 0 and idle_sec >= limit_ini_sec:
-                en_otra_vista = (st.session_state.get("seccion_activa") != "🧭 Empieza aquí") or modal_abierto_global
+                _dest_ini_idle = SECCIONES_MENU[19] if _beta_ok_usr else "🧭 Empieza aquí"
+                en_otra_vista = (st.session_state.get("seccion_activa") != _dest_ini_idle) or modal_abierto_global
                 if en_otra_vista:
-                    st.session_state.seccion_activa = "🧭 Empieza aquí"
+                    st.session_state.seccion_activa = _dest_ini_idle
                     st.session_state["modal_activos_abierto"] = False
                     st.session_state["modal_accesos_abierto"] = False
                     st.session_state["modal_ejemplos_prod_abierto"] = False
