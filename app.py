@@ -7440,6 +7440,16 @@ def render_dashboard():
 
         modo_bloq = permisos.get("modo_bloqueo", "ocultar")
         n_alarmas_activas_sb = db.get_conteo_alertas_activas_live()
+        sb_exp_cmd = st.session_state.get("sb_expand_grupos")
+
+        def _sb_grupo_expandido(titulo_g: str, default_val: bool) -> bool:
+            if isinstance(sb_exp_cmd, list) and sb_exp_cmd:
+                if "ALL" in sb_exp_cmd:
+                    return True
+                if "NONE" in sb_exp_cmd:
+                    return False
+                return titulo_g in sb_exp_cmd
+            return bool(default_val)
 
         for idx_g, (titulo_grupo, secs_grupo) in enumerate(GRUPOS_MENU_SIDEBAR):
             # Filtrar "🏢 Control por Sede" si el modo multi-sede está desactivado
@@ -7448,7 +7458,7 @@ def render_dashboard():
             if not secs_visibles:
                 continue
             contiene_activa = st.session_state.seccion_activa in secs_visibles
-            exp_def = contiene_activa or (idx_g == 0)
+            exp_def = _sb_grupo_expandido(titulo_grupo, contiene_activa or (idx_g == 0))
             with st.expander(titulo_grupo, expanded=exp_def):
                 for sec in secs_visibles:
                     habilitada = tabs_perm.get(sec, True)
@@ -7476,6 +7486,7 @@ def render_dashboard():
                         use_container_width=True
                     ):
                         modulo_beta.limpiar_estado_consultas_beta()
+                        st.session_state.pop("sb_expand_grupos", None)
                         st.session_state.seccion_activa = sec
                         st.rerun()
         # Bloque desplegable ⚙️ Configuración (debajo de Telemetría IoT y Agua): reúne BETA y Alertas por Voz
@@ -7493,7 +7504,7 @@ def render_dashboard():
         mostrar_bloque_voz_sb = mostrar_voz_tab_sb or puede_escuchar_voz
 
         if mostrar_beta_sb or mostrar_bloque_voz_sb:
-            exp_cfg_sb = st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb)
+            exp_cfg_sb = _sb_grupo_expandido("⚙️ Configuración", st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb))
             with st.expander("⚙️ Configuración", expanded=exp_cfg_sb):
                 # 1. Control de escucha continua de BETA (BETA ya es la 🏠 Pantalla de Inicio)
                 if mostrar_beta_sb and beta_hab_sb:
@@ -7548,7 +7559,7 @@ def render_dashboard():
 
         # Bloque desplegable 🛠️ Administración (botones reubicados del encabezado superior)
         if is_admin:
-            with st.expander("🛠️ Administración", expanded=False):
+            with st.expander("🛠️ Administración", expanded=_sb_grupo_expandido("🛠️ Administración", False)):
                 if st.button("➕ Activo / Área", key="btn_sb_activos", use_container_width=True, help="Gestionar equipos, técnicos, balizas, perfiles, salas, áreas y logo"):
                     st.session_state["modal_accesos_abierto"] = False
                     st.session_state["modal_activos_abierto"] = True
@@ -7592,7 +7603,7 @@ def render_dashboard():
             for _bk in (
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
-                "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+                "beta_global_response", "beta_messages", "beta_hist_loaded_user", "sb_expand_grupos", "sb_expand_nonce",
                 "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
             ):
                 st.session_state.pop(_bk, None)
@@ -7603,7 +7614,63 @@ def render_dashboard():
                 pass
             st.rerun()
         # Espaciador inferior para que el botón flotante Beta Atento no tape Cerrar Sesión
-        st.markdown('<div style="height:56px;"></div>', unsafe_allow_html=True)
+        st.markdown('<div style="height:78px;"></div>', unsafe_allow_html=True)
+
+        # Sincronización garantizada en DOM cuando BETA despliega o contrae opciones del menú lateral
+        _sb_nonce = st.session_state.pop("sb_expand_nonce", None)
+        if _sb_nonce and isinstance(sb_exp_cmd, list):
+            _sb_targets_js = json.dumps(sb_exp_cmd, ensure_ascii=False).replace("</", "<\/")
+            _sb_nonce_js = json.dumps(str(_sb_nonce), ensure_ascii=False)
+            components.html(
+                f"""<script>
+                (function() {{
+                    try {{
+                        var W = window.parent || window;
+                        var D = W.document;
+                        var nonce = {_sb_nonce_js};
+                        if (W.sessionStorage && W.sessionStorage.getItem("ec_sb_exp_nonce") === nonce) return;
+                        if (W.sessionStorage) W.sessionStorage.setItem("ec_sb_exp_nonce", nonce);
+                        var targets = {_sb_targets_js};
+                        function syncSb() {{
+                            var sb = D.querySelector('section[data-testid="stSidebar"]');
+                            if (!sb) return;
+                            var dets = sb.querySelectorAll('[data-testid="stExpander"] details');
+                            var firstOpened = null;
+                            for (var i = 0; i < dets.length; i++) {{
+                                var det = dets[i];
+                                var sum = det.querySelector('summary');
+                                var txt = (sum ? sum.innerText : "").trim();
+                                var wantOpen = false;
+                                if (targets.indexOf("ALL") !== -1) {{
+                                    wantOpen = true;
+                                }} else if (targets.indexOf("NONE") !== -1) {{
+                                    wantOpen = false;
+                                }} else {{
+                                    for (var t = 0; t < targets.length; t++) {{
+                                        var cleanT = String(targets[t] || "").replace(/^[^\wÁÉÍÓÚáéíóúñÑ]+\s*/, "").trim().toLowerCase();
+                                        if (cleanT && txt.toLowerCase().indexOf(cleanT) !== -1) {{
+                                            wantOpen = true;
+                                            break;
+                                        }}
+                                    }}
+                                }}
+                                if (Boolean(det.open) !== wantOpen && sum) {{
+                                    sum.click();
+                                }}
+                                if (wantOpen && !firstOpened) firstOpened = det;
+                            }}
+                            if (firstOpened && firstOpened.scrollIntoView) {{
+                                firstOpened.scrollIntoView({{ behavior: "smooth", block: "nearest" }});
+                            }}
+                        }}
+                        W.setTimeout(syncSb, 120);
+                        W.setTimeout(syncSb, 420);
+                    }} catch (eSb) {{}}
+                }})();
+                </script>""",
+                height=0,
+                width=0,
+            )
 
     # Apertura de modales administrativos fuera del contexto sidebar (estabilidad @st.dialog)
     if is_admin:
@@ -7674,7 +7741,7 @@ def render_dashboard():
                 for _bk in (
                     "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                     "beta_login_greeting_card", "beta_login_speak_nonce",
-                    "beta_global_response", "beta_messages", "beta_hist_loaded_user",
+                    "beta_global_response", "beta_messages", "beta_hist_loaded_user", "sb_expand_grupos", "sb_expand_nonce",
                     "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
                 ):
                     st.session_state.pop(_bk, None)
