@@ -5157,6 +5157,81 @@ def limpiar_estado_consultas_beta(limpiar_auth: bool = False) -> None:
     st.session_state["beta_messages"] = []
 
 
+def _compilar_ots_por_tecnico_hud(db, abiertos_list: list[dict]) -> list[dict]:
+    """
+    Construye el listado ordenado de técnicos activos junto con los códigos de sus OTs abiertas
+    para proyectarlos en la tarjeta lateral del HUD de BETA (debajo de OTs Abiertas y encima de Telemetría IoT).
+    """
+    try:
+        tecs_activos = db.get_tecnicos_planta(solo_activos=True) or []
+    except Exception:
+        tecs_activos = []
+
+    orden_por_tec: dict[str, list[str]] = {}
+    nombres_canon: dict[str, str] = {}
+    for t_p in tecs_activos:
+        nom_c = str(t_p.get("nombre") or "").strip()
+        if nom_c:
+            k_c = nom_c.lower()
+            nombres_canon[k_c] = nom_c
+            orden_por_tec.setdefault(k_c, [])
+
+    sin_asignar: list[str] = []
+    for tkt in (abiertos_list or []):
+        cod_t = str(tkt.get("codigo") or "").strip()
+        if not cod_t:
+            continue
+        tec_raw = str(tkt.get("tecnico_asignado") or "").strip()
+        tec_low = tec_raw.lower()
+        if not tec_raw or tec_low in ("sin asignar", "none", "auto", "-"):
+            sin_asignar.append(cod_t)
+            continue
+
+        matched_key = None
+        if tec_low in nombres_canon:
+            matched_key = tec_low
+        else:
+            for k_c in nombres_canon:
+                if tec_low in k_c or k_c in tec_low:
+                    matched_key = k_c
+                    break
+        if matched_key is None:
+            matched_key = tec_low
+            nombres_canon[matched_key] = tec_raw
+            orden_por_tec.setdefault(matched_key, [])
+        if cod_t not in orden_por_tec[matched_key]:
+            orden_por_tec[matched_key].append(cod_t)
+
+    con_ots = []
+    sin_ots = []
+    for k_c, nom_c in nombres_canon.items():
+        ords = orden_por_tec.get(k_c) or []
+        entry = {
+            "nombre": nom_c,
+            "ordenes": ords,
+            "count": len(ords),
+            "sin_asignar": False,
+        }
+        if ords:
+            con_ots.append(entry)
+        else:
+            sin_ots.append(entry)
+
+    con_ots.sort(key=lambda x: (-x["count"], x["nombre"].lower()))
+    sin_ots.sort(key=lambda x: x["nombre"].lower())
+
+    resultado = list(con_ots)
+    if sin_asignar:
+        resultado.append({
+            "nombre": "Sin asignar",
+            "ordenes": sin_asignar,
+            "count": len(sin_asignar),
+            "sin_asignar": True,
+        })
+    resultado.extend(sin_ots)
+    return resultado
+
+
 def render_beta_hologram_hud(
     nombre_usuario: str,
     depto_usuario: str,
@@ -5168,6 +5243,7 @@ def render_beta_hologram_hud(
     hud_view: dict | None = None,
     menu_oculto: bool = False,
     panel_abierto: bool = False,
+    tecnicos_ots: list[dict] | None = None,
 ) -> None:
     """
     HUD Holográfico a ventana completa estilo T.O.R.V.I.S. / J.A.R.V.I.S. (60 FPS):
@@ -5188,6 +5264,7 @@ def render_beta_hologram_hud(
         "metrics": metricas_4[:4],
         "hudView": hud_view if isinstance(hud_view, dict) and (hud_view.get("tarjetas") or hud_view.get("resumen")) else None,
         "menuOculto": bool(menu_oculto),
+        "techOts": list(tecnicos_ots or []),
     }
     cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\/")
 
@@ -5377,6 +5454,127 @@ def render_beta_hologram_hud(
   .m-tr {{ top: 56px; right: 20px; text-align: right; }}
   .m-bl {{ bottom: 42px; left: 20px; }}
   .m-br {{ bottom: 42px; right: 20px; text-align: right; }}
+  .m-ml {{
+    top: calc(50% + 7px);
+    left: 20px;
+    transform: translateY(-50%);
+    width: clamp(192px, 21vw, 266px);
+    max-height: calc(100% - 302px);
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }}
+  .t-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    padding-bottom: 4px;
+    margin-bottom: 5px;
+    flex-shrink: 0;
+  }}
+  .t-count-badge {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 9.5px;
+    font-weight: 800;
+    color: #bae6fd;
+    background: rgba(14, 116, 144, 0.34);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }}
+  .t-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow-y: auto;
+    min-height: 0;
+    padding-right: 2px;
+  }}
+  .t-list::-webkit-scrollbar {{ width: 3.5px; }}
+  .t-list::-webkit-scrollbar-thumb {{ background: rgba(56, 189, 248, 0.42); border-radius: 99px; }}
+  .t-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 3.5px 6px;
+    border-radius: 7px;
+    background: rgba(15, 23, 42, 0.52);
+    border: 1px solid rgba(56, 189, 248, 0.16);
+  }}
+  .t-row.has-ot {{
+    background: rgba(14, 38, 74, 0.72);
+    border-color: rgba(56, 189, 248, 0.42);
+  }}
+  .t-row.unassigned {{
+    background: rgba(69, 26, 3, 0.48);
+    border-color: rgba(245, 158, 11, 0.55);
+  }}
+  .t-name {{
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: 11px;
+    font-weight: 700;
+    color: #e2f1ff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .t-emo {{
+    font-size: 11.5px;
+    line-height: 1;
+    flex-shrink: 0;
+  }}
+  .t-ords {{
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 3px;
+    flex-shrink: 0;
+    max-width: 50%;
+  }}
+  .t-ot-pill {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 9.5px;
+    font-weight: 800;
+    padding: 1.5px 5.5px;
+    border-radius: 5px;
+    background: rgba(2, 132, 199, 0.28);
+    border: 1px solid rgba(56, 189, 248, 0.65);
+    color: #7dd3fc;
+    white-space: nowrap;
+  }}
+  .t-ot-pill.busy {{
+    background: rgba(239, 68, 68, 0.22);
+    border-color: rgba(239, 68, 68, 0.78);
+    color: #fca5a5;
+  }}
+  .t-ot-pill.warn {{
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.78);
+    color: #fde68a;
+  }}
+  .t-free {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #4ade80;
+    opacity: 0.85;
+    white-space: nowrap;
+  }}
+  .t-empty {{
+    font-size: 11px;
+    color: #94a3b8;
+    text-align: center;
+    padding: 6px 4px;
+  }}
 
   .m-label {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
@@ -5466,11 +5664,13 @@ def render_beta_hologram_hud(
   @media (max-width: 1020px) {{
     .pill.model-pill {{ display: none; }}
     .m-card {{ width: 164px; padding: 8px 10px; }}
+    .m-ml {{ width: 186px; padding: 7px 9px; }}
     .m-val {{ font-size: 20px; }}
     .p-card {{ width: 42vw; }}
   }}
   @media (max-width: 720px) {{
     .m-card {{ width: 138px; padding: 6px 8px; }}
+    .m-ml {{ width: 152px; padding: 6px 7px; }}
     .m-val {{ font-size: 16px; }}
     .hud-hint {{ display: none; }}
   }}
@@ -5510,6 +5710,7 @@ def render_beta_hologram_hud(
   <canvas id="hudCanvas" title="Haz clic en el núcleo para hablar con BETA o silenciarlo"></canvas>
 
   <div class="m-card m-tl" id="mc0"></div>
+  <div class="m-card m-ml" id="mcTech"></div>
   <div class="m-card m-tr" id="mc1"></div>
   <div class="m-card m-bl" id="mc2"></div>
   <div class="m-card m-br" id="mc3"></div>
@@ -5686,12 +5887,69 @@ def render_beta_hologram_hud(
   }}
   miniBar.innerHTML = miniHtml;
 
+  var techEl = document.getElementById("mcTech");
+  var techList = CFG.techOts || [];
+  var techAccent = "#38bdf8";
+  var totalOtsTech = 0;
+  var hasUnassigned = false;
+  for (var ti0 = 0; ti0 < techList.length; ti0++) {{
+    totalOtsTech += Number(techList[ti0].count || 0);
+    if (techList[ti0].sin_asignar && techList[ti0].count > 0) hasUnassigned = true;
+  }}
+  if (hasUnassigned) {{
+    techAccent = "#f59e0b";
+    techEl.style.borderColor = "rgba(245, 158, 11, 0.78)";
+  }} else if (totalOtsTech === 0) {{
+    techAccent = "#22c55e";
+    techEl.classList.add("ok");
+  }}
+  var techRowsHtml = "";
+  if (techList.length === 0) {{
+    techRowsHtml = '<div class="t-empty">Sin técnicos activos registrados</div>';
+  }} else {{
+    for (var ti = 0; ti < techList.length; ti++) {{
+      var tObj = techList[ti];
+      var tName = String(tObj.nombre || "");
+      var tOrds = tObj.ordenes || [];
+      var isUnas = !!tObj.sin_asignar;
+      var rowCls = isUnas ? "t-row unassigned" : (tOrds.length > 0 ? "t-row has-ot" : "t-row");
+      var emoTxt = isUnas ? "⚠️" : "👷";
+      var ordsHtml = "";
+      if (tOrds.length > 0) {{
+        var showMax = Math.min(tOrds.length, 3);
+        var pillCls = isUnas ? "t-ot-pill warn" : (tOrds.length >= 2 ? "t-ot-pill busy" : "t-ot-pill");
+        for (var oi = 0; oi < showMax; oi++) {{
+          ordsHtml += '<span class="' + pillCls + '">' + escHtml(tOrds[oi]) + '</span>';
+        }}
+        if (tOrds.length > showMax) {{
+          ordsHtml += '<span class="' + pillCls + '">+' + (tOrds.length - showMax) + '</span>';
+        }}
+      }} else {{
+        ordsHtml = '<span class="t-free">Libre</span>';
+      }}
+      var fullTip = tName + (tOrds.length > 0 ? (": " + tOrds.join(", ")) : ": Sin OTs abiertas");
+      techRowsHtml +=
+        '<div class="' + rowCls + '" title="' + escHtml(fullTip) + '">' +
+          '<span class="t-name"><span class="t-emo">' + emoTxt + '</span><span>' + escHtml(tName) + '</span></span>' +
+          '<span class="t-ords">' + ordsHtml + '</span>' +
+        '</div>';
+    }}
+  }}
+  var badgeTechTxt = totalOtsTech > 0 ? (totalOtsTech + (totalOtsTech === 1 ? " OT" : " OTs")) : "Al día";
+  techEl.innerHTML =
+    '<div class="t-head">' +
+      '<span class="m-label">👷 TÉCNICOS • OTs</span>' +
+      '<span class="t-count-badge">' + escHtml(badgeTechTxt) + '</span>' +
+    '</div>' +
+    '<div class="t-list">' + techRowsHtml + '</div>';
+
   var activeCardsEls = [];
   var hudView = CFG.hudView;
   var hasProjection = !!(hudView && ((hudView.tarjetas && hudView.tarjetas.length > 0) || hudView.resumen));
 
   if (hasProjection) {{
     for (var mb = 0; mb < 4; mb++) document.getElementById("mc" + mb).style.display = "none";
+    if (techEl) techEl.style.display = "none";
     miniBar.style.display = "flex";
     btnClear.style.display = "inline-block";
 
@@ -5727,6 +5985,9 @@ def render_beta_hologram_hud(
   }} else {{
     for (var ma = 0; ma < 4; ma++) {{
       activeCardsEls.push({{ el: document.getElementById("mc" + ma), side: (ma % 2 === 0 ? "left" : "right"), color: (metrics[ma] && metrics[ma].color) || "#38bdf8" }});
+    }}
+    if (techEl) {{
+      activeCardsEls.push({{ el: techEl, side: "left", color: techAccent }});
     }}
   }}
 
@@ -6923,6 +7184,7 @@ def render_beta_tab(
 
     hud_view_cur = st.session_state.get("beta_hud_active_view")
     menu_oculto_cur = bool(st.session_state.get("modo_pantalla_taller", False))
+    tecnicos_ots_hud = _compilar_ots_por_tecnico_hud(db, abiertos_j)
 
     render_beta_hologram_hud(
         nombre_usuario=str(user.get("name") or u_first),
@@ -6934,6 +7196,7 @@ def render_beta_tab(
         metricas_4=metricas_4_hud,
         hud_view=hud_view_cur,
         menu_oculto=menu_oculto_cur,
+        tecnicos_ots=tecnicos_ots_hud,
     )
 
     voz_activa = bool(st.session_state.get("beta_voz_out", True))
