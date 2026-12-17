@@ -31,10 +31,10 @@ import streamlit.components.v1 as components
 _RFID_GLOBAL_ENGINE_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.3") return;
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.4") return;
 
     // Limpiar versión anterior si existía en window.parent
-    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version !== "1.3") {
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version !== "1.4") {
         try {
             W.__ecRfidGlobalEngine.enabled = false;
             if (W.__ecRfidGlobalEngine.idleTimer) W.clearTimeout(W.__ecRfidGlobalEngine.idleTimer);
@@ -53,7 +53,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
     }
 
     var R = {
-        version: "1.3",
+        version: "1.4",
         enabled: false,
         awaitingToken: false,
         awaitingLabel: "",
@@ -171,33 +171,42 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                 return;
             }
             var winW = W.innerWidth || 1280;
-            var sbOpen = isSidebarVisibleDom();
-            var rightPos, bottomPos, padLeft, padRight;
-            var pw = Math.min(250, Math.max(150, Math.ceil(el.getBoundingClientRect().width || 168)));
+            var betaPill = D.getElementById("ec-beta-wake-pill");
+            var pw = Math.min(300, Math.max(145, Math.ceil(el.getBoundingClientRect().width || 168)));
+            var leftPos = 16;
+            var bottomPos = 16;
 
-            if (winW >= 920) {
-                // Escritorio: lado derecho, libre del botón flotante "< Manage app" (~150px)
-                rightPos = 166;
-                bottomPos = 14;
-                padRight = rightPos + pw + 14;
-                padLeft = sbOpen ? 16 : 178;
-            } else if (winW >= 540) {
-                // Vista compacta (ej. consola Manage app abierta a la derecha): lado derecho sin tapar ↑
-                rightPos = 12;
-                bottomPos = 12;
-                padRight = rightPos + pw + 12;
-                padLeft = 12;
-            } else {
-                // Móvil: encima de la barra inferior a la derecha
-                rightPos = 10;
-                bottomPos = 66;
-                padRight = 10;
-                padLeft = 10;
+            if (betaPill) {
+                var bRect = betaPill.getBoundingClientRect();
+                if (bRect.width > 10 && bRect.height > 10) {
+                    var nextLeft = Math.ceil(bRect.right) + 10;
+                    if (nextLeft + pw <= winW - 16) {
+                        leftPos = nextLeft;
+                        bottomPos = 16;
+                    } else {
+                        // En pantallas muy angostas, apilar justo encima de Beta Atento a la izquierda
+                        leftPos = 16;
+                        bottomPos = 60;
+                    }
+                }
             }
 
-            el.style.left = "auto";
-            el.style.right = rightPos + "px";
+            el.style.right = "auto";
+            el.style.left = leftPos + "px";
             el.style.bottom = bottomPos + "px";
+
+            // Calcular desplazamiento exacto sobre el área principal para que la barra de chat nunca se solape
+            var mainEl = D.querySelector('[data-testid="stMain"]') || D.querySelector('[data-testid="stBottom"]');
+            var mainLeft = mainEl ? Math.max(0, Math.floor(mainEl.getBoundingClientRect().left)) : 0;
+            var pillRight = leftPos + pw;
+            var padLeft;
+            if (bottomPos <= 32) {
+                var overlapLeft = Math.max(0, pillRight - mainLeft);
+                padLeft = overlapLeft > 0 ? (overlapLeft + 14) : 16;
+            } else {
+                padLeft = 14;
+            }
+            var padRight = (winW >= 920) ? 155 : 14;
 
             var stEl = D.getElementById("ec-rfid-bottom-pad-css");
             if (!stEl) {
@@ -206,7 +215,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                 (D.head || D.documentElement || D.body).appendChild(stEl);
             }
             var cssRule =
-                '[data-testid="stBottomBlockContainer"] {' +
+                'body [data-testid="stBottom"] [data-testid="stBottomBlockContainer"] {' +
                 '  padding-left: ' + padLeft + 'px !important;' +
                 '  padding-right: ' + padRight + 'px !important;' +
                 '}';
@@ -228,25 +237,27 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                 el = D.createElement("div");
                 el.id = "ec-rfid-global-pill";
                 el.style.cssText = [
-                    "position:fixed", "bottom:14px", "right:166px", "z-index:999998",
+                    "position:fixed", "bottom:16px", "left:156px", "z-index:999998",
                     "display:flex", "align-items:center", "gap:8px",
-                    "padding:7px 13px", "border-radius:999px",
-                    "font-family:Inter,system-ui,sans-serif", "font-size:11.5px", "font-weight:800",
+                    "padding:8px 14px", "border-radius:999px",
+                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
                     "color:#f8fafc", "background:linear-gradient(135deg,#0f294a,#0369a1)",
                     "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.34)",
+                    "backdrop-filter:blur(6px)",
                     "pointer-events:none", "user-select:none", "max-width:300px",
                     "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis",
-                    "transition:right 0.18s ease, bottom 0.18s ease"
+                    "transition:left 0.18s ease, bottom 0.18s ease"
                 ].join(";");
                 if (D.body) D.body.appendChild(el);
             }
             var dotCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
             var bdrCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
             el.style.borderColor = bdrCol;
-            el.style.opacity = (mode === "ready") ? "0.92" : "1.0";
-            el.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+            el.style.opacity = (mode === "ready") ? "0.94" : "1.0";
+            el.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
             R.layoutPill();
             W.setTimeout(R.layoutPill, 80);
+            W.setTimeout(R.layoutPill, 350);
         } catch (eB) {}
     };
 
@@ -467,7 +478,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.3'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.4'){"
         "var src=" + eng_lit + ";"
         "try{"
         "var old=D.getElementById('ec-rfid-global-engine-v1');"
@@ -477,7 +488,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "s.textContent=src;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eI){}"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.3'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.4'){"
         "try{(new W.Function(src))();}catch(eF){}"
         "}"
         "}"
