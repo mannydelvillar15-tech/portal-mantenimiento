@@ -301,122 +301,16 @@ def _dividir_texto_en_frases_voz(texto_limpio: str, max_chunk: int = 165) -> lis
 
 
 # ==============================================================================
-# 1B. MOTOR DE VOZ NEURAL ELEVENLABS (REST NATIVO) + ENGINE JS v2.2 (FFT EN VIVO)
+# 1B. MOTOR DE VOZ INTEGRADA SIN COSTOS (WEB SPEECH API) + ENGINE JS v2.3
 # ==============================================================================
-
-DEFAULT_ELEVENLABS_MODEL = "eleven_flash_v2_5"
-DEFAULT_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"  # Voz masculina formal de respaldo si no se indica Voice ID
-
-
-def _get_elevenlabs_config(jcfg: dict | None = None) -> dict:
-    """Obtiene la configuración de ElevenLabs desde st.secrets, entorno y overrides de sesión/config."""
-    jc = jcfg or {}
-    api_key = ""
-    voice_id = ""
-    model_id = ""
-    try:
-        api_key = str(st.secrets.get("ELEVENLABS_API_KEY", "") or "").strip()
-        voice_id = str(st.secrets.get("ELEVENLABS_VOICE_ID", "") or "").strip()
-        model_id = str(st.secrets.get("ELEVENLABS_MODEL_ID", "") or "").strip()
-    except Exception:
-        pass
-    if not api_key:
-        api_key = str(os.environ.get("ELEVENLABS_API_KEY", "") or "").strip()
-    if not voice_id:
-        voice_id = str(os.environ.get("ELEVENLABS_VOICE_ID", "") or "").strip()
-    if not model_id:
-        model_id = str(os.environ.get("ELEVENLABS_MODEL_ID", "") or "").strip()
-
-    # Ignorar placeholders literales si el usuario aún no pegó sus claves reales
-    if api_key.startswith("sk_tu_") or "tu_clave" in api_key.lower() or "tu_api_key" in api_key.lower():
-        api_key = ""
-    if "PEGA_AQUI" in voice_id.upper() or "TU_VOICE_ID" in voice_id.upper():
-        voice_id = ""
-
-    ss_vid = str(st.session_state.get("beta_el_voice_id_override") or jc.get("elevenlabs_voice_id") or "").strip()
-    ss_mid = str(st.session_state.get("beta_el_model_id_override") or jc.get("elevenlabs_model_id") or "").strip()
-    motor = str(st.session_state.get("beta_tts_motor") or jc.get("tts_motor") or "elevenlabs").strip().lower()
-
-    return {
-        "enabled": bool(api_key) and motor != "webspeech",
-        "api_key": api_key,
-        "voice_id": ss_vid or voice_id or DEFAULT_ELEVENLABS_VOICE_ID,
-        "model_id": ss_mid or model_id or DEFAULT_ELEVENLABS_MODEL,
-        "stability": float(jc.get("elevenlabs_stability", 0.48)),
-        "similarity_boost": float(jc.get("elevenlabs_similarity", 0.82)),
-        "motor": motor,
-    }
-
-
-def _sintetizar_elevenlabs_b64(texto_limpio: str, jcfg: dict | None = None, timeout: int = 18) -> tuple[str | None, str]:
-    """
-    Sintetiza audio MP3 con ElevenLabs vía REST (sin dependencias extra) y cachea los últimos
-    8 audios en session_state para que 'Repetir / Escuchar' no consuma créditos duplicados.
-    """
-    import hashlib
-
-    el_cfg = _get_elevenlabs_config(jcfg)
-    if not el_cfg["enabled"] or not texto_limpio:
-        return None, ""
-
-    cache_key = hashlib.md5(
-        f"{el_cfg['voice_id']}|{el_cfg['model_id']}|{texto_limpio}".encode("utf-8")
-    ).hexdigest()
-    cache = st.session_state.setdefault("beta_el_audio_cache", {})
-    if cache_key in cache:
-        return cache[cache_key], ""
-
-    url = (
-        f"https://api.elevenlabs.io/v1/text-to-speech/{el_cfg['voice_id']}"
-        "?output_format=mp3_44100_128&optimize_streaming_latency=2"
-    )
-    payload = {
-        "text": texto_limpio,
-        "model_id": el_cfg["model_id"],
-        "voice_settings": {
-            "stability": max(0.0, min(1.0, el_cfg["stability"])),
-            "similarity_boost": max(0.0, min(1.0, el_cfg["similarity_boost"])),
-            "style": 0.15,
-            "use_speaker_boost": True,
-        },
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "xi-api-key": el_cfg["api_key"],
-            "Content-Type": "application/json",
-            "Accept": "audio/mpeg",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            mp3_bytes = resp.read()
-        if not mp3_bytes:
-            return None, "ElevenLabs devolvió audio vacío."
-        b64_mp3 = base64.b64encode(mp3_bytes).decode("ascii")
-        if len(cache) >= 8:
-            cache.pop(next(iter(cache)), None)
-        cache[cache_key] = b64_mp3
-        return b64_mp3, ""
-    except urllib.error.HTTPError as he:
-        try:
-            err_txt = he.read().decode("utf-8", errors="ignore")[:220]
-        except Exception:
-            err_txt = str(he)
-        return None, f"ElevenLabs HTTP {he.code}: {err_txt}"
-    except Exception as ex:
-        return None, f"ElevenLabs error: {ex}"
-
 
 _BETA_ENGINE_V2_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.2") return;
+    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.3") return;
 
     var prev = W.__ecBetaEngine || W.__ecBetaWake;
-    if (prev && prev.version !== "2.2") {
+    if (prev && prev.version !== "2.3") {
         try {
             prev.enabled = false;
             if (prev.watchdog) W.clearInterval(prev.watchdog);
@@ -434,7 +328,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
     }
 
     var E = {
-        version: "2.2",
+        version: "2.3",
         enabled: false,
         wakeLabel: "Beta",
         strongRe: /\b(beta|veta)\b[,.:;!?\s-]*(.*)/i,
@@ -447,6 +341,8 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         speakingStartedAt: 0,
         speakingMaxUntil: 0,
         thinkingUntil: 0,
+        wordPulse: 0.0,
+        lastBoundaryAt: 0,
         speechRunId: "",
         speechKeepAlive: null,
         currentUtt: null,
@@ -463,11 +359,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         restartTimer: null,
         watchdog: null,
         audioCtx: null,
-        analyser: null,
-        freqData: null,
-        audioSource: null,
-        audioEl: null,
-        ttsEngine: "ELEVENLABS",
+        ttsEngine: "VOZ INTEGRADA",
         hudStatus: "EN LÍNEA • STANDBY",
         listenersAttached: false
     };
@@ -484,71 +376,53 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             if (E.audioCtx.state === "suspended") {
                 E.audioCtx.resume().catch(function() {});
             }
-            if (!E.analyser && E.audioCtx) {
-                E.analyser = E.audioCtx.createAnalyser();
-                E.analyser.fftSize = 128;
-                E.analyser.smoothingTimeConstant = 0.76;
-                E.analyser.connect(E.audioCtx.destination);
-                E.freqData = new Uint8Array(E.analyser.frequencyBinCount);
-            }
             return E.audioCtx;
         } catch (eA) {
             return null;
         }
     };
 
-    // Estado visual en tiempo real (60 FPS) consumido por el HUD 3D / Reactor
+    // Estado visual en tiempo real (60 FPS) sincronizado por eventos de sílaba/palabra (onboundary)
     E.getVisualState = function() {
         var now = Date.now();
         var mode = "idle";
         var level = 0.0;
         var bands = [];
-        var nBands = 24;
+        var nBands = 28;
 
         if (E.speaking) {
             mode = "speaking";
-            if (E.analyser && E.freqData && E.audioSource) {
-                try {
-                    E.analyser.getByteFrequencyData(E.freqData);
-                    var sum = 0;
-                    var step = Math.max(1, Math.floor(E.freqData.length / nBands));
-                    for (var i = 0; i < nBands; i++) {
-                        var v = (E.freqData[Math.min(E.freqData.length - 1, i * step)] || 0) / 255.0;
-                        bands.push(v);
-                        sum += v;
-                    }
-                    level = Math.min(1.0, (sum / nBands) * 1.9);
-                } catch (eAn) {}
+            var ageBoundary = now - (E.lastBoundaryAt || 0);
+            var pulseBoost = ageBoundary < 320 ? Math.max(0, 1.0 - ageBoundary / 320.0) : 0.0;
+            E.wordPulse = Math.max(pulseBoost, (E.wordPulse || 0) * 0.90);
+            var t = now * 0.012;
+            var env = 0.34 + 0.28 * Math.abs(Math.sin(t * 0.95)) + 0.18 * Math.abs(Math.sin(t * 2.4 + 1.1)) + E.wordPulse * 0.36;
+            env = Math.min(1.0, env);
+            for (var j = 0; j < nBands; j++) {
+                var shape = Math.sin((j / (nBands - 1)) * Math.PI);
+                var wave = 0.45 + 0.55 * Math.sin(t * 2.1 + j * 0.52);
+                bands.push(Math.min(1.0, env * (0.22 + 0.78 * shape) * (0.42 + 0.58 * wave)));
             }
-            if (bands.length === 0) {
-                var t = now * 0.011;
-                var env = 0.38 + 0.34 * Math.abs(Math.sin(t * 0.9)) + 0.22 * Math.abs(Math.sin(t * 2.3 + 1.1));
-                for (var j = 0; j < nBands; j++) {
-                    var shape = Math.sin((j / (nBands - 1)) * Math.PI);
-                    var wave = 0.5 + 0.5 * Math.sin(t * 1.9 + j * 0.55);
-                    bands.push(Math.min(1.0, env * (0.25 + 0.75 * shape) * (0.45 + 0.55 * wave)));
-                }
-                level = Math.min(1.0, env);
-            }
+            level = env;
         } else if (now < E.thinkingUntil) {
             mode = "thinking";
-            var tt = now * 0.008;
+            var tt = now * 0.009;
             for (var k = 0; k < nBands; k++) {
-                bands.push(0.18 + 0.25 * (0.5 + 0.5 * Math.sin(tt + k * 0.45)));
+                bands.push(0.18 + 0.28 * (0.5 + 0.5 * Math.sin(tt + k * 0.42)));
             }
-            level = 0.42;
+            level = 0.44;
         } else if (now < E.armedUntil) {
             mode = "armed";
-            var ta = now * 0.007;
+            var ta = now * 0.008;
             for (var m = 0; m < nBands; m++) {
-                bands.push(0.15 + 0.35 * (0.5 + 0.5 * Math.sin(ta * 1.4 + m * 0.35)));
+                bands.push(0.16 + 0.36 * (0.5 + 0.5 * Math.sin(ta * 1.45 + m * 0.34)));
             }
-            level = 0.48;
+            level = 0.50;
         } else if (E.enabled && E.running) {
             mode = "listening";
             var tl = now * 0.003;
             for (var l = 0; l < nBands; l++) {
-                bands.push(0.06 + 0.07 * (0.5 + 0.5 * Math.sin(tl + l * 0.3)));
+                bands.push(0.06 + 0.08 * (0.5 + 0.5 * Math.sin(tl + l * 0.28)));
             }
             level = 0.12;
         } else {
@@ -617,7 +491,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
     E.setPill = function(state, text) {
         try {
             if (state === "armed") E.hudStatus = "ESCUCHANDO COMANDO...";
-            else if (state === "sending") E.hudStatus = E.speaking ? ("VOZ ACTIVA • " + E.ttsEngine) : "PROCESANDO TELEMETRÍA...";
+            else if (state === "sending") E.hudStatus = E.speaking ? "VOZ ACTIVA • HABLANDO" : "PROCESANDO CONSULTA...";
             else if (state === "error") E.hudStatus = "MICRÓFONO REQUIERE PERMISO";
             else if (state === "listening") E.hudStatus = "EN LÍNEA • STANDBY";
 
@@ -687,7 +561,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.speakingMaxUntil = Date.now() + (maxMs || 45000);
         E.armedUntil = 0;
         E.pendingArmedInterim = "";
-        E.hudStatus = "HABLANDO • " + E.ttsEngine;
+        E.hudStatus = "VOZ ACTIVA • HABLANDO";
         if (E.enabled) {
             E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");
             if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(false);
@@ -698,7 +572,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         E.speaking = false;
         E.speakingStartedAt = 0;
         E.speakingMaxUntil = 0;
-        E.audioSource = null;
+        E.wordPulse = 0.0;
         E.hudStatus = "EN LÍNEA • STANDBY";
         if (!E.enabled) return;
         E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
@@ -709,20 +583,13 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         try {
             E.speechRunId = "stopped_" + String(Date.now());
             if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
-            if (E.audioSource) {
-                try { E.audioSource.onended = null; E.audioSource.stop(); E.audioSource.disconnect(); } catch (eA1) {}
-                E.audioSource = null;
-            }
-            if (E.audioEl) {
-                try { E.audioEl.pause(); E.audioEl.currentTime = 0; } catch (eA2) {}
-                E.audioEl = null;
-            }
             E.currentUtt = null;
             if (W.speechSynthesis) W.speechSynthesis.cancel();
         } catch (eSt) {}
         E.speaking = false;
         E.speakingStartedAt = 0;
         E.speakingMaxUntil = 0;
+        E.wordPulse = 0.0;
         E.hudStatus = "EN LÍNEA • STANDBY";
         if (resumeMic !== false && E.enabled) {
             E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
@@ -730,157 +597,119 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         }
     };
 
-    E._playElevenLabsB64 = function(b64Data, runId, onFallback) {
-        try {
-            var binStr = W.atob(b64Data);
-            var len = binStr.length;
-            var bytes = new Uint8Array(len);
-            for (var i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
-
-            var ctx = E.unlockAudio();
-            if (ctx && E.analyser) {
-                ctx.decodeAudioData(bytes.buffer.slice(0), function(audioBuf) {
-                    if (E.speechRunId !== runId) return;
-                    try {
-                        var src = ctx.createBufferSource();
-                        src.buffer = audioBuf;
-                        src.connect(E.analyser);
-                        E.audioSource = src;
-                        E.ttsEngine = "ELEVENLABS";
-                        E.pauseForSpeech(Math.max(8000, Math.ceil(audioBuf.duration * 1000) + 3500));
-                        src.onended = function() {
-                            if (E.speechRunId === runId) E.resumeAfterSpeech();
-                        };
-                        if (ctx.state === "suspended") {
-                            ctx.resume().then(function() {
-                                if (E.speechRunId === runId) src.start(0);
-                            }).catch(function() {
-                                E._playHtmlAudioFallback(b64Data, runId, onFallback);
-                            });
-                        } else {
-                            src.start(0);
-                        }
-                    } catch (ePlay) {
-                        E._playHtmlAudioFallback(b64Data, runId, onFallback);
-                    }
-                }, function() {
-                    E._playHtmlAudioFallback(b64Data, runId, onFallback);
-                });
-            } else {
-                E._playHtmlAudioFallback(b64Data, runId, onFallback);
-            }
-        } catch (eDec) {
-            if (onFallback) onFallback();
-        }
-    };
-
-    E._playHtmlAudioFallback = function(b64Data, runId, onFallback) {
-        try {
-            if (E.speechRunId !== runId) return;
-            var audio = new W.Audio("data:audio/mpeg;base64," + b64Data);
-            E.audioEl = audio;
-            E.ttsEngine = "ELEVENLABS";
-            E.pauseForSpeech(55000);
-            audio.onended = function() {
-                if (E.speechRunId === runId) { E.audioEl = null; E.resumeAfterSpeech(); }
-            };
-            audio.onerror = function() {
-                if (E.speechRunId === runId) { E.audioEl = null; if (onFallback) onFallback(); else E.resumeAfterSpeech(); }
-            };
-            var pr = audio.play();
-            if (pr && pr.catch) {
-                pr.catch(function() {
-                    if (E.speechRunId === runId) { E.audioEl = null; if (onFallback) onFallback(); else E.resumeAfterSpeech(); }
-                });
-            }
-        } catch (eH) {
-            if (onFallback) onFallback();
-        }
-    };
-
     E.speak = function(opts) {
         try {
-            if (!opts) return;
+            if (!opts || !opts.chunks || !opts.chunks.length) return;
             var nonce = String(opts.nonce || "");
             if (nonce && W.sessionStorage) {
                 if (W.sessionStorage.getItem("ec_beta_last_spoken") === nonce) return;
                 W.sessionStorage.setItem("ec_beta_last_spoken", nonce);
             }
+            var synth = W.speechSynthesis;
+            if (!synth) return;
 
-            E.stopSpeech(false);
-            var runId = String(Date.now()) + "_" + String(Math.random());
-            E.speechRunId = runId;
-
-            var delayMs = 40;
+            var delayMs = 60;
             if (opts.chime) {
-                delayMs = 210;
+                delayMs = 240;
                 E.playChime("reply");
             }
 
-            function runWebSpeechFallback() {
-                var chunks = opts.chunks || [];
-                if (!chunks.length || !W.speechSynthesis) { E.resumeAfterSpeech(); return; }
-                var synth = W.speechSynthesis;
-                var voicePref = String(opts.voicePref || "auto").toLowerCase();
-                var rate = Number(opts.rate || 1.02);
-                var pitch = Number(opts.pitch || 0.98);
-                E.ttsEngine = "WEB SPEECH";
+            var chunks = opts.chunks;
+            var voicePref = String(opts.voicePref || "auto").toLowerCase();
+            var rate = Number(opts.rate || 1.02);
+            var pitch = Number(opts.pitch || 0.98);
 
-                function pickVoice() {
-                    var voices = synth.getVoices() || [];
-                    var esVoices = voices.filter(function(v) { return v.lang && v.lang.toLowerCase().indexOf("es") === 0; });
-                    if (voicePref && voicePref !== "auto") {
-                        var exact = esVoices.find(function(v) { return (v.name || "").toLowerCase().indexOf(voicePref) !== -1; });
-                        if (exact) return exact;
-                    }
-                    return esVoices.find(function(v) {
-                        return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge/i.test(v.name || "");
-                    }) || esVoices[0] || null;
+            function pickVoice() {
+                var voices = synth.getVoices() || [];
+                var esVoices = voices.filter(function(v) {
+                    return v.lang && v.lang.toLowerCase().indexOf("es") === 0;
+                });
+                if (voicePref && voicePref !== "auto") {
+                    var exact = esVoices.find(function(v) {
+                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;
+                    }) || voices.find(function(v) {
+                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;
+                    });
+                    if (exact) return exact;
                 }
+                return esVoices.find(function(v) {
+                    return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge|paulina|monica/i.test(v.name || "");
+                }) || esVoices[0] || null;
+            }
 
-                var totalChars = chunks.join(" ").length;
-                var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));
-                E.pauseForSpeech(maxMs);
-                synth.cancel();
-                var selVoice = pickVoice();
-                var idx = 0, finished = false;
-
-                function finishAll() {
-                    if (finished) return;
-                    finished = true;
-                    E.currentUtt = null;
+            function startQueue() {
+                try {
                     if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
-                    if (E.speechRunId === runId) E.resumeAfterSpeech();
-                }
+                    var totalChars = chunks.join(" ").length;
+                    var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));
+                    E.ttsEngine = "VOZ INTEGRADA";
+                    E.pauseForSpeech(maxMs);
 
-                E.speechKeepAlive = W.setInterval(function() {
-                    try {
-                        if (E.speechRunId !== runId || finished) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; return; }
-                        if (synth.speaking && !synth.paused) { synth.pause(); synth.resume(); }
-                    } catch (eK) {}
-                }, 9000);
+                    synth.cancel();
+                    var runId = String(Date.now()) + "_" + String(Math.random());
+                    E.speechRunId = runId;
+                    var selVoice = pickVoice();
+                    var idx = 0, finished = false, startedAny = false;
 
-                function speakNext() {
-                    if (E.speechRunId !== runId || finished) return;
-                    if (idx >= chunks.length) { finishAll(); return; }
-                    var u = new W.SpeechSynthesisUtterance(chunks[idx]);
-                    E.currentUtt = u;
-                    u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";
-                    u.rate = rate; u.pitch = pitch; u.volume = 1.0;
-                    if (selVoice) u.voice = selVoice;
-                    u.onend = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
-                    u.onerror = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
-                    synth.speak(u);
+                    function finishAll() {
+                        if (finished) return;
+                        finished = true;
+                        E.currentUtt = null;
+                        if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
+                        if (E.speechRunId === runId) E.resumeAfterSpeech();
+                    }
+
+                    E.speechKeepAlive = W.setInterval(function() {
+                        try {
+                            if (E.speechRunId !== runId || finished) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; return; }
+                            if (synth.speaking && !synth.paused) { synth.pause(); synth.resume(); }
+                        } catch (eK) {}
+                    }, 9000);
+
+                    function speakNext() {
+                        if (E.speechRunId !== runId || finished) return;
+                        if (idx >= chunks.length) { finishAll(); return; }
+                        var UttCtor = W.SpeechSynthesisUtterance;
+                        if (!UttCtor) { finishAll(); return; }
+                        var u = new UttCtor(chunks[idx]);
+                        E.currentUtt = u;
+                        u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";
+                        u.rate = rate; u.pitch = pitch; u.volume = 1.0;
+                        if (selVoice) u.voice = selVoice;
+                        u.onstart = function() { startedAny = true; E.lastBoundaryAt = Date.now(); E.wordPulse = 1.0; };
+                        u.onboundary = function() { E.lastBoundaryAt = Date.now(); E.wordPulse = 1.0; };
+                        u.onend = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
+                        u.onerror = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
+                        synth.speak(u);
+                    }
+
+                    speakNext();
+
+                    W.setTimeout(function() {
+                        if (E.speechRunId === runId && !finished && !startedAny && !synth.speaking && !synth.pending) {
+                            finishAll();
+                        }
+                    }, 1400);
+
+                    W.setTimeout(function() {
+                        if (E.speechRunId === runId && !finished) {
+                            try { synth.cancel(); } catch (eC2) {}
+                            finishAll();
+                        }
+                    }, maxMs);
+                } catch (eQ) {
+                    E.resumeAfterSpeech();
                 }
-                speakNext();
             }
 
             W.setTimeout(function() {
-                if (E.speechRunId !== runId) return;
-                if (opts.audioB64) {
-                    E._playElevenLabsB64(opts.audioB64, runId, runWebSpeechFallback);
-                } else {
-                    runWebSpeechFallback();
+                var vNow = synth.getVoices() || [];
+                if (vNow.length > 0) startQueue();
+                else {
+                    var started = false;
+                    var onceStart = function() { if (started) return; started = true; startQueue(); };
+                    try { synth.onvoiceschanged = onceStart; } catch (eV) {}
+                    W.setTimeout(onceStart, 350);
                 }
             }, delayMs);
         } catch (eSp) {}
@@ -1083,8 +912,8 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         D.addEventListener("pointerdown", wakeOnGesture, { passive: true });
         D.addEventListener("keydown", wakeOnGesture, { passive: true });
 
-        if (!D.__ecBetaInstantStopV22) {
-            D.__ecBetaInstantStopV22 = true;
+        if (!D.__ecBetaInstantStopV23) {
+            D.__ecBetaInstantStopV23 = true;
             D.addEventListener("click", function(ev) {
                 var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
                 if (!btn) return;
@@ -1109,10 +938,9 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             if (!E.enabled) return;
             var now = Date.now();
             if (E.speaking) {
-                var isAudioBusy = !!(E.audioSource || (E.audioEl && !E.audioEl.paused));
                 var isSynthBusy = false;
                 try { isSynthBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eS) {}
-                if ((!isAudioBusy && !isSynthBusy && (now - E.speakingStartedAt > 1800)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {
+                if ((!isSynthBusy && (now - E.speakingStartedAt > 1600)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {
                     E.stopSpeech(true);
                 } else if (!E.running && !E.starting && !E.restartTimer && !D.hidden && !E.permissionBlocked) {
                     E.startRec(false);
@@ -1172,14 +1000,14 @@ _BETA_ENGINE_V2_JS = r"""(function() {
 
 
 def _emit_beta_engine_call_js(action_js: str) -> None:
-    """Inyecta (una sola vez) el motor persistente BETA v2.2 en window.parent y ejecuta `action_js`."""
+    """Inyecta (una sola vez) el motor persistente BETA v2.3 en window.parent y ejecuta `action_js`."""
     eng_lit = json.dumps(_BETA_ENGINE_V2_JS, ensure_ascii=False).replace("</", "<\\/")
     html_payload = (
         "<script>"
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.2'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.3'){"
         "var engineSrc=" + eng_lit + ";"
         "try{"
         "var oldTag=D.getElementById('ec-beta-engine-v2');"
@@ -1189,7 +1017,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "s.textContent=engineSrc;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eInj){}"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.2'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.3'){"
         "try{(new W.Function(engineSrc))();}catch(eFn){}"
         "}"
         "}"
@@ -1210,9 +1038,8 @@ def reproducir_voz_beta_js(
     forzar_completo: bool = False,
 ) -> None:
     """
-    Genera voz neural estilo J.A.R.V.I.S. con ElevenLabs (si está configurado en st.secrets)
-    y la reproduce a través de Web Audio API (AnalyserNode) para animar el HUD al ritmo exacto
-    de la voz. Si ElevenLabs no está disponible, usa Web Speech API automáticamente.
+    Reproduce un sutil tono futurista (Web Audio API) y lee la respuesta de BETA en español
+    sin costes externos mediante Web Speech API, enviando pulsos por palabra (onboundary) al HUD.
     """
     jc = jcfg or {}
     max_ch = int(jc.get("voz_max_chars") or 560)
@@ -1227,16 +1054,9 @@ def reproducir_voz_beta_js(
         return
     frases = _dividir_texto_en_frases_voz(texto_limpio, max_chunk=165)
 
-    audio_b64, el_err = _sintetizar_elevenlabs_b64(texto_limpio, jcfg=jc)
-    if el_err:
-        st.session_state["beta_last_el_error"] = el_err
-    else:
-        st.session_state.pop("beta_last_el_error", None)
-
     opts_js = json.dumps(
         {
             "nonce": str(nonce_id),
-            "audioB64": audio_b64 or "",
             "chunks": frases,
             "voicePref": voz_pref,
             "rate": round(rate_v, 2),
@@ -1249,7 +1069,7 @@ def reproducir_voz_beta_js(
 
 
 def detener_voz_beta_js(nonce_id: str) -> None:
-    """Detiene inmediatamente cualquier locución activa (ElevenLabs o Web Speech) en el navegador."""
+    """Detiene inmediatamente cualquier locución activa de BETA en el navegador."""
     nonce_js = json.dumps(str(nonce_id), ensure_ascii=False)
     _emit_beta_engine_call_js(f"var _n={nonce_js};E.stopSpeech(true);")
 
@@ -3815,6 +3635,99 @@ def _construir_system_instruction(
 
 
 
+def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = False) -> dict | None:
+    """
+    Detecta comandos explícitos de cambio de pestaña/sección en < 10 ms (tanto con API como en modo local),
+    por ejemplo: 've a inicio', 'abre monitorización en vivo', 'llévame al plan de mantenimiento',
+    'cambia a costos', 'activa modo taller', 'salir de beta'.
+    Evita falsos positivos con consultas de datos (ej. 'muéstrame los tickets urgentes').
+    """
+    import unicodedata as _ud_nav
+
+    raw = str(prompt_texto or "").strip()
+    if not raw or len(raw) > 85:
+        return None
+    norm = "".join(c for c in _ud_nav.normalize("NFD", raw.lower()) if _ud_nav.category(c) != "Mn")
+    norm = re.sub(r"[¿?¡!.,;:]+", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    # Controles de interfaz directos
+    if re.search(r"\b(activar?|pon(?:er)?|entrar?\s+a)\s+(?:el\s+)?modo\s+(?:pantalla\s+)?taller\b", norm):
+        return {
+            "ok": True,
+            "texto": "Activando el Modo Pantalla Taller.",
+            "modelo": "navegacion-directa",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "activar_taller"}},
+            "error": "",
+        }
+    if re.search(r"\b(desactivar?|quitar?|salir\s+del?)\s+(?:el\s+)?modo\s+(?:pantalla\s+)?taller\b", norm) or re.search(r"\bmostrar\s+(?:el\s+)?menu\b", norm):
+        return {
+            "ok": True,
+            "texto": "Mostrando el menú lateral y saliendo del Modo Pantalla Taller.",
+            "modelo": "navegacion-directa",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "desactivar_taller"}},
+            "error": "",
+        }
+    if re.search(r"\b(abrir?|abre|ir\s+a|ve\s+a)\s+(?:el\s+)?(?:centro\s+de\s+)?excel\b", norm):
+        if not is_admin:
+            return {
+                "ok": True,
+                "texto": "El Centro de Exportación Excel está reservado para Administradores.",
+                "modelo": "navegacion-directa",
+                "tools_usadas": ["navegar_o_controlar_portal"],
+                "pending_actions": {},
+                "error": "",
+            }
+        return {
+            "ok": True,
+            "texto": "Abriendo el Centro de Exportación Excel.",
+            "modelo": "navegacion-directa",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "abrir_excel"}},
+            "error": "",
+        }
+    if re.match(r"^(?:salir\s+de\s+beta|cerrar\s+beta|volver\s+al\s+inicio|regresar\s+al\s+inicio)$", norm):
+        return {
+            "ok": True,
+            "texto": "Volviendo a la Pantalla de Inicio.",
+            "modelo": "navegacion-directa",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "navegar", "destino": RUTAS_NAVEGACION_PORTAL["inicio"]}},
+            "error": "",
+        }
+
+    # Verbos claros de navegación hacia una pestaña o sección
+    m_nav = re.match(
+        r"^(?:por\s+favor\s+)?(?:ve|vete|ir|vamos|abre|abrir|llevame|llevarme|cambia|cambiar|pasa|pasar|entra|entrar|vuelve|volver|regresa|regresar|dirigete|irnos)\s+"
+        r"(?:a\s+la\s+pestana\s+(?:de\s+)?|a\s+la\s+seccion\s+(?:de\s+)?|al\s+modulo\s+(?:de\s+)?|a\s+la\s+|al\s+|a\s+|el\s+|la\s+)?(.+)$",
+        norm,
+    )
+    if not m_nav:
+        return None
+
+    cand = m_nav.group(1).strip()
+    # Si contiene intención de consulta/acción (ej. "abre un ticket para la caldera"), dejar que Gemini lo procese
+    if any(tok in cand.split() for tok in ("un", "una", "urgentes", "abiertos", "cerrados", "bajo", "falla", "para", "porque", "cuantos", "cuales")):
+        return None
+
+    sec_dest = _resolver_destino_navegacion(cand)
+    if not sec_dest:
+        return None
+
+    etq_limpia = re.sub(r"^[^\wÁÉÍÓÚáéíóúñÑ]+\s*", "", sec_dest).strip()
+    return {
+        "ok": True,
+        "texto": f"Cambiando a **{sec_dest}**.",
+        "modelo": "navegacion-directa",
+        "tools_usadas": ["navegar_o_controlar_portal"],
+        "pending_actions": {"nav": {"accion": "navegar", "destino": sec_dest}},
+        "error": "",
+        "texto_voz_corto": f"Abriendo {etq_limpia}.",
+    }
+
+
 def _intentar_comando_fichaje_directo(prompt_texto: str, db, cfg: dict, user: dict) -> dict | None:
     """
     Intercepta en < 10 ms comandos de voz/texto de fichaje de taller sin depender de la latencia de la API:
@@ -3911,11 +3824,14 @@ def ejecutar_turno_beta(
     Ejecuta un turno completo de conversación con BETA usando Gemini + Function Calling.
     Retorna {'ok': bool, 'texto': str, 'modelo': str, 'tools_usadas': list[str], 'error': str}.
     """
-    # Intercepción instantánea por voz/texto para fichaje RFID (confirmación pendiente o "entrada/salida de <Técnico>")
+    # Intercepción instantánea por voz/texto para fichaje RFID y navegación directa entre pestañas
     if prompt_texto and not audio_bytes:
         _fast_fch = _intentar_comando_fichaje_directo(prompt_texto, db=db, cfg=cfg, user=user)
         if _fast_fch is not None:
             return _fast_fch
+        _fast_nav = _intentar_comando_navegacion_directo(prompt_texto, is_admin=is_admin)
+        if _fast_nav is not None:
+            return _fast_nav
 
     api_key = _get_gemini_api_key()
     if not api_key:
@@ -4455,18 +4371,19 @@ def render_beta_hologram_hud(
     modelo_lbl: str,
     estado_badge: str,
     accent_hex: str,
-    el_activo: bool,
     metricas_4: list[dict],
+    ultimo_dialogo: str = "",
+    ultima_pregunta: str = "",
 ) -> None:
     """
-    HUD Holográfico interactivo estilo T.O.R.V.I.S. / J.A.R.V.I.S. a 60 FPS:
-      - Botón instantáneo (0 ms, guardado en localStorage) para alternar entre:
-          1) ESFERA 3D (partículas orbitales + haz holográfico inferior)
-          2) REACTOR (anillos concéntricos giratorios + espectro radial)
+    HUD Holográfico a pantalla grande (ocupando toda la ventana) estilo T.O.R.V.I.S. / J.A.R.V.I.S. a 60 FPS:
+      - Alternancia instantánea 0 ms entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.).
+      - Botón Pantalla Completa nativa del navegador para ocupar el 100% del monitor.
       - 4 tarjetas fijas de telemetría real de database.py alrededor del núcleo.
-      - Sincronizado por Web Audio API (AnalyserNode) con la voz real de ElevenLabs.
-      - Clic directo sobre el núcleo para hablar o silenciar a BETA.
+      - Subtítulo flotante con la última respuesta de BETA y onda vocal sin superposiciones.
+      - 100% gratis con la voz integrada del navegador (sin costos por créditos externos).
     """
+    resumen_hud = _limpiar_texto_para_voz(ultimo_dialogo, max_chars=240, solo_titular=False) if ultimo_dialogo else ""
     hud_cfg = {
         "user": nombre_usuario,
         "depto": depto_usuario,
@@ -4474,8 +4391,10 @@ def render_beta_hologram_hud(
         "model": modelo_lbl,
         "badge": estado_badge,
         "accent": accent_hex,
-        "ttsTag": "ELEVENLABS NEURAL" if el_activo else "WEB SPEECH",
+        "ttsTag": "VOZ INTEGRADA",
         "metrics": metricas_4[:4],
+        "lastReply": resumen_hud,
+        "lastPrompt": (ultima_pregunta or "").strip()[:110],
     }
     cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\\/")
 
@@ -4485,7 +4404,9 @@ def render_beta_hologram_hud(
 <meta charset="utf-8" />
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  body {{
+  html, body {{
+    width: 100%;
+    height: 100%;
     background: transparent;
     font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
     color: #e2f1ff;
@@ -4494,131 +4415,175 @@ def render_beta_hologram_hud(
   .hud-shell {{
     position: relative;
     width: 100%;
-    height: 416px;
+    height: 100%;
+    min-height: 620px;
     border-radius: 18px;
-    background: radial-gradient(circle at 50% 48%, #0a1f3d 0%, #061226 56%, #030914 100%);
-    border: 1.5px solid rgba(56, 189, 248, 0.42);
-    box-shadow: 0 14px 36px rgba(2, 12, 28, 0.55), inset 0 0 42px rgba(14, 165, 233, 0.12);
+    background: radial-gradient(circle at 50% 48%, #0b2447 0%, #061329 55%, #020814 100%);
+    border: 1.5px solid rgba(56, 189, 248, 0.45);
+    box-shadow: 0 18px 46px rgba(2, 12, 28, 0.6), inset 0 0 60px rgba(14, 165, 233, 0.14);
     overflow: hidden;
     user-select: none;
+  }}
+  .hud-shell:fullscreen {{
+    border-radius: 0;
+    border: none;
+    height: 100vh;
+    width: 100vw;
   }}
   .hud-grid-bg {{
     position: absolute; inset: 0; pointer-events: none;
     background-image:
-      linear-gradient(rgba(56,189,248,0.05) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(56,189,248,0.05) 1px, transparent 1px);
-    background-size: 32px 32px;
+      linear-gradient(rgba(56,189,248,0.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56,189,248,0.055) 1px, transparent 1px);
+    background-size: 36px 36px;
   }}
-  .corner {{ position: absolute; width: 18px; height: 18px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.8; }}
-  .c-tl {{ top: 10px; left: 10px; border-width: 2px 0 0 2px; border-radius: 4px 0 0 0; }}
-  .c-tr {{ top: 10px; right: 10px; border-width: 2px 2px 0 0; border-radius: 0 4px 0 0; }}
-  .c-bl {{ bottom: 10px; left: 10px; border-width: 0 0 2px 2px; border-radius: 0 0 0 4px; }}
-  .c-br {{ bottom: 10px; right: 10px; border-width: 0 2px 2px 0; border-radius: 0 0 4px 0; }}
+  .corner {{ position: absolute; width: 22px; height: 22px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.85; z-index: 6; }}
+  .c-tl {{ top: 10px; left: 10px; border-width: 2px 0 0 2px; border-radius: 5px 0 0 0; }}
+  .c-tr {{ top: 10px; right: 10px; border-width: 2px 2px 0 0; border-radius: 0 5px 0 0; }}
+  .c-bl {{ bottom: 10px; left: 10px; border-width: 0 0 2px 2px; border-radius: 0 0 0 5px; }}
+  .c-br {{ bottom: 10px; right: 10px; border-width: 0 2px 2px 0; border-radius: 0 0 5px 0; }}
 
+  /* Barra superior en una sola fila limpia */
   .hud-top {{
-    position: relative; z-index: 5;
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 12px 18px 8px 18px;
-    border-bottom: 1px solid rgba(56, 189, 248, 0.18);
-    background: linear-gradient(180deg, rgba(4, 15, 32, 0.88), rgba(4, 15, 32, 0.1));
+    position: relative; z-index: 6;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 13px 22px;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    background: linear-gradient(180deg, rgba(3, 13, 29, 0.92), rgba(3, 13, 29, 0.28));
   }}
-  .brand-row {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .brand-row {{ display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }}
   .brand-title {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 16px; font-weight: 900; letter-spacing: 4px; color: #ffffff;
-    text-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
+    font-size: 18px; font-weight: 900; letter-spacing: 5px; color: #ffffff;
+    text-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
+    flex-shrink: 0;
   }}
   .pill {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10px; font-weight: 800; letter-spacing: 0.6px;
-    padding: 3px 9px; border-radius: 999px;
-    background: rgba(15, 23, 42, 0.72);
+    font-size: 10px; font-weight: 800; letter-spacing: 0.5px;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(56, 189, 248, 0.55);
     color: #bae6fd;
+    white-space: nowrap;
+    flex-shrink: 0;
   }}
-  .controls-row {{ display: flex; align-items: center; gap: 8px; }}
+  .pill.model-pill {{ color: #7dd3fc; border-color: rgba(125, 211, 252, 0.38); }}
+  .controls-row {{ display: flex; align-items: center; gap: 8px; flex-shrink: 0; }}
   .mode-btn {{
     cursor: pointer;
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.4px;
     color: #e0f2fe;
-    background: linear-gradient(135deg, rgba(14, 116, 144, 0.45), rgba(2, 132, 199, 0.35));
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.48), rgba(2, 132, 199, 0.36));
     border: 1px solid #38bdf8;
     border-radius: 999px;
-    padding: 5px 12px;
+    padding: 6px 13px;
     transition: all 0.2s ease;
     box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+    white-space: nowrap;
   }}
   .mode-btn:hover {{
-    background: rgba(56, 189, 248, 0.32);
-    box-shadow: 0 0 18px rgba(56, 189, 248, 0.55);
+    background: rgba(56, 189, 248, 0.34);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.6);
     transform: translateY(-1px);
   }}
   .clock-box {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 12px; font-weight: 800; color: #7dd3fc;
-    background: rgba(2, 12, 27, 0.7);
-    border: 1px solid rgba(56, 189, 248, 0.3);
-    padding: 4px 10px; border-radius: 8px;
+    font-size: 13px; font-weight: 800; color: #7dd3fc;
+    background: rgba(2, 12, 27, 0.78);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    padding: 5px 11px; border-radius: 8px;
+    white-space: nowrap;
   }}
 
   #hudCanvas {{
     position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: pointer;
   }}
 
+  /* 4 Tarjetas fijas de telemetría real */
   .m-card {{
-    position: absolute; z-index: 4;
-    width: 196px; padding: 10px 12px;
-    border-radius: 10px;
-    background: rgba(6, 20, 42, 0.78);
-    border: 1px solid rgba(56, 189, 248, 0.42);
-    backdrop-filter: blur(6px);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    position: absolute; z-index: 5;
+    width: 224px; padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(5, 18, 39, 0.80);
+    border: 1px solid rgba(56, 189, 248, 0.44);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
     transition: border-color 0.25s ease, box-shadow 0.25s ease;
   }}
   .m-card.alert {{
-    border-color: rgba(239, 68, 68, 0.8);
-    box-shadow: 0 0 16px rgba(239, 68, 68, 0.28);
+    border-color: rgba(239, 68, 68, 0.85);
+    box-shadow: 0 0 20px rgba(239, 68, 68, 0.30);
   }}
   .m-card.ok {{
-    border-color: rgba(34, 197, 94, 0.65);
+    border-color: rgba(34, 197, 94, 0.68);
   }}
-  .m-tl {{ top: 76px; left: 22px; }}
-  .m-tr {{ top: 76px; right: 22px; text-align: right; }}
-  .m-bl {{ bottom: 68px; left: 22px; }}
-  .m-br {{ bottom: 68px; right: 22px; text-align: right; }}
+  .m-tl {{ top: 82px; left: 26px; }}
+  .m-tr {{ top: 82px; right: 26px; text-align: right; }}
+  .m-bl {{ bottom: 118px; left: 26px; }}
+  .m-br {{ bottom: 118px; right: 26px; text-align: right; }}
 
   .m-label {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10px; font-weight: 800; letter-spacing: 0.9px;
+    font-size: 10.5px; font-weight: 800; letter-spacing: 1px;
     color: #7dd3fc; text-transform: uppercase;
   }}
   .m-val {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 22px; font-weight: 900; color: #ffffff;
-    margin: 2px 0; line-height: 1.1;
+    font-size: 27px; font-weight: 900; color: #ffffff;
+    margin: 3px 0; line-height: 1.1;
   }}
-  .m-sub {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .m-sub {{ font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .m-bar-wrap {{
-    margin-top: 6px; height: 4px; width: 100%; border-radius: 99px;
-    background: rgba(148, 163, 184, 0.2); overflow: hidden;
+    margin-top: 8px; height: 4px; width: 100%; border-radius: 99px;
+    background: rgba(148, 163, 184, 0.22); overflow: hidden;
   }}
   .m-bar-fill {{ height: 100%; border-radius: 99px; transition: width 0.4s ease; }}
 
+  /* Franja flotante de respuesta en vivo de BETA */
+  .hud-caption-wrap {{
+    position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%);
+    z-index: 6; width: min(760px, calc(100% - 56px));
+    text-align: center; pointer-events: none;
+  }}
+  .hud-caption {{
+    display: inline-block;
+    max-width: 100%;
+    padding: 7px 16px;
+    border-radius: 12px;
+    background: rgba(4, 16, 36, 0.84);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    backdrop-filter: blur(6px);
+    font-size: 12.5px; line-height: 1.38; color: #e0f2fe;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }}
+  .hud-caption b {{ color: #38bdf8; }}
+
+  /* Pie inferior sin superposiciones */
   .hud-bottom {{
-    position: absolute; bottom: 12px; left: 18px; right: 18px; z-index: 5;
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    position: absolute; bottom: 12px; left: 22px; right: 22px; z-index: 6;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
     pointer-events: none;
+    border-top: 1px solid rgba(56, 189, 248, 0.14);
+    padding-top: 8px;
   }}
   .hud-state-txt {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
     font-size: 11px; font-weight: 800; letter-spacing: 1.2px; color: #38bdf8;
     text-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+    white-space: nowrap;
   }}
-  .hud-hint {{ font-size: 11px; color: #94a3b8; }}
+  .hud-hint {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 
+  @media (max-width: 980px) {{
+    .pill.model-pill {{ display: none; }}
+    .m-card {{ width: 175px; padding: 9px 11px; }}
+    .m-val {{ font-size: 21px; }}
+  }}
   @media (max-width: 720px) {{
-    .m-card {{ width: 145px; padding: 7px 9px; }}
+    .m-card {{ width: 142px; padding: 7px 9px; }}
     .m-val {{ font-size: 17px; }}
     .hud-hint {{ display: none; }}
   }}
@@ -4635,22 +4600,29 @@ def render_beta_hologram_hud(
       <span class="brand-title">B.E.T.A</span>
       <span class="pill" id="badgeEl"></span>
       <span class="pill" id="ttsEl"></span>
-      <span class="pill" id="modEl"></span>
+      <span class="pill model-pill" id="modEl"></span>
     </div>
     <div class="controls-row">
-      <button class="mode-btn" id="btnToggleMode" title="Alternar diseño visual entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">
-        ⚛️ Cambiar a REACTOR (J.A.R.V.I.S.)
+      <button class="mode-btn" id="btnToggleMode" title="Alternar entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">
+        ⚛️ Reactor (J.A.R.V.I.S.)
+      </button>
+      <button class="mode-btn" id="btnFullscreen" title="Expandir o salir de pantalla completa del monitor">
+        ⛶ Pantalla Completa
       </button>
       <div class="clock-box" id="hudClock">--:--:--</div>
     </div>
   </div>
 
-  <canvas id="hudCanvas" title="Haz clic en el núcleo para activar escucha por voz o silenciar a BETA"></canvas>
+  <canvas id="hudCanvas" title="Haz clic en el núcleo para hablar con BETA o silenciarlo"></canvas>
 
   <div class="m-card m-tl" id="mc0"></div>
   <div class="m-card m-tr" id="mc1"></div>
   <div class="m-card m-bl" id="mc2"></div>
   <div class="m-card m-br" id="mc3"></div>
+
+  <div class="hud-caption-wrap" id="captionWrap" style="display:none;">
+    <div class="hud-caption" id="captionText"></div>
+  </div>
 
   <div class="hud-bottom">
     <div class="hud-state-txt" id="hudStateTxt">● EN LÍNEA • STANDBY</div>
@@ -4673,9 +4645,18 @@ def render_beta_hologram_hud(
 
   document.getElementById("badgeEl").textContent = CFG.badge;
   document.getElementById("badgeEl").style.borderColor = CFG.accent;
-  document.getElementById("ttsEl").textContent = "🎙️ " + CFG.ttsTag;
+  document.getElementById("ttsEl").textContent = "🔊 " + CFG.ttsTag;
   document.getElementById("modEl").textContent = CFG.model;
-  document.getElementById("hudUserTxt").textContent = "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Clic en el núcleo para hablar/silenciar";
+  document.getElementById("hudUserTxt").textContent =
+    "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Di «Beta, ve a ...» para cambiar de pestaña o clic en el núcleo";
+
+  if (CFG.lastReply) {{
+    var cwEl = document.getElementById("captionWrap");
+    var ctEl = document.getElementById("captionText");
+    var prefix = CFG.lastPrompt ? ('<b>«' + escHtml(CFG.lastPrompt) + '»</b> — ') : '<b>BETA:</b> ';
+    ctEl.innerHTML = prefix + escHtml(CFG.lastReply);
+    cwEl.style.display = "block";
+  }}
 
   var metrics = CFG.metrics || [];
   for (var i = 0; i < 4; i++) {{
@@ -4702,6 +4683,7 @@ def render_beta_hologram_hud(
   updateClock();
   setInterval(updateClock, 1000);
 
+  // Alternar Esfera 3D <-> Reactor
   var STORAGE_KEY = "ec_beta_hud_visual_mode";
   var visualMode = "sphere";
   try {{
@@ -4711,11 +4693,9 @@ def render_beta_hologram_hud(
 
   var btnMode = document.getElementById("btnToggleMode");
   function syncModeButton() {{
-    if (visualMode === "sphere") {{
-      btnMode.textContent = "⚛️ Cambiar a REACTOR (J.A.R.V.I.S.)";
-    }} else {{
-      btnMode.textContent = "🌐 Cambiar a ESFERA 3D (T.O.R.V.I.S.)";
-    }}
+    btnMode.textContent = (visualMode === "sphere")
+      ? "⚛️ Reactor (J.A.R.V.I.S.)"
+      : "🌐 Esfera 3D (T.O.R.V.I.S.)";
   }}
   syncModeButton();
   btnMode.onclick = function(ev) {{
@@ -4725,15 +4705,37 @@ def render_beta_hologram_hud(
     syncModeButton();
   }};
 
+  // Botón Pantalla Completa nativa
+  var shellEl = document.getElementById("hudShell");
+  var btnFS = document.getElementById("btnFullscreen");
+  function syncFSBtn() {{
+    btnFS.textContent = document.fullscreenElement ? "✕ Salir Pantalla" : "⛶ Pantalla Completa";
+  }}
+  btnFS.onclick = function(ev) {{
+    ev.stopPropagation();
+    try {{
+      if (!document.fullscreenElement) {{
+        if (shellEl.requestFullscreen) shellEl.requestFullscreen();
+      }} else {{
+        if (document.exitFullscreen) document.exitFullscreen();
+      }}
+    }} catch (eFS) {{}}
+  }};
+  document.addEventListener("fullscreenchange", function() {{
+    syncFSBtn();
+    setTimeout(resize, 120);
+  }});
+
+  // Canvas 60 FPS adaptado dinámicamente al tamaño completo de la ventana
   var canvas = document.getElementById("hudCanvas");
   var ctx = canvas.getContext("2d");
   var dpr = Math.min(window.devicePixelRatio || 1, 2);
-  var cw = 900, ch = 416;
+  var cw = 1100, ch = 620;
 
   function resize() {{
     var rect = canvas.getBoundingClientRect();
-    cw = rect.width || 900;
-    ch = rect.height || 416;
+    cw = rect.width || 1100;
+    ch = rect.height || 620;
     canvas.width = Math.floor(cw * dpr);
     canvas.height = Math.floor(ch * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4749,7 +4751,8 @@ def render_beta_hologram_hud(
     }} catch (eClick) {{}}
   }};
 
-  var N_PTS = 230;
+  // Partículas Fibonacci para Esfera 3D estilo T.O.R.V.I.S.
+  var N_PTS = 290;
   var pts = [];
   var goldenAngle = Math.PI * (3 - Math.sqrt(5));
   for (var p = 0; p < N_PTS; p++) {{
@@ -4760,8 +4763,8 @@ def render_beta_hologram_hud(
       x: Math.cos(theta) * r,
       y: y,
       z: Math.sin(theta) * r,
-      size: 1.1 + (p % 3) * 0.55,
-      bandIdx: p % 24
+      size: 1.2 + (p % 3) * 0.65,
+      bandIdx: p % 28
     }});
   }}
 
@@ -4771,7 +4774,7 @@ def render_beta_hologram_hud(
         return W.__ecBetaEngine.getVisualState();
       }}
     }} catch (eG) {{}}
-    return {{ mode: "idle", level: 0.08, bands: new Array(24).fill(0.06), statusText: "EN LÍNEA • STANDBY", engine: CFG.ttsTag }};
+    return {{ mode: "idle", level: 0.08, bands: new Array(28).fill(0.06), statusText: "EN LÍNEA • STANDBY" }};
   }}
 
   function hexToRgb(hex) {{
@@ -4783,16 +4786,19 @@ def render_beta_hologram_hud(
   var rotY = 0, rotX = 0.22, smoothLevel = 0.08;
   var stateTxtEl = document.getElementById("hudStateTxt");
 
-  function drawConnectors(cx, cy, rgb) {{
-    if (cw < 650) return;
+  function drawConnectors(cx, cy, rgb, scaleR) {{
+    if (cw < 720) return;
+    var cardEdge = cw < 980 ? 205 : 252;
     var col = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.28)";
     ctx.strokeStyle = col;
-    ctx.lineWidth = 1.1;
+    ctx.lineWidth = 1.2;
+    var dx = scaleR * 1.18;
+    var dy = scaleR * 0.48;
     var targets = [
-      [220, 114, cx - 102, cy - 38],
-      [cw - 220, 114, cx + 102, cy - 38],
-      [220, ch - 104, cx - 102, cy + 38],
-      [cw - 220, ch - 104, cx + 102, cy + 38]
+      [cardEdge, 126, cx - dx, cy - dy],
+      [cw - cardEdge, 126, cx + dx, cy - dy],
+      [cardEdge, ch - 160, cx - dx, cy + dy],
+      [cw - cardEdge, ch - 160, cx + dx, cy + dy]
     ];
     for (var i = 0; i < targets.length; i++) {{
       var t = targets[i];
@@ -4802,54 +4808,54 @@ def render_beta_hologram_hud(
       ctx.lineTo(midX, t[1]);
       ctx.lineTo(t[2], t[3]);
       ctx.stroke();
-      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.85)";
+      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.88)";
       ctx.beginPath();
-      ctx.arc(t[2], t[3], 2.5, 0, Math.PI * 2);
+      ctx.arc(t[2], t[3], 3.0, 0, Math.PI * 2);
       ctx.fill();
     }}
   }}
 
   function drawBottomWave(cx, baseY, bands, rgb) {{
-    var n = bands.length || 24;
-    var barW = 4, gap = 3;
+    var n = bands.length || 28;
+    var barW = 5, gap = 3.5;
     var totalW = n * (barW + gap);
     var startX = cx - totalW / 2;
     for (var i = 0; i < n; i++) {{
       var v = bands[i] || 0.05;
-      var bh = Math.max(3, v * 30);
+      var bh = Math.max(4, v * 36);
       ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.35 + v * 0.65).toFixed(2) + ")";
       ctx.fillRect(startX + i * (barW + gap), baseY - bh * 0.5, barW, bh);
     }}
   }}
 
-  function drawSphereMode(cx, cy, st, rgb, tSec) {{
-    var R = 74 + smoothLevel * 22;
-    var baseY = cy + 106;
+  function drawSphereMode(cx, cy, st, rgb, tSec, scaleR) {{
+    var R = scaleR * 0.92 + smoothLevel * (scaleR * 0.24);
+    var baseY = cy + scaleR * 1.24;
 
     var coneGrad = ctx.createLinearGradient(cx, cy + 20, cx, baseY);
     coneGrad.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.02)");
-    coneGrad.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.20 + smoothLevel * 0.18).toFixed(2) + ")");
+    coneGrad.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.22 + smoothLevel * 0.20).toFixed(2) + ")");
     ctx.fillStyle = coneGrad;
     ctx.beginPath();
     ctx.moveTo(cx - R * 0.92, cy + 16);
     ctx.lineTo(cx + R * 0.92, cy + 16);
-    ctx.lineTo(cx + 52, baseY);
-    ctx.lineTo(cx - 52, baseY);
+    ctx.lineTo(cx + scaleR * 0.62, baseY);
+    ctx.lineTo(cx - scaleR * 0.62, baseY);
     ctx.closePath();
     ctx.fill();
 
     for (var e = 0; e < 3; e++) {{
-      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.55 - e * 0.16) + ")";
-      ctx.lineWidth = e === 0 ? 1.8 : 1.0;
+      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.58 - e * 0.16) + ")";
+      ctx.lineWidth = e === 0 ? 2.0 : 1.1;
       ctx.beginPath();
-      ctx.ellipse(cx, baseY, 54 + e * 18 + smoothLevel * 8, 9 + e * 4, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, baseY, scaleR * 0.64 + e * 22 + smoothLevel * 10, 11 + e * 4.5, 0, 0, Math.PI * 2);
       ctx.stroke();
     }}
 
-    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.45)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.46)";
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.ellipse(cx, cy, R * 1.38, R * 0.28, Math.sin(tSec * 0.4) * 0.08, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, R * 1.38, R * 0.26, Math.sin(tSec * 0.4) * 0.08, 0, Math.PI * 2);
     ctx.stroke();
 
     var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
@@ -4857,31 +4863,31 @@ def render_beta_hologram_hud(
     var projected = [];
     for (var i = 0; i < pts.length; i++) {{
       var pt = pts[i];
-      var bVal = (st.bands && st.bands[pt.bandIdx]) ? st.bands[pt.bandIdx] : 0.05;
-      var radScale = R * (1 + bVal * 0.34);
+      var bVal = (st.bands && st.bands[pt.bandIdx % st.bands.length]) ? st.bands[pt.bandIdx % st.bands.length] : 0.05;
+      var radScale = R * (1 + bVal * 0.32);
 
       var x1 = pt.x * cosY - pt.z * sinY;
       var z1 = pt.x * sinY + pt.z * cosY;
       var y2 = pt.y * cosX - z1 * sinX;
       var z2 = pt.y * sinX + z1 * cosX;
 
-      var depth = 300 / (300 - z2 * radScale);
+      var depth = 380 / (380 - z2 * radScale);
       projected.push({{
         sx: cx + x1 * radScale * depth,
         sy: cy + y2 * radScale * depth,
         z: z2,
-        r: pt.size * depth * (1 + bVal * 0.7),
+        r: pt.size * depth * (1 + bVal * 0.65),
         alpha: Math.max(0.18, Math.min(1.0, (z2 + 1.3) * 0.48 + bVal * 0.4))
       }});
     }}
     projected.sort(function(a, b) {{ return a.z - b.z; }});
 
-    var glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, R * 1.25);
-    glow.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.28 + smoothLevel * 0.35).toFixed(2) + ")");
+    var glow = ctx.createRadialGradient(cx, cy, 6, cx, cy, R * 1.28);
+    glow.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.30 + smoothLevel * 0.35).toFixed(2) + ")");
     glow.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.25, 0, Math.PI * 2);
+    ctx.arc(cx, cy, R * 1.28, 0, Math.PI * 2);
     ctx.fill();
 
     for (var j = 0; j < projected.length; j++) {{
@@ -4892,81 +4898,85 @@ def render_beta_hologram_hud(
       ctx.fill();
     }}
 
-    ctx.fillStyle = "rgba(224, 242, 254, 0.9)";
-    ctx.font = "900 12px 'JetBrains Mono', Consolas, monospace";
+    ctx.fillStyle = "rgba(224, 242, 254, 0.92)";
+    ctx.font = "900 14px 'JetBrains Mono', Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("B . E . T . A", cx, baseY + 28);
+    ctx.fillText("B . E . T . A", cx, baseY + 32);
   }}
 
-  function drawReactorMode(cx, cy, st, rgb, tSec) {{
+  function drawReactorMode(cx, cy, st, rgb, tSec, scaleR) {{
     var colFull = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
-    var boost = smoothLevel * 18;
+    var boost = smoothLevel * (scaleR * 0.22);
 
-    var radG = ctx.createRadialGradient(cx, cy, 8, cx, cy, 128 + boost);
-    radG.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.42 + smoothLevel * 0.38).toFixed(2) + ")");
+    var radG = ctx.createRadialGradient(cx, cy, 10, cx, cy, scaleR * 1.55 + boost);
+    radG.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.44 + smoothLevel * 0.38).toFixed(2) + ")");
     radG.addColorStop(0.55, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.10)");
     radG.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = radG;
     ctx.beginPath();
-    ctx.arc(cx, cy, 128 + boost, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 1.55 + boost, 0, Math.PI * 2);
     ctx.fill();
 
+    // Anillo exterior segmentado
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(tSec * (st.mode === "thinking" ? 1.8 : 0.35));
-    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.55)";
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.58)";
+    ctx.lineWidth = 2.8;
     for (var s = 0; s < 6; s++) {{
       var a0 = s * (Math.PI / 3) + 0.08;
       ctx.beginPath();
-      ctx.arc(0, 0, 102 + boost * 0.5, a0, a0 + 0.72);
+      ctx.arc(0, 0, scaleR * 1.24 + boost * 0.5, a0, a0 + 0.72);
       ctx.stroke();
     }}
     ctx.restore();
 
+    // Anillo medio contrarrotatorio
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-tSec * (st.mode === "speaking" ? 1.35 : 0.6));
-    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.85)";
-    ctx.lineWidth = 4.5;
-    ctx.setLineDash([18, 10, 6, 10]);
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.88)";
+    ctx.lineWidth = 5.5;
+    ctx.setLineDash([22, 12, 8, 12]);
     ctx.beginPath();
-    ctx.arc(0, 0, 80 + boost * 0.4, 0, Math.PI * 2);
+    ctx.arc(0, 0, scaleR * 0.96 + boost * 0.4, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
 
-    var nSp = 36;
-    var innerR = 54 + boost * 0.25;
+    // Espectro radial de 42 barras
+    var nSp = 42;
+    var innerR = scaleR * 0.64 + boost * 0.25;
     for (var b = 0; b < nSp; b++) {{
       var ang = (b / nSp) * Math.PI * 2 - Math.PI / 2;
       var val = (st.bands && st.bands[b % st.bands.length]) ? st.bands[b % st.bands.length] : 0.08;
-      var len = 6 + val * 34;
+      var len = 8 + val * (scaleR * 0.42);
       ctx.strokeStyle = "rgba(" + Math.min(255, rgb[0] + 60) + "," + Math.min(255, rgb[1] + 55) + "," + Math.min(255, rgb[2] + 40) + "," + (0.45 + val * 0.55).toFixed(2) + ")";
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 3.0;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(ang) * innerR, cy + Math.sin(ang) * innerR);
       ctx.lineTo(cx + Math.cos(ang) * (innerR + len), cy + Math.sin(ang) * (innerR + len));
       ctx.stroke();
     }}
 
+    // Anillo interior + Núcleo brillante
     ctx.strokeStyle = colFull;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
-    ctx.arc(cx, cy, 45 + boost * 0.2, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 0.54 + boost * 0.2, 0, Math.PI * 2);
     ctx.stroke();
 
-    var coreG = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34 + boost * 0.25);
+    var coreG = ctx.createRadialGradient(cx, cy, 3, cx, cy, scaleR * 0.42 + boost * 0.25);
     coreG.addColorStop(0, "#ffffff");
     coreG.addColorStop(0.45, colFull);
     coreG.addColorStop(1, "rgba(3, 105, 161, 0.2)");
     ctx.fillStyle = coreG;
     ctx.beginPath();
-    ctx.arc(cx, cy, 34 + boost * 0.25, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 0.42 + boost * 0.25, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = "#031124";
-    ctx.font = "900 11px 'JetBrains Mono', Consolas, monospace";
+    ctx.font = "900 14px 'JetBrains Mono', Consolas, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("BETA", cx, cy);
@@ -4984,20 +4994,24 @@ def render_beta_hologram_hud(
     else if (st.mode === "speaking") activeHex = "#38bdf8";
     var rgb = hexToRgb(activeHex);
 
-    var speedY = st.mode === "thinking" ? 0.036 : (st.mode === "speaking" ? 0.014 + smoothLevel * 0.025 : 0.007);
+    var speedY = st.mode === "thinking" ? 0.036 : (st.mode === "speaking" ? 0.015 + smoothLevel * 0.025 : 0.007);
     rotY += speedY;
 
     ctx.clearRect(0, 0, cw, ch);
     var cx = cw * 0.5;
-    var cy = ch * 0.52;
+    var cy = ch * 0.46;
+    var scaleR = Math.max(84, Math.min(138, Math.min(cw * 0.16, ch * 0.24)));
 
-    drawConnectors(cx, cy, rgb);
+    drawConnectors(cx, cy, rgb, scaleR);
     if (visualMode === "sphere") {{
-      drawSphereMode(cx, cy - 10, st, rgb, tSec);
+      drawSphereMode(cx, cy - 12, st, rgb, tSec, scaleR);
     }} else {{
-      drawReactorMode(cx, cy, st, rgb, tSec);
+      drawReactorMode(cx, cy, st, rgb, tSec, scaleR);
     }}
-    drawBottomWave(cx, ch - 26, st.bands || [], rgb);
+
+    // Onda vocal ubicada limpiamente encima de los subtítulos y del pie inferior
+    var waveY = CFG.lastReply ? (ch - 108) : (ch - 66);
+    drawBottomWave(cx, waveY, st.bands || [], rgb);
 
     stateTxtEl.style.color = activeHex;
     stateTxtEl.textContent = "● " + (st.statusText || "EN LÍNEA • STANDBY");
@@ -5010,7 +5024,7 @@ def render_beta_hologram_hud(
 </body>
 </html>"""
 
-    components.html(hud_html, height=424, scrolling=False)
+    components.html(hud_html, height=636, scrolling=False)
 
 
 def render_beta_home_strip(
@@ -5568,8 +5582,21 @@ def render_beta_tab(
     multi_sede_activo: bool = False,
     w_perm: dict | None = None,
 ) -> None:
-    """Renderiza la pestaña principal del asistente inteligente BETA (Fase 1)."""
+    """Renderiza la pestaña principal de BETA ocupando toda la ventana con HUD holográfico."""
     _inject_beta_css()
+    st.markdown("""
+    <style>
+        .main .block-container,
+        [data-testid="stAppViewBlockContainer"],
+        section.main > div.block-container {
+            max-width: 100% !important;
+            padding-top: 2.3rem !important;
+            padding-left: 1.1rem !important;
+            padding-right: 1.1rem !important;
+            padding-bottom: 1.5rem !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
     user = user or {}
     cfg = db.get_config()
     jcfg = db.get_beta_config(cfg)
@@ -5656,7 +5683,6 @@ def render_beta_tab(
     except Exception:
         iot_on_hud, iot_tot_hud = 0, 0
 
-    el_cfg_hud = _get_elevenlabs_config(jcfg)
     metricas_4_hud = [
         {
             "label": "OTs ABIERTAS",
@@ -5692,7 +5718,19 @@ def render_beta_tab(
         },
     ]
 
-    # --- HUD HOLOGRÁFICO DUAL (ESFERA 3D T.O.R.V.I.S. <-> REACTOR J.A.R.V.I.S.) ---
+    # Último intercambio para mostrarlo en la franja flotante del HUD
+    _msgs_hud = st.session_state.get("beta_messages") or []
+    _ult_resp_hud = ""
+    _ult_preg_hud = ""
+    for _mh in reversed(_msgs_hud):
+        if not _ult_resp_hud and _mh.get("role") == "assistant":
+            _ult_resp_hud = str(_mh.get("content") or "")
+        elif not _ult_preg_hud and _mh.get("role") == "user":
+            _ult_preg_hud = str(_mh.get("content") or "").replace("🎙️ BETA:", "").strip()
+        if _ult_resp_hud and _ult_preg_hud:
+            break
+
+    # --- HUD HOLOGRÁFICO DUAL A PANTALLA GRANDE (ESFERA 3D T.O.R.V.I.S. <-> REACTOR J.A.R.V.I.S.) ---
     render_beta_hologram_hud(
         nombre_usuario=str(user.get("name") or u_first),
         depto_usuario=str(user.get("departamento") or "Planta"),
@@ -5700,12 +5738,10 @@ def render_beta_tab(
         modelo_lbl=str(st.session_state.get("beta_last_model") or models_chain[0]),
         estado_badge=estado_badge,
         accent_hex=orb_accent,
-        el_activo=el_cfg_hud["enabled"],
         metricas_4=metricas_4_hud,
+        ultimo_dialogo=_ult_resp_hud,
+        ultima_pregunta=_ult_preg_hud,
     )
-
-    if is_admin and st.session_state.get("beta_last_el_error"):
-        st.caption(f"⚠️ ElevenLabs fallback a voz local: `{st.session_state['beta_last_el_error']}`")
 
     if is_admin:
         _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
@@ -5733,17 +5769,6 @@ def render_beta_tab(
     st.session_state.setdefault("beta_voz_out", True)
     st.session_state.setdefault("beta_messages", [])
     st.session_state.setdefault("beta_last_audio_sig", None)
-
-    st.session_state.setdefault("beta_tts_motor", "elevenlabs")
-    if _get_elevenlabs_config(jcfg)["api_key"]:
-        st.radio(
-            "Motor de voz",
-            ["elevenlabs", "webspeech"],
-            horizontal=True,
-            key="beta_tts_motor",
-            format_func=lambda x: "🎙️ ElevenLabs (Voz J.A.R.V.I.S. + Ondas FFT reales)" if x == "elevenlabs" else "🔊 Voz del Navegador (Sin consumo de créditos)",
-            label_visibility="collapsed",
-        )
 
     vc1, vc2, vc3, vc4 = st.columns([1.4, 1.0, 1.0, 1.0], vertical_alignment="center")
     voz_activa = vc1.checkbox(
@@ -6214,7 +6239,7 @@ def render_beta_tab(
         if res_j["ok"]:
             st.session_state["beta_last_model"] = res_j["modelo"]
             p_acts = res_j.get("pending_actions") or {}
-            _aplicar_pending_actions(p_acts)
+            nav_trig_tab = _aplicar_pending_actions(p_acts)
             st.session_state["beta_messages"].append({
                 "role": "assistant",
                 "content": res_j["texto"],
@@ -6225,10 +6250,12 @@ def render_beta_tab(
             })
             _persistir_par_mensajes(db, user, etq_usuario, res_j["texto"], res_j["modelo"], res_j["tools_usadas"], origen="chat")
             if voz_activa:
-                st.session_state["beta_speak_pending"] = {
-                    "texto": res_j["texto"],
-                    "nonce": f"jmsg_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}",
-                }
+                txt_voz_t = res_j.get("texto_voz_corto") or res_j["texto"]
+                nonce_t = f"jmsg_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}"
+                if nav_trig_tab:
+                    st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_t, "nonce": nonce_t}
+                else:
+                    st.session_state["beta_speak_pending"] = {"texto": txt_voz_t, "nonce": nonce_t}
         else:
             loc_ans, loc_tools = responder_consulta_local_sin_api(
                 prompt_final, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
@@ -6630,6 +6657,11 @@ def render_beta_global_overlay(
         jcfg=jcfg, tab_beta_key=tab_beta_key, api_conectada=api_conectada,
     )
 
+    # Reproducir anuncio breve de navegación pendiente (si vino desde chat/voz hacia otra pestaña)
+    nav_sp = st.session_state.pop("beta_nav_speak_pending", None)
+    if nav_sp and nav_sp.get("texto"):
+        reproducir_voz_beta_js(nav_sp["texto"], nav_sp["nonce"], con_chime=True, jcfg=jcfg)
+
     # Procesar nuevo comando recibido por voz ("TIMESTAMP||COMANDO")
     if activo and raw_bridge and "||" in raw_bridge:
         sig_w, cmd_txt = raw_bridge.split("||", 1)
@@ -6639,6 +6671,9 @@ def render_beta_global_overlay(
             st.session_state.setdefault("beta_messages", [])
             hist_prev = list(st.session_state["beta_messages"])
             st.session_state["beta_messages"].append({"role": "user", "content": f"🎙️ BETA: {cmd_txt}"})
+
+            estaba_en_beta = (st.session_state.get("seccion_activa") == tab_beta_key)
+            nav_trig = False
 
             if api_conectada:
                 with st.spinner(f"💠 BETA procesando comando de voz: «{cmd_txt}»..."):
@@ -6672,18 +6707,26 @@ def render_beta_global_overlay(
                         "relevo": p_acts.get("relevo"),
                     })
                     _persistir_par_mensajes(db, user, f"🎙️ BETA: {cmd_txt}", res_w["texto"], res_w["modelo"], res_w["tools_usadas"], origen="voz_global")
-                    st.session_state["beta_global_response"] = {
-                        "pregunta": cmd_txt,
-                        "respuesta": res_w["texto"],
-                        "tools": res_w["tools_usadas"],
-                        "modelo": res_w["modelo"],
-                        "chart": p_acts.get("chart"),
-                        "relevo": p_acts.get("relevo"),
-                        "nonce": f"gw_{sig_w}",
-                    }
-                    st.session_state["beta_global_speak_nonce"] = f"gw_{sig_w}"
+                    txt_voz_w = res_w.get("texto_voz_corto") or res_w["texto"]
                     if nav_trig:
+                        st.session_state.pop("beta_global_response", None)
+                        st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_w, "nonce": f"gw_nav_{sig_w}"}
                         st.rerun()
+                    else:
+                        st.session_state["beta_global_response"] = {
+                            "pregunta": cmd_txt,
+                            "respuesta": res_w["texto"],
+                            "tools": res_w["tools_usadas"],
+                            "modelo": res_w["modelo"],
+                            "chart": p_acts.get("chart"),
+                            "relevo": p_acts.get("relevo"),
+                            "nonce": f"gw_{sig_w}",
+                        }
+                        st.session_state["beta_global_speak_nonce"] = f"gw_{sig_w}"
+                        # Mostrar siempre la pantalla principal grande de BETA al conversar con él
+                        if not estaba_en_beta:
+                            st.session_state.seccion_activa = tab_beta_key
+                            st.rerun()
                 else:
                     loc_ans, loc_tools = responder_consulta_local_sin_api(
                         cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
@@ -6705,9 +6748,27 @@ def render_beta_global_overlay(
                         "nonce": f"gw_loc_{sig_w}",
                     }
                     st.session_state["beta_global_speak_nonce"] = f"gw_loc_{sig_w}"
+                    if not estaba_en_beta:
+                        st.session_state.seccion_activa = tab_beta_key
+                        st.rerun()
             else:
                 fast_fch_na = _intentar_comando_fichaje_directo(cmd_txt, db=db, cfg=cfg, user=user)
-                if fast_fch_na is not None:
+                fast_nav_na = None if fast_fch_na is not None else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin)
+                if fast_nav_na is not None:
+                    nav_trig = _aplicar_pending_actions(fast_nav_na.get("pending_actions") or {})
+                    st.session_state["beta_messages"].append({
+                        "role": "assistant",
+                        "content": fast_nav_na["texto"],
+                        "tools": fast_nav_na["tools_usadas"],
+                        "modelo": fast_nav_na["modelo"],
+                    })
+                    st.session_state.pop("beta_global_response", None)
+                    st.session_state["beta_nav_speak_pending"] = {
+                        "texto": fast_nav_na.get("texto_voz_corto") or fast_nav_na["texto"],
+                        "nonce": f"gw_nav_{sig_w}",
+                    }
+                    st.rerun()
+                elif fast_fch_na is not None:
                     loc_ans = fast_fch_na["texto"]
                     loc_tools = fast_fch_na["tools_usadas"]
                     loc_mod = fast_fch_na["modelo"]
@@ -6716,6 +6777,12 @@ def render_beta_global_overlay(
                         cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
                     )
                     loc_mod = "Motor Local BD"
+                st.session_state["beta_messages"].append({
+                    "role": "assistant",
+                    "content": loc_ans,
+                    "tools": loc_tools,
+                    "modelo": loc_mod,
+                })
                 st.session_state["beta_global_response"] = {
                     "pregunta": cmd_txt,
                     "respuesta": loc_ans,
@@ -6724,6 +6791,9 @@ def render_beta_global_overlay(
                     "nonce": f"gw_loc_{sig_w}",
                 }
                 st.session_state["beta_global_speak_nonce"] = f"gw_loc_{sig_w}"
+                if not estaba_en_beta:
+                    st.session_state.seccion_activa = tab_beta_key
+                    st.rerun()
 
     # Reproducir voz global si está pendiente
     g_resp = st.session_state.get("beta_global_response")
