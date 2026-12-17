@@ -300,18 +300,886 @@ def _dividir_texto_en_frases_voz(texto_limpio: str, max_chunk: int = 165) -> lis
     return chunks or [texto_limpio]
 
 
-_BETA_ENGINE_V2_JS = '(function() {\n    var W = window;\n    var D = W.document;\n    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.1") return;\n\n    // Limpiar cualquier instancia previa (v1 o v2.0) para evitar conflictos de micrófono\n    var prev = W.__ecBetaEngine || W.__ecBetaWake;\n    if (prev && prev.version !== "2.1") {\n        try {\n            prev.enabled = false;\n            if (prev.watchdog) W.clearInterval(prev.watchdog);\n            if (prev.speechKeepAlive) W.clearInterval(prev.speechKeepAlive);\n            if (prev.rec) {\n                prev.rec.onstart = null;\n                prev.rec.onresult = null;\n                prev.rec.onerror = null;\n                prev.rec.onend = null;\n                prev.rec.stop();\n            }\n        } catch (eOld) {}\n    }\n\n    var E = {\n        version: "2.1",\n        enabled: false,\n        wakeLabel: "Beta",\n        strongRe: /\\b(beta|veta)\\b[,.:;!?\\s-]*(.*)/i,\n        fuzzyRe: null,\n        // Palabras de parada seguras (evita "para" suelto para que BETA no se auto-silencie)\n        stopRe: /\\b(silenciar|silencio|detente|detener|callate|calla|basta|stop|para\\s+ya|beta\\s+para|veta\\s+para)\\b/i,\n        rec: null,\n        running: false,\n        starting: false,\n        speaking: false,\n        speakingStartedAt: 0,\n        speakingMaxUntil: 0,\n        speechRunId: "",\n        speechKeepAlive: null,\n        currentUtt: null,\n        armedUntil: 0,\n        pendingArmedInterim: "",\n        lastSentAt: 0,\n        lastSentText: "",\n        lastStopAt: 0,\n        lastChimeAt: 0,\n        lastResultAt: 0,\n        sessionStartedAt: 0,\n        consecutiveErrors: 0,\n        permissionBlocked: false,\n        ignoreNextOnEnd: false,\n        restartTimer: null,\n        watchdog: null,\n        audioCtx: null,\n        listenersAttached: false\n    };\n\n    function normText(t) {\n        return (t || "").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").trim();\n    }\n\n    E.unlockAudio = function() {\n        try {\n            var AudioCtx = W.AudioContext || W.webkitAudioContext;\n            if (!AudioCtx) return null;\n            if (!E.audioCtx) E.audioCtx = new AudioCtx();\n            if (E.audioCtx.state === "suspended") {\n                E.audioCtx.resume().catch(function() {});\n            }\n            return E.audioCtx;\n        } catch (eA) {\n            return null;\n        }\n    };\n\n    E.playChime = function(kind) {\n        try {\n            var ctx = E.unlockAudio();\n            if (!ctx) return;\n            var now = ctx.currentTime;\n            var notes;\n            if (kind === "wake") {\n                notes = [\n                    { d: 0.00, f: 659.25, dur: 0.11, g: 0.18 },\n                    { d: 0.10, f: 987.77, dur: 0.16, g: 0.20 }\n                ];\n            } else if (kind === "send") {\n                notes = [\n                    { d: 0.00, f: 880.00, dur: 0.09, g: 0.13 }\n                ];\n            } else {\n                notes = [\n                    { d: 0.00, f: 523.25, dur: 0.11, g: 0.10 },\n                    { d: 0.09, f: 783.99, dur: 0.14, g: 0.12 }\n                ];\n            }\n            for (var i = 0; i < notes.length; i++) {\n                var n = notes[i];\n                var osc = ctx.createOscillator();\n                var gain = ctx.createGain();\n                osc.type = "sine";\n                osc.frequency.setValueAtTime(n.f, now + n.d);\n                gain.gain.setValueAtTime(n.g, now + n.d);\n                gain.gain.exponentialRampToValueAtTime(0.001, now + n.d + n.dur);\n                osc.connect(gain);\n                gain.connect(ctx.destination);\n                osc.start(now + n.d);\n                osc.stop(now + n.d + n.dur + 0.02);\n            }\n        } catch (eC) {}\n    };\n\n    E.setPill = function(state, text) {\n        try {\n            var pill = D.getElementById("ec-beta-wake-pill");\n            if (!E.enabled) {\n                if (pill) pill.remove();\n                return;\n            }\n            if (!pill) {\n                pill = D.createElement("div");\n                pill.id = "ec-beta-wake-pill";\n                pill.title = "Haz clic para hablar con BETA al instante (o silenciarlo si está hablando)";\n                pill.style.cssText = [\n                    "position:fixed", "bottom:16px", "left:16px", "z-index:999999",\n                    "display:flex", "align-items:center", "gap:8px",\n                    "padding:8px 15px", "border-radius:999px",\n                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",\n                    "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",\n                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",\n                    "backdrop-filter:blur(6px)", "transition:all 0.2s ease",\n                    "pointer-events:auto", "cursor:pointer", "user-select:none",\n                    "max-width:360px", "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"\n                ].join(";");\n                pill.onclick = function() {\n                    if (!E.enabled) return;\n                    E.unlockAudio();\n                    E.permissionBlocked = false;\n                    if (E.speaking) {\n                        E.lastStopAt = Date.now();\n                        E.stopSpeech(true);\n                        E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");\n                        return;\n                    }\n                    E.armedUntil = Date.now() + 14000;\n                    E.pendingArmedInterim = "";\n                    E.playChime("wake");\n                    E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                    if (!E.running) {\n                        E.startRec(true);\n                    }\n                };\n                if (D.body) D.body.appendChild(pill);\n            }\n            var dotCol = "#38bdf8";\n            var borderCol = "#38bdf8";\n            if (state === "armed") { dotCol = "#22c55e"; borderCol = "#22c55e"; }\n            else if (state === "sending") { dotCol = "#f59e0b"; borderCol = "#f59e0b"; }\n            else if (state === "error") { dotCol = "#ef4444"; borderCol = "#ef4444"; }\n            pill.style.borderColor = borderCol;\n            pill.innerHTML = \'<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:\' + dotCol + \';box-shadow:0 0 8px \' + dotCol + \';display:inline-block;"></span><span>\' + text + \'</span>\';\n        } catch (eP) {}\n    };\n\n    E.clearRestartTimer = function() {\n        if (E.restartTimer) {\n            W.clearTimeout(E.restartTimer);\n            E.restartTimer = null;\n        }\n    };\n\n    E.scheduleRestart = function(delayMs) {\n        E.clearRestartTimer();\n        if (!E.enabled || E.permissionBlocked) return;\n        E.restartTimer = W.setTimeout(function() {\n            E.restartTimer = null;\n            if (E.enabled && !E.running && !E.permissionBlocked) {\n                E.startRec(true);\n            }\n        }, delayMs);\n    };\n\n    E.stopRecOnly = function(ignoreEnd) {\n        E.clearRestartTimer();\n        E.running = false;\n        E.starting = false;\n        if (E.rec) {\n            var old = E.rec;\n            E.rec = null;\n            if (ignoreEnd) {\n                old.onstart = null;\n                old.onresult = null;\n                old.onerror = null;\n                old.onend = null;\n            }\n            try { old.stop(); } catch (eS1) {\n                try { old.abort(); } catch (eS2) {}\n            }\n        }\n    };\n\n    // Mantener el micrófono activo en modo solo-parada mientras BETA habla para detectar "silenciar" / "detente"\n    E.pauseForSpeech = function(maxMs) {\n        E.speaking = true;\n        E.speakingStartedAt = Date.now();\n        E.speakingMaxUntil = Date.now() + (maxMs || 25000);\n        E.armedUntil = 0;\n        E.pendingArmedInterim = "";\n        if (E.enabled) {\n            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");\n            if (!E.running && !E.starting && !E.permissionBlocked) {\n                E.startRec(false);\n            }\n        }\n    };\n\n    E.resumeAfterSpeech = function() {\n        E.speaking = false;\n        E.speakingStartedAt = 0;\n        E.speakingMaxUntil = 0;\n        if (!E.enabled) return;\n        E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n        if (!E.running && !E.starting && !E.permissionBlocked) {\n            E.scheduleRestart(250);\n        }\n    };\n\n    E.stopSpeech = function(resumeMic) {\n        try {\n            E.speechRunId = "stopped_" + String(Date.now());\n            if (E.speechKeepAlive) {\n                W.clearInterval(E.speechKeepAlive);\n                E.speechKeepAlive = null;\n            }\n            E.currentUtt = null;\n            if (W.speechSynthesis) W.speechSynthesis.cancel();\n        } catch (eSt) {}\n        E.speaking = false;\n        E.speakingStartedAt = 0;\n        E.speakingMaxUntil = 0;\n        if (resumeMic !== false && E.enabled) {\n            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            if (!E.running && !E.starting && !E.permissionBlocked) {\n                E.scheduleRestart(200);\n            }\n        }\n    };\n\n    E.speak = function(opts) {\n        try {\n            if (!opts || !opts.chunks || !opts.chunks.length) return;\n            var nonce = String(opts.nonce || "");\n            if (nonce && W.sessionStorage) {\n                if (W.sessionStorage.getItem("ec_beta_last_spoken") === nonce) return;\n                W.sessionStorage.setItem("ec_beta_last_spoken", nonce);\n            }\n            var synth = W.speechSynthesis;\n            if (!synth) return;\n\n            var delayMs = 60;\n            if (opts.chime) {\n                delayMs = 250;\n                E.playChime("reply");\n            }\n\n            var chunks = opts.chunks;\n            var voicePref = String(opts.voicePref || "auto").toLowerCase();\n            var rate = Number(opts.rate || 1.02);\n            var pitch = Number(opts.pitch || 0.98);\n\n            function pickVoice() {\n                var voices = synth.getVoices() || [];\n                var esVoices = voices.filter(function(v) {\n                    return v.lang && v.lang.toLowerCase().indexOf("es") === 0;\n                });\n                if (voicePref && voicePref !== "auto") {\n                    var exact = esVoices.find(function(v) {\n                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;\n                    }) || voices.find(function(v) {\n                        return (v.name || "").toLowerCase().indexOf(voicePref) !== -1;\n                    });\n                    if (exact) return exact;\n                }\n                return esVoices.find(function(v) {\n                    return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge|paulina|monica/i.test(v.name || "");\n                }) || esVoices[0] || null;\n            }\n\n            function startQueue() {\n                try {\n                    if (E.speechKeepAlive) {\n                        W.clearInterval(E.speechKeepAlive);\n                        E.speechKeepAlive = null;\n                    }\n                    var totalChars = chunks.join(" ").length;\n                    var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));\n                    E.pauseForSpeech(maxMs);\n\n                    synth.cancel();\n                    var runId = String(Date.now()) + "_" + String(Math.random());\n                    E.speechRunId = runId;\n                    var selVoice = pickVoice();\n                    var idx = 0;\n                    var finished = false;\n                    var startedAny = false;\n\n                    function finishAll() {\n                        if (finished) return;\n                        finished = true;\n                        E.currentUtt = null;\n                        if (E.speechKeepAlive) {\n                            W.clearInterval(E.speechKeepAlive);\n                            E.speechKeepAlive = null;\n                        }\n                        if (E.speechRunId === runId) {\n                            E.resumeAfterSpeech();\n                        }\n                    }\n\n                    E.speechKeepAlive = W.setInterval(function() {\n                        try {\n                            if (E.speechRunId !== runId || finished) {\n                                W.clearInterval(E.speechKeepAlive);\n                                E.speechKeepAlive = null;\n                                return;\n                            }\n                            if (synth.speaking && !synth.paused) {\n                                synth.pause();\n                                synth.resume();\n                            }\n                        } catch (eK) {}\n                    }, 9000);\n\n                    function speakNext() {\n                        if (E.speechRunId !== runId || finished) return;\n                        if (idx >= chunks.length) {\n                            finishAll();\n                            return;\n                        }\n                        var UttCtor = W.SpeechSynthesisUtterance;\n                        if (!UttCtor) { finishAll(); return; }\n                        var u = new UttCtor(chunks[idx]);\n                        E.currentUtt = u;\n                        u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";\n                        u.rate = rate;\n                        u.pitch = pitch;\n                        u.volume = 1.0;\n                        if (selVoice) u.voice = selVoice;\n                        u.onstart = function() { startedAny = true; };\n                        u.onend = function() {\n                            if (E.speechRunId !== runId) return;\n                            idx += 1;\n                            speakNext();\n                        };\n                        u.onerror = function() {\n                            if (E.speechRunId !== runId) return;\n                            idx += 1;\n                            speakNext();\n                        };\n                        synth.speak(u);\n                    }\n\n                    speakNext();\n\n                    W.setTimeout(function() {\n                        if (E.speechRunId === runId && !finished && !startedAny && !synth.speaking && !synth.pending) {\n                            finishAll();\n                        }\n                    }, 1200);\n\n                    W.setTimeout(function() {\n                        if (E.speechRunId === runId && !finished) {\n                            try { synth.cancel(); } catch (eC2) {}\n                            finishAll();\n                        }\n                    }, maxMs);\n                } catch (eQ) {\n                    E.resumeAfterSpeech();\n                }\n            }\n\n            W.setTimeout(function() {\n                var vNow = synth.getVoices() || [];\n                if (vNow.length > 0) {\n                    startQueue();\n                } else {\n                    var started = false;\n                    var onceStart = function() {\n                        if (started) return;\n                        started = true;\n                        startQueue();\n                    };\n                    try { synth.onvoiceschanged = onceStart; } catch (eV) {}\n                    W.setTimeout(onceStart, 350);\n                }\n            }, delayMs);\n        } catch (eSp) {}\n    };\n\n    E.findStopMatch = function(resItem) {\n        if (!E.stopRe) return null;\n        for (var a = 0; a < resItem.length; a++) {\n            var raw = (resItem[a].transcript || "").trim();\n            if (!raw) continue;\n            var norm = normText(raw);\n            if (E.stopRe.test(norm)) {\n                return norm;\n            }\n        }\n        return null;\n    };\n\n    E.findWakeMatch = function(resItem) {\n        for (var a = 0; a < resItem.length; a++) {\n            var raw = (resItem[a].transcript || "").trim();\n            if (!raw) continue;\n            var norm = normText(raw);\n            var m = norm.match(E.strongRe);\n            if (!m && E.fuzzyRe) {\n                m = norm.match(E.fuzzyRe);\n            }\n            if (m) {\n                var after = (m[2] || "").replace(/^[,.:;!?\\s-]+/, "").trim();\n                return { raw: raw, after: after };\n            }\n        }\n        return null;\n    };\n\n    E.dispatchToStreamlit = function(cmdText) {\n        var clean = (cmdText || "").replace(/^[,.:;!?\\s-]+/, "").trim();\n        if (clean.length < 2) return;\n        var now = Date.now();\n        if (clean.toLowerCase() === E.lastSentText && (now - E.lastSentAt) < 3500) return;\n\n        E.armedUntil = 0;\n        E.pendingArmedInterim = "";\n        E.lastSentAt = now;\n        E.lastSentText = clean.toLowerCase();\n        E.playChime("send");\n        E.setPill("sending", "⏳ " + E.wakeLabel + ": Procesando...");\n\n        var payload = String(now) + "||" + clean;\n\n        function trySend(attempt) {\n            var inp = D.querySelector(\'.st-key-beta_global_wake_bridge input\') || D.querySelector(\'input[aria-label="beta_wake_bridge"]\');\n            if (!inp) {\n                if (attempt < 4) {\n                    W.setTimeout(function() { trySend(attempt + 1); }, 350);\n                } else if (E.enabled && !E.speaking) {\n                    E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                }\n                return;\n            }\n            try {\n                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;\n                if (inp._valueTracker) {\n                    inp._valueTracker.setValue("__beta_prev_" + String(now) + "_" + String(attempt));\n                }\n                nativeSetter.call(inp, payload);\n                inp.dispatchEvent(new W.Event("input", { bubbles: true }));\n                W.setTimeout(function() {\n                    try {\n                        inp.dispatchEvent(new W.KeyboardEvent("keydown", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.KeyboardEvent("keypress", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.KeyboardEvent("keyup", {\n                            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true\n                        }));\n                        inp.dispatchEvent(new W.Event("change", { bubbles: true }));\n                        inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));\n                    } catch (eKey) {}\n                }, 75);\n            } catch (eDisp) {}\n        }\n\n        trySend(0);\n\n        W.setTimeout(function() {\n            if (E.enabled && !E.speaking && Date.now() >= E.armedUntil) {\n                E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            }\n        }, 4500);\n    };\n\n    E.startRec = function(forceRecreate) {\n        if (!E.enabled || E.permissionBlocked) return;\n        var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;\n        if (!SpeechRec) {\n            E.setPill("error", "⚠️ Voz continua requiere Chrome o Edge");\n            return;\n        }\n        if ((E.running || E.starting) && E.rec && !forceRecreate) return;\n\n        E.stopRecOnly(true);\n        E.starting = true;\n\n        var rec = new SpeechRec();\n        var navLang = (W.navigator && W.navigator.language && W.navigator.language.toLowerCase().indexOf("es") === 0)\n            ? W.navigator.language\n            : "es-ES";\n        rec.lang = navLang;\n        rec.continuous = true;\n        rec.interimResults = true;\n        rec.maxAlternatives = 5;\n        E.rec = rec;\n\n        rec.onstart = function() {\n            if (E.rec !== rec) return;\n            E.starting = false;\n            E.running = true;\n            E.consecutiveErrors = 0;\n            E.sessionStartedAt = Date.now();\n            E.lastResultAt = Date.now();\n            if (!E.speaking) {\n                var isArm = Date.now() < E.armedUntil;\n                E.setPill(isArm ? "armed" : "listening",\n                    isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));\n            }\n        };\n\n        rec.onresult = function(event) {\n            if (E.rec !== rec || !E.enabled) return;\n\n            var now = Date.now();\n            E.lastResultAt = now;\n\n            var isTtsActive = E.speaking;\n            if (!isTtsActive) {\n                try {\n                    isTtsActive = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending));\n                } catch (eSp) {}\n            }\n\n            // MODO SOLO-PARADA: mientras BETA o una alerta habla, únicamente procesa palabras de parada\n            if (isTtsActive) {\n                for (var k = event.resultIndex; k < event.results.length; k++) {\n                    if (E.findStopMatch(event.results[k])) {\n                        E.lastStopAt = now;\n                        E.stopSpeech(true);\n                        E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");\n                        W.setTimeout(function() {\n                            if (E.enabled && !E.speaking && Date.now() >= E.armedUntil) {\n                                E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                            }\n                        }, 1800);\n                        return;\n                    }\n                }\n                return;\n            }\n\n            if (now - E.lastStopAt < 1400) return;\n            if (now - E.lastSentAt < 1000) return;\n\n            for (var i = event.resultIndex; i < event.results.length; i++) {\n                var resItem = event.results[i];\n                var isFinal = resItem.isFinal;\n                var wakeHit = E.findWakeMatch(resItem);\n                var bestTranscript = (resItem[0] && resItem[0].transcript ? resItem[0].transcript : "").trim();\n\n                if (!isFinal) {\n                    if (wakeHit) {\n                        var wasArmed = (now < E.armedUntil);\n                        E.armedUntil = now + 14000;\n                        if (!wasArmed && (now - E.lastChimeAt > 1600)) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        if (wakeHit.after.length >= 2) {\n                            E.pendingArmedInterim = wakeHit.after;\n                            var pvA = wakeHit.after.length > 26 ? wakeHit.after.slice(0, 26) + "…" : wakeHit.after;\n                            E.setPill("armed", \'💠 Oyendo: "\' + pvA + \'"\');\n                        } else {\n                            E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                        }\n                    } else if (now < E.armedUntil && bestTranscript.length >= 2) {\n                        E.armedUntil = Math.max(E.armedUntil, now + 9000);\n                        E.pendingArmedInterim = bestTranscript;\n                        var pvB = bestTranscript.length > 26 ? bestTranscript.slice(0, 26) + "…" : bestTranscript;\n                        E.setPill("armed", \'💠 Oyendo: "\' + pvB + \'"\');\n                    }\n                    continue;\n                }\n\n                if (!bestTranscript) continue;\n\n                if (wakeHit) {\n                    if (wakeHit.after && E.stopRe.test(normText(wakeHit.after))) {\n                        E.lastStopAt = now;\n                        E.stopSpeech(true);\n                        continue;\n                    }\n                    if (wakeHit.after.length >= 3) {\n                        if (now - E.lastChimeAt > 1600) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        E.dispatchToStreamlit(wakeHit.after);\n                    } else {\n                        E.armedUntil = now + 14000;\n                        E.pendingArmedInterim = "";\n                        if (now - E.lastChimeAt > 1600) {\n                            E.lastChimeAt = now;\n                            E.playChime("wake");\n                        }\n                        E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");\n                    }\n                } else if (now < E.armedUntil) {\n                    if (E.stopRe.test(normText(bestTranscript))) {\n                        E.armedUntil = 0;\n                        E.pendingArmedInterim = "";\n                        E.lastStopAt = now;\n                        E.stopSpeech(true);\n                        continue;\n                    }\n                    E.dispatchToStreamlit(bestTranscript);\n                } else {\n                    var prevTxt = bestTranscript.length > 22 ? bestTranscript.slice(0, 22) + "…" : bestTranscript;\n                    E.setPill("listening", \'🎙️ Oí: "\' + prevTxt + \'"\');\n                    W.setTimeout(function() {\n                        if (E.enabled && !E.speaking && Date.now() >= E.armedUntil && (Date.now() - E.lastSentAt > 2000)) {\n                            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                        }\n                    }, 2200);\n                }\n            }\n        };\n\n        rec.onerror = function(ev) {\n            if (E.rec !== rec) return;\n            E.starting = false;\n            var errCode = ev && ev.error ? ev.error : "";\n            if (errCode === "not-allowed" || errCode === "service-not-allowed") {\n                E.permissionBlocked = true;\n                E.running = false;\n                E.setPill("error", "⚠️ Clic para permitir micrófono a " + E.wakeLabel);\n                return;\n            }\n            if (errCode === "audio-capture") {\n                E.running = false;\n                E.consecutiveErrors += 1;\n                E.setPill("error", "⚠️ Sin micrófono (clic para reintentar)");\n                return;\n            }\n            if (errCode !== "no-speech") {\n                E.consecutiveErrors += 1;\n            }\n        };\n\n        rec.onend = function() {\n            if (E.rec !== rec) return;\n            E.running = false;\n            E.starting = false;\n\n            if (E.enabled && !E.speaking && E.armedUntil > Date.now() && E.pendingArmedInterim && E.pendingArmedInterim.length >= 4 && (Date.now() - E.lastSentAt > 2000)) {\n                var rescued = E.pendingArmedInterim;\n                E.pendingArmedInterim = "";\n                E.dispatchToStreamlit(rescued);\n            }\n\n            if (E.enabled && !E.permissionBlocked) {\n                var backoff = E.consecutiveErrors > 2 ? 1500 : (E.consecutiveErrors > 0 ? 750 : 320);\n                E.scheduleRestart(backoff);\n            }\n        };\n\n        try {\n            rec.start();\n            W.setTimeout(function() {\n                if (E.rec === rec && E.starting && !E.running) {\n                    E.starting = false;\n                    if (E.enabled && !E.speaking && !E.permissionBlocked) {\n                        E.setPill("listening", "🎙️ Clic para activar a " + E.wakeLabel);\n                    }\n                }\n            }, 1800);\n        } catch (eStart) {\n            E.starting = false;\n            E.running = false;\n            if (E.enabled && !E.speaking) {\n                E.setPill("listening", "🎙️ Clic para activar a " + E.wakeLabel);\n            }\n        }\n    };\n\n    E.attachGlobalListeners = function() {\n        if (E.listenersAttached) return;\n        E.listenersAttached = true;\n\n        var wakeOnGesture = function() {\n            if (!E.enabled) return;\n            E.unlockAudio();\n            if (!E.running && !E.starting && !E.permissionBlocked) {\n                E.startRec(true);\n            }\n        };\n        D.addEventListener("pointerdown", wakeOnGesture, { passive: true });\n        D.addEventListener("keydown", wakeOnGesture, { passive: true });\n\n        // Parada inmediata (0 ms) al pulsar Silenciar/Cerrar o tecla Escape sin esperar rerun de Streamlit\n        if (!D.__ecBetaInstantStopV21) {\n            D.__ecBetaInstantStopV21 = true;\n            D.addEventListener("click", function(ev) {\n                var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;\n                if (!btn) return;\n                var txt = (btn.innerText || "").toLowerCase();\n                if (txt.indexOf("silenciar") !== -1 || txt.indexOf("cerrar") !== -1) {\n                    E.lastStopAt = Date.now();\n                    E.stopSpeech(true);\n                }\n            }, true);\n\n            D.addEventListener("keydown", function(ev) {\n                if (ev.key === "Escape") {\n                    E.lastStopAt = Date.now();\n                    E.stopSpeech(true);\n                }\n            }, true);\n        }\n\n        D.addEventListener("visibilitychange", function() {\n            if (!D.hidden && E.enabled && !E.permissionBlocked) {\n                if (!E.running && !E.starting) {\n                    E.scheduleRestart(300);\n                }\n            }\n        });\n\n        E.watchdog = W.setInterval(function() {\n            if (!E.enabled) return;\n            var now = Date.now();\n\n            if (E.speaking) {\n                var isSynthBusy = false;\n                try { isSynthBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eS) {}\n                if ((!isSynthBusy && (now - E.speakingStartedAt > 1400)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {\n                    try { if (W.speechSynthesis) W.speechSynthesis.cancel(); } catch (eC) {}\n                    E.resumeAfterSpeech();\n                } else if (!E.running && !E.starting && !E.restartTimer && !D.hidden && !E.permissionBlocked) {\n                    E.startRec(false);\n                }\n                return;\n            }\n\n            if (E.permissionBlocked) return;\n\n            if (!E.running && !E.starting && !E.restartTimer && !D.hidden) {\n                E.startRec(true);\n                return;\n            }\n\n            if (E.armedUntil > 0 && now >= E.armedUntil) {\n                var remTxt = E.pendingArmedInterim;\n                E.armedUntil = 0;\n                E.pendingArmedInterim = "";\n                if (remTxt && remTxt.length >= 4 && (now - E.lastSentAt > 2000)) {\n                    E.dispatchToStreamlit(remTxt);\n                } else {\n                    E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n                }\n                return;\n            }\n\n            if (E.running && E.armedUntil === 0 && E.sessionStartedAt > 0 && (now - E.sessionStartedAt > 240000) && (now - E.lastResultAt > 12000)) {\n                E.startRec(true);\n            }\n        }, 2000);\n    };\n\n    E.configure = function(cfg) {\n        cfg = cfg || {};\n        var wasEnabled = E.enabled;\n        E.enabled = !!cfg.enabled;\n        E.wakeLabel = cfg.wakeLabel || "Beta";\n        if (cfg.strongPattern) {\n            try { E.strongRe = new RegExp(cfg.strongPattern, "i"); } catch (eR1) {}\n        }\n        if (cfg.fuzzyPattern) {\n            try { E.fuzzyRe = new RegExp(cfg.fuzzyPattern, "i"); } catch (eR2) { E.fuzzyRe = null; }\n        } else {\n            E.fuzzyRe = null;\n        }\n\n        if (!E.enabled) {\n            E.armedUntil = 0;\n            E.pendingArmedInterim = "";\n            E.stopRecOnly(true);\n            E.setPill("off", "");\n            return;\n        }\n\n        E.attachGlobalListeners();\n\n        if (!wasEnabled) {\n            E.permissionBlocked = false;\n        }\n\n        if (E.speaking) {\n            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");\n            if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(false);\n            return;\n        }\n\n        if (E.permissionBlocked) {\n            E.setPill("error", "⚠️ Clic para permitir micrófono a " + E.wakeLabel);\n            return;\n        }\n\n        if (E.running && E.rec) {\n            var isArm = Date.now() < E.armedUntil;\n            E.setPill(isArm ? "armed" : "listening",\n                isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));\n        } else {\n            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");\n            E.startRec(true);\n        }\n    };\n\n    W.__ecBetaEngine = E;\n    W.__ecBetaWake = E;\n})();'
+# ==============================================================================
+# 1B. MOTOR DE VOZ NEURAL ELEVENLABS (REST NATIVO) + ENGINE JS v2.2 (FFT EN VIVO)
+# ==============================================================================
+
+DEFAULT_ELEVENLABS_MODEL = "eleven_flash_v2_5"
+DEFAULT_ELEVENLABS_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"  # Voz masculina formal de respaldo si no se indica Voice ID
+
+
+def _get_elevenlabs_config(jcfg: dict | None = None) -> dict:
+    """Obtiene la configuración de ElevenLabs desde st.secrets, entorno y overrides de sesión/config."""
+    jc = jcfg or {}
+    api_key = ""
+    voice_id = ""
+    model_id = ""
+    try:
+        api_key = str(st.secrets.get("ELEVENLABS_API_KEY", "") or "").strip()
+        voice_id = str(st.secrets.get("ELEVENLABS_VOICE_ID", "") or "").strip()
+        model_id = str(st.secrets.get("ELEVENLABS_MODEL_ID", "") or "").strip()
+    except Exception:
+        pass
+    if not api_key:
+        api_key = str(os.environ.get("ELEVENLABS_API_KEY", "") or "").strip()
+    if not voice_id:
+        voice_id = str(os.environ.get("ELEVENLABS_VOICE_ID", "") or "").strip()
+    if not model_id:
+        model_id = str(os.environ.get("ELEVENLABS_MODEL_ID", "") or "").strip()
+
+    # Ignorar placeholders literales si el usuario aún no pegó sus claves reales
+    if api_key.startswith("sk_tu_") or "tu_clave" in api_key.lower() or "tu_api_key" in api_key.lower():
+        api_key = ""
+    if "PEGA_AQUI" in voice_id.upper() or "TU_VOICE_ID" in voice_id.upper():
+        voice_id = ""
+
+    ss_vid = str(st.session_state.get("beta_el_voice_id_override") or jc.get("elevenlabs_voice_id") or "").strip()
+    ss_mid = str(st.session_state.get("beta_el_model_id_override") or jc.get("elevenlabs_model_id") or "").strip()
+    motor = str(st.session_state.get("beta_tts_motor") or jc.get("tts_motor") or "elevenlabs").strip().lower()
+
+    return {
+        "enabled": bool(api_key) and motor != "webspeech",
+        "api_key": api_key,
+        "voice_id": ss_vid or voice_id or DEFAULT_ELEVENLABS_VOICE_ID,
+        "model_id": ss_mid or model_id or DEFAULT_ELEVENLABS_MODEL,
+        "stability": float(jc.get("elevenlabs_stability", 0.48)),
+        "similarity_boost": float(jc.get("elevenlabs_similarity", 0.82)),
+        "motor": motor,
+    }
+
+
+def _sintetizar_elevenlabs_b64(texto_limpio: str, jcfg: dict | None = None, timeout: int = 18) -> tuple[str | None, str]:
+    """
+    Sintetiza audio MP3 con ElevenLabs vía REST (sin dependencias extra) y cachea los últimos
+    8 audios en session_state para que 'Repetir / Escuchar' no consuma créditos duplicados.
+    """
+    import hashlib
+
+    el_cfg = _get_elevenlabs_config(jcfg)
+    if not el_cfg["enabled"] or not texto_limpio:
+        return None, ""
+
+    cache_key = hashlib.md5(
+        f"{el_cfg['voice_id']}|{el_cfg['model_id']}|{texto_limpio}".encode("utf-8")
+    ).hexdigest()
+    cache = st.session_state.setdefault("beta_el_audio_cache", {})
+    if cache_key in cache:
+        return cache[cache_key], ""
+
+    url = (
+        f"https://api.elevenlabs.io/v1/text-to-speech/{el_cfg['voice_id']}"
+        "?output_format=mp3_44100_128&optimize_streaming_latency=2"
+    )
+    payload = {
+        "text": texto_limpio,
+        "model_id": el_cfg["model_id"],
+        "voice_settings": {
+            "stability": max(0.0, min(1.0, el_cfg["stability"])),
+            "similarity_boost": max(0.0, min(1.0, el_cfg["similarity_boost"])),
+            "style": 0.15,
+            "use_speaker_boost": True,
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "xi-api-key": el_cfg["api_key"],
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            mp3_bytes = resp.read()
+        if not mp3_bytes:
+            return None, "ElevenLabs devolvió audio vacío."
+        b64_mp3 = base64.b64encode(mp3_bytes).decode("ascii")
+        if len(cache) >= 8:
+            cache.pop(next(iter(cache)), None)
+        cache[cache_key] = b64_mp3
+        return b64_mp3, ""
+    except urllib.error.HTTPError as he:
+        try:
+            err_txt = he.read().decode("utf-8", errors="ignore")[:220]
+        except Exception:
+            err_txt = str(he)
+        return None, f"ElevenLabs HTTP {he.code}: {err_txt}"
+    except Exception as ex:
+        return None, f"ElevenLabs error: {ex}"
+
+
+_BETA_ENGINE_V2_JS = r"""(function() {
+    var W = window;
+    var D = W.document;
+    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.2") return;
+
+    var prev = W.__ecBetaEngine || W.__ecBetaWake;
+    if (prev && prev.version !== "2.2") {
+        try {
+            prev.enabled = false;
+            if (prev.watchdog) W.clearInterval(prev.watchdog);
+            if (prev.speechKeepAlive) W.clearInterval(prev.speechKeepAlive);
+            if (prev.audioSource) { try { prev.audioSource.stop(); } catch (e0) {} }
+            if (prev.audioEl) { try { prev.audioEl.pause(); } catch (e1) {} }
+            if (prev.rec) {
+                prev.rec.onstart = null;
+                prev.rec.onresult = null;
+                prev.rec.onerror = null;
+                prev.rec.onend = null;
+                prev.rec.stop();
+            }
+        } catch (eOld) {}
+    }
+
+    var E = {
+        version: "2.2",
+        enabled: false,
+        wakeLabel: "Beta",
+        strongRe: /\b(beta|veta)\b[,.:;!?\s-]*(.*)/i,
+        fuzzyRe: null,
+        stopRe: /\b(silenciar|silencio|detente|detener|callate|calla|basta|stop|para\s+ya|beta\s+para|veta\s+para)\b/i,
+        rec: null,
+        running: false,
+        starting: false,
+        speaking: false,
+        speakingStartedAt: 0,
+        speakingMaxUntil: 0,
+        thinkingUntil: 0,
+        speechRunId: "",
+        speechKeepAlive: null,
+        currentUtt: null,
+        armedUntil: 0,
+        pendingArmedInterim: "",
+        lastSentAt: 0,
+        lastSentText: "",
+        lastStopAt: 0,
+        lastChimeAt: 0,
+        lastResultAt: 0,
+        sessionStartedAt: 0,
+        consecutiveErrors: 0,
+        permissionBlocked: false,
+        restartTimer: null,
+        watchdog: null,
+        audioCtx: null,
+        analyser: null,
+        freqData: null,
+        audioSource: null,
+        audioEl: null,
+        ttsEngine: "ELEVENLABS",
+        hudStatus: "EN LÍNEA • STANDBY",
+        listenersAttached: false
+    };
+
+    function normText(t) {
+        return (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+    }
+
+    E.unlockAudio = function() {
+        try {
+            var AudioCtx = W.AudioContext || W.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!E.audioCtx) E.audioCtx = new AudioCtx();
+            if (E.audioCtx.state === "suspended") {
+                E.audioCtx.resume().catch(function() {});
+            }
+            if (!E.analyser && E.audioCtx) {
+                E.analyser = E.audioCtx.createAnalyser();
+                E.analyser.fftSize = 128;
+                E.analyser.smoothingTimeConstant = 0.76;
+                E.analyser.connect(E.audioCtx.destination);
+                E.freqData = new Uint8Array(E.analyser.frequencyBinCount);
+            }
+            return E.audioCtx;
+        } catch (eA) {
+            return null;
+        }
+    };
+
+    // Estado visual en tiempo real (60 FPS) consumido por el HUD 3D / Reactor
+    E.getVisualState = function() {
+        var now = Date.now();
+        var mode = "idle";
+        var level = 0.0;
+        var bands = [];
+        var nBands = 24;
+
+        if (E.speaking) {
+            mode = "speaking";
+            if (E.analyser && E.freqData && E.audioSource) {
+                try {
+                    E.analyser.getByteFrequencyData(E.freqData);
+                    var sum = 0;
+                    var step = Math.max(1, Math.floor(E.freqData.length / nBands));
+                    for (var i = 0; i < nBands; i++) {
+                        var v = (E.freqData[Math.min(E.freqData.length - 1, i * step)] || 0) / 255.0;
+                        bands.push(v);
+                        sum += v;
+                    }
+                    level = Math.min(1.0, (sum / nBands) * 1.9);
+                } catch (eAn) {}
+            }
+            if (bands.length === 0) {
+                var t = now * 0.011;
+                var env = 0.38 + 0.34 * Math.abs(Math.sin(t * 0.9)) + 0.22 * Math.abs(Math.sin(t * 2.3 + 1.1));
+                for (var j = 0; j < nBands; j++) {
+                    var shape = Math.sin((j / (nBands - 1)) * Math.PI);
+                    var wave = 0.5 + 0.5 * Math.sin(t * 1.9 + j * 0.55);
+                    bands.push(Math.min(1.0, env * (0.25 + 0.75 * shape) * (0.45 + 0.55 * wave)));
+                }
+                level = Math.min(1.0, env);
+            }
+        } else if (now < E.thinkingUntil) {
+            mode = "thinking";
+            var tt = now * 0.008;
+            for (var k = 0; k < nBands; k++) {
+                bands.push(0.18 + 0.25 * (0.5 + 0.5 * Math.sin(tt + k * 0.45)));
+            }
+            level = 0.42;
+        } else if (now < E.armedUntil) {
+            mode = "armed";
+            var ta = now * 0.007;
+            for (var m = 0; m < nBands; m++) {
+                bands.push(0.15 + 0.35 * (0.5 + 0.5 * Math.sin(ta * 1.4 + m * 0.35)));
+            }
+            level = 0.48;
+        } else if (E.enabled && E.running) {
+            mode = "listening";
+            var tl = now * 0.003;
+            for (var l = 0; l < nBands; l++) {
+                bands.push(0.06 + 0.07 * (0.5 + 0.5 * Math.sin(tl + l * 0.3)));
+            }
+            level = 0.12;
+        } else {
+            for (var z = 0; z < nBands; z++) bands.push(0.04);
+            level = 0.06;
+        }
+
+        return {
+            mode: mode,
+            level: level,
+            bands: bands,
+            engine: E.ttsEngine,
+            statusText: E.hudStatus,
+            wakeLabel: E.wakeLabel,
+            enabled: E.enabled
+        };
+    };
+
+    E.triggerMicClick = function() {
+        E.unlockAudio();
+        E.permissionBlocked = false;
+        if (E.speaking) {
+            E.lastStopAt = Date.now();
+            E.stopSpeech(true);
+            E.hudStatus = "SILENCIADO • EN ESPERA";
+            E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");
+            return "stopped";
+        }
+        E.armedUntil = Date.now() + 14000;
+        E.pendingArmedInterim = "";
+        E.hudStatus = "ESCUCHANDO COMANDO DE VOZ...";
+        E.playChime("wake");
+        if (E.enabled) {
+            E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");
+            if (!E.running) E.startRec(true);
+        }
+        return "armed";
+    };
+
+    E.playChime = function(kind) {
+        try {
+            var ctx = E.unlockAudio();
+            if (!ctx) return;
+            var now = ctx.currentTime;
+            var notes = kind === "wake"
+                ? [{ d: 0.00, f: 659.25, dur: 0.11, g: 0.18 }, { d: 0.10, f: 987.77, dur: 0.16, g: 0.20 }]
+                : (kind === "send"
+                    ? [{ d: 0.00, f: 880.00, dur: 0.09, g: 0.13 }]
+                    : [{ d: 0.00, f: 523.25, dur: 0.11, g: 0.10 }, { d: 0.09, f: 783.99, dur: 0.14, g: 0.12 }]);
+            for (var i = 0; i < notes.length; i++) {
+                var n = notes[i];
+                var osc = ctx.createOscillator();
+                var gain = ctx.createGain();
+                osc.type = "sine";
+                osc.frequency.setValueAtTime(n.f, now + n.d);
+                gain.gain.setValueAtTime(n.g, now + n.d);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + n.d + n.dur);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now + n.d);
+                osc.stop(now + n.d + n.dur + 0.02);
+            }
+        } catch (eC) {}
+    };
+
+    E.setPill = function(state, text) {
+        try {
+            if (state === "armed") E.hudStatus = "ESCUCHANDO COMANDO...";
+            else if (state === "sending") E.hudStatus = E.speaking ? ("VOZ ACTIVA • " + E.ttsEngine) : "PROCESANDO TELEMETRÍA...";
+            else if (state === "error") E.hudStatus = "MICRÓFONO REQUIERE PERMISO";
+            else if (state === "listening") E.hudStatus = "EN LÍNEA • STANDBY";
+
+            var pill = D.getElementById("ec-beta-wake-pill");
+            if (!E.enabled) {
+                if (pill) pill.remove();
+                return;
+            }
+            if (!pill) {
+                pill = D.createElement("div");
+                pill.id = "ec-beta-wake-pill";
+                pill.title = "Haz clic para hablar con BETA al instante (o silenciarlo si está hablando)";
+                pill.style.cssText = [
+                    "position:fixed", "bottom:16px", "left:16px", "z-index:999999",
+                    "display:flex", "align-items:center", "gap:8px",
+                    "padding:8px 15px", "border-radius:999px",
+                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
+                    "color:#f8fafc", "background:linear-gradient(135deg,#091529,#0f294a)",
+                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.35)",
+                    "backdrop-filter:blur(6px)", "transition:all 0.2s ease",
+                    "pointer-events:auto", "cursor:pointer", "user-select:none",
+                    "max-width:360px", "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"
+                ].join(";");
+                pill.onclick = function() { E.triggerMicClick(); };
+                if (D.body) D.body.appendChild(pill);
+            }
+            var dotCol = "#38bdf8", borderCol = "#38bdf8";
+            if (state === "armed") { dotCol = "#22c55e"; borderCol = "#22c55e"; }
+            else if (state === "sending") { dotCol = "#f59e0b"; borderCol = "#f59e0b"; }
+            else if (state === "error") { dotCol = "#ef4444"; borderCol = "#ef4444"; }
+            pill.style.borderColor = borderCol;
+            pill.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+        } catch (eP) {}
+    };
+
+    E.clearRestartTimer = function() {
+        if (E.restartTimer) { W.clearTimeout(E.restartTimer); E.restartTimer = null; }
+    };
+
+    E.scheduleRestart = function(delayMs) {
+        E.clearRestartTimer();
+        if (!E.enabled || E.permissionBlocked) return;
+        E.restartTimer = W.setTimeout(function() {
+            E.restartTimer = null;
+            if (E.enabled && !E.running && !E.permissionBlocked) E.startRec(true);
+        }, delayMs);
+    };
+
+    E.stopRecOnly = function(ignoreEnd) {
+        E.clearRestartTimer();
+        E.running = false;
+        E.starting = false;
+        if (E.rec) {
+            var old = E.rec;
+            E.rec = null;
+            if (ignoreEnd) {
+                old.onstart = null; old.onresult = null; old.onerror = null; old.onend = null;
+            }
+            try { old.stop(); } catch (eS1) { try { old.abort(); } catch (eS2) {} }
+        }
+    };
+
+    E.pauseForSpeech = function(maxMs) {
+        E.speaking = true;
+        E.thinkingUntil = 0;
+        E.speakingStartedAt = Date.now();
+        E.speakingMaxUntil = Date.now() + (maxMs || 45000);
+        E.armedUntil = 0;
+        E.pendingArmedInterim = "";
+        E.hudStatus = "HABLANDO • " + E.ttsEngine;
+        if (E.enabled) {
+            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");
+            if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(false);
+        }
+    };
+
+    E.resumeAfterSpeech = function() {
+        E.speaking = false;
+        E.speakingStartedAt = 0;
+        E.speakingMaxUntil = 0;
+        E.audioSource = null;
+        E.hudStatus = "EN LÍNEA • STANDBY";
+        if (!E.enabled) return;
+        E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+        if (!E.running && !E.starting && !E.permissionBlocked) E.scheduleRestart(250);
+    };
+
+    E.stopSpeech = function(resumeMic) {
+        try {
+            E.speechRunId = "stopped_" + String(Date.now());
+            if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
+            if (E.audioSource) {
+                try { E.audioSource.onended = null; E.audioSource.stop(); E.audioSource.disconnect(); } catch (eA1) {}
+                E.audioSource = null;
+            }
+            if (E.audioEl) {
+                try { E.audioEl.pause(); E.audioEl.currentTime = 0; } catch (eA2) {}
+                E.audioEl = null;
+            }
+            E.currentUtt = null;
+            if (W.speechSynthesis) W.speechSynthesis.cancel();
+        } catch (eSt) {}
+        E.speaking = false;
+        E.speakingStartedAt = 0;
+        E.speakingMaxUntil = 0;
+        E.hudStatus = "EN LÍNEA • STANDBY";
+        if (resumeMic !== false && E.enabled) {
+            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+            if (!E.running && !E.starting && !E.permissionBlocked) E.scheduleRestart(200);
+        }
+    };
+
+    E._playElevenLabsB64 = function(b64Data, runId, onFallback) {
+        try {
+            var binStr = W.atob(b64Data);
+            var len = binStr.length;
+            var bytes = new Uint8Array(len);
+            for (var i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+
+            var ctx = E.unlockAudio();
+            if (ctx && E.analyser) {
+                ctx.decodeAudioData(bytes.buffer.slice(0), function(audioBuf) {
+                    if (E.speechRunId !== runId) return;
+                    try {
+                        var src = ctx.createBufferSource();
+                        src.buffer = audioBuf;
+                        src.connect(E.analyser);
+                        E.audioSource = src;
+                        E.ttsEngine = "ELEVENLABS";
+                        E.pauseForSpeech(Math.max(8000, Math.ceil(audioBuf.duration * 1000) + 3500));
+                        src.onended = function() {
+                            if (E.speechRunId === runId) E.resumeAfterSpeech();
+                        };
+                        if (ctx.state === "suspended") {
+                            ctx.resume().then(function() {
+                                if (E.speechRunId === runId) src.start(0);
+                            }).catch(function() {
+                                E._playHtmlAudioFallback(b64Data, runId, onFallback);
+                            });
+                        } else {
+                            src.start(0);
+                        }
+                    } catch (ePlay) {
+                        E._playHtmlAudioFallback(b64Data, runId, onFallback);
+                    }
+                }, function() {
+                    E._playHtmlAudioFallback(b64Data, runId, onFallback);
+                });
+            } else {
+                E._playHtmlAudioFallback(b64Data, runId, onFallback);
+            }
+        } catch (eDec) {
+            if (onFallback) onFallback();
+        }
+    };
+
+    E._playHtmlAudioFallback = function(b64Data, runId, onFallback) {
+        try {
+            if (E.speechRunId !== runId) return;
+            var audio = new W.Audio("data:audio/mpeg;base64," + b64Data);
+            E.audioEl = audio;
+            E.ttsEngine = "ELEVENLABS";
+            E.pauseForSpeech(55000);
+            audio.onended = function() {
+                if (E.speechRunId === runId) { E.audioEl = null; E.resumeAfterSpeech(); }
+            };
+            audio.onerror = function() {
+                if (E.speechRunId === runId) { E.audioEl = null; if (onFallback) onFallback(); else E.resumeAfterSpeech(); }
+            };
+            var pr = audio.play();
+            if (pr && pr.catch) {
+                pr.catch(function() {
+                    if (E.speechRunId === runId) { E.audioEl = null; if (onFallback) onFallback(); else E.resumeAfterSpeech(); }
+                });
+            }
+        } catch (eH) {
+            if (onFallback) onFallback();
+        }
+    };
+
+    E.speak = function(opts) {
+        try {
+            if (!opts) return;
+            var nonce = String(opts.nonce || "");
+            if (nonce && W.sessionStorage) {
+                if (W.sessionStorage.getItem("ec_beta_last_spoken") === nonce) return;
+                W.sessionStorage.setItem("ec_beta_last_spoken", nonce);
+            }
+
+            E.stopSpeech(false);
+            var runId = String(Date.now()) + "_" + String(Math.random());
+            E.speechRunId = runId;
+
+            var delayMs = 40;
+            if (opts.chime) {
+                delayMs = 210;
+                E.playChime("reply");
+            }
+
+            function runWebSpeechFallback() {
+                var chunks = opts.chunks || [];
+                if (!chunks.length || !W.speechSynthesis) { E.resumeAfterSpeech(); return; }
+                var synth = W.speechSynthesis;
+                var voicePref = String(opts.voicePref || "auto").toLowerCase();
+                var rate = Number(opts.rate || 1.02);
+                var pitch = Number(opts.pitch || 0.98);
+                E.ttsEngine = "WEB SPEECH";
+
+                function pickVoice() {
+                    var voices = synth.getVoices() || [];
+                    var esVoices = voices.filter(function(v) { return v.lang && v.lang.toLowerCase().indexOf("es") === 0; });
+                    if (voicePref && voicePref !== "auto") {
+                        var exact = esVoices.find(function(v) { return (v.name || "").toLowerCase().indexOf(voicePref) !== -1; });
+                        if (exact) return exact;
+                    }
+                    return esVoices.find(function(v) {
+                        return /natural|neural|google|microsoft|alvaro|elvira|pablo|jorge/i.test(v.name || "");
+                    }) || esVoices[0] || null;
+                }
+
+                var totalChars = chunks.join(" ").length;
+                var maxMs = Math.max(8000, Math.min(60000, totalChars * 115 + 4500));
+                E.pauseForSpeech(maxMs);
+                synth.cancel();
+                var selVoice = pickVoice();
+                var idx = 0, finished = false;
+
+                function finishAll() {
+                    if (finished) return;
+                    finished = true;
+                    E.currentUtt = null;
+                    if (E.speechKeepAlive) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; }
+                    if (E.speechRunId === runId) E.resumeAfterSpeech();
+                }
+
+                E.speechKeepAlive = W.setInterval(function() {
+                    try {
+                        if (E.speechRunId !== runId || finished) { W.clearInterval(E.speechKeepAlive); E.speechKeepAlive = null; return; }
+                        if (synth.speaking && !synth.paused) { synth.pause(); synth.resume(); }
+                    } catch (eK) {}
+                }, 9000);
+
+                function speakNext() {
+                    if (E.speechRunId !== runId || finished) return;
+                    if (idx >= chunks.length) { finishAll(); return; }
+                    var u = new W.SpeechSynthesisUtterance(chunks[idx]);
+                    E.currentUtt = u;
+                    u.lang = (selVoice && selVoice.lang) ? selVoice.lang : "es-ES";
+                    u.rate = rate; u.pitch = pitch; u.volume = 1.0;
+                    if (selVoice) u.voice = selVoice;
+                    u.onend = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
+                    u.onerror = function() { if (E.speechRunId !== runId) return; idx += 1; speakNext(); };
+                    synth.speak(u);
+                }
+                speakNext();
+            }
+
+            W.setTimeout(function() {
+                if (E.speechRunId !== runId) return;
+                if (opts.audioB64) {
+                    E._playElevenLabsB64(opts.audioB64, runId, runWebSpeechFallback);
+                } else {
+                    runWebSpeechFallback();
+                }
+            }, delayMs);
+        } catch (eSp) {}
+    };
+
+    E.findStopMatch = function(resItem) {
+        if (!E.stopRe) return null;
+        for (var a = 0; a < resItem.length; a++) {
+            var raw = (resItem[a].transcript || "").trim();
+            if (!raw) continue;
+            var norm = normText(raw);
+            if (E.stopRe.test(norm)) return norm;
+        }
+        return null;
+    };
+
+    E.findWakeMatch = function(resItem) {
+        for (var a = 0; a < resItem.length; a++) {
+            var raw = (resItem[a].transcript || "").trim();
+            if (!raw) continue;
+            var norm = normText(raw);
+            var m = norm.match(E.strongRe);
+            if (!m && E.fuzzyRe) m = norm.match(E.fuzzyRe);
+            if (m) {
+                var after = (m[2] || "").replace(/^[,.:;!?\s-]+/, "").trim();
+                return { raw: raw, after: after };
+            }
+        }
+        return null;
+    };
+
+    E.dispatchToStreamlit = function(cmdText) {
+        var clean = (cmdText || "").replace(/^[,.:;!?\s-]+/, "").trim();
+        if (clean.length < 2) return;
+        var now = Date.now();
+        if (clean.toLowerCase() === E.lastSentText && (now - E.lastSentAt) < 3500) return;
+
+        E.armedUntil = 0;
+        E.pendingArmedInterim = "";
+        E.thinkingUntil = now + 18000;
+        E.lastSentAt = now;
+        E.lastSentText = clean.toLowerCase();
+        E.playChime("send");
+        E.setPill("sending", "⏳ " + E.wakeLabel + ": Procesando...");
+
+        var payload = String(now) + "||" + clean;
+
+        function trySend(attempt) {
+            var inp = D.querySelector('.st-key-beta_global_wake_bridge input') || D.querySelector('input[aria-label="beta_wake_bridge"]');
+            if (!inp) {
+                if (attempt < 4) W.setTimeout(function() { trySend(attempt + 1); }, 350);
+                else if (E.enabled && !E.speaking) E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+                return;
+            }
+            try {
+                var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
+                if (inp._valueTracker) inp._valueTracker.setValue("__beta_prev_" + String(now) + "_" + String(attempt));
+                nativeSetter.call(inp, payload);
+                inp.dispatchEvent(new W.Event("input", { bubbles: true }));
+                W.setTimeout(function() {
+                    try {
+                        ["keydown", "keypress", "keyup"].forEach(function(evName) {
+                            inp.dispatchEvent(new W.KeyboardEvent(evName, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                        });
+                        inp.dispatchEvent(new W.Event("change", { bubbles: true }));
+                        inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));
+                    } catch (eKey) {}
+                }, 75);
+            } catch (eDisp) {}
+        }
+        trySend(0);
+    };
+
+    E.startRec = function(forceRecreate) {
+        if (!E.enabled || E.permissionBlocked) return;
+        var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;
+        if (!SpeechRec) { E.setPill("error", "⚠️ Voz continua requiere Chrome o Edge"); return; }
+        if ((E.running || E.starting) && E.rec && !forceRecreate) return;
+
+        E.stopRecOnly(true);
+        E.starting = true;
+        var rec = new SpeechRec();
+        var navLang = (W.navigator && W.navigator.language && W.navigator.language.toLowerCase().indexOf("es") === 0) ? W.navigator.language : "es-ES";
+        rec.lang = navLang;
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 5;
+        E.rec = rec;
+
+        rec.onstart = function() {
+            if (E.rec !== rec) return;
+            E.starting = false; E.running = true; E.consecutiveErrors = 0;
+            E.sessionStartedAt = Date.now(); E.lastResultAt = Date.now();
+            if (!E.speaking) {
+                var isArm = Date.now() < E.armedUntil;
+                E.setPill(isArm ? "armed" : "listening", isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));
+            }
+        };
+
+        rec.onresult = function(event) {
+            if (E.rec !== rec || !E.enabled) return;
+            var now = Date.now();
+            E.lastResultAt = now;
+            var isTtsActive = E.speaking;
+            if (!isTtsActive) {
+                try { isTtsActive = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eSp) {}
+            }
+            if (isTtsActive) {
+                for (var k = event.resultIndex; k < event.results.length; k++) {
+                    if (E.findStopMatch(event.results[k])) {
+                        E.lastStopAt = now;
+                        E.stopSpeech(true);
+                        E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");
+                        return;
+                    }
+                }
+                return;
+            }
+            if (now - E.lastStopAt < 1400 || now - E.lastSentAt < 1000) return;
+
+            for (var i = event.resultIndex; i < event.results.length; i++) {
+                var resItem = event.results[i];
+                var isFinal = resItem.isFinal;
+                var wakeHit = E.findWakeMatch(resItem);
+                var bestTranscript = (resItem[0] && resItem[0].transcript ? resItem[0].transcript : "").trim();
+
+                if (!isFinal) {
+                    if (wakeHit) {
+                        var wasArmed = (now < E.armedUntil);
+                        E.armedUntil = now + 14000;
+                        if (!wasArmed && (now - E.lastChimeAt > 1600)) { E.lastChimeAt = now; E.playChime("wake"); }
+                        if (wakeHit.after.length >= 2) {
+                            E.pendingArmedInterim = wakeHit.after;
+                            E.setPill("armed", '💠 Oyendo: "' + wakeHit.after.slice(0, 26) + '"');
+                        } else {
+                            E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");
+                        }
+                    } else if (now < E.armedUntil && bestTranscript.length >= 2) {
+                        E.armedUntil = Math.max(E.armedUntil, now + 9000);
+                        E.pendingArmedInterim = bestTranscript;
+                        E.setPill("armed", '💠 Oyendo: "' + bestTranscript.slice(0, 26) + '"');
+                    }
+                    continue;
+                }
+                if (!bestTranscript) continue;
+
+                if (wakeHit) {
+                    if (wakeHit.after && E.stopRe.test(normText(wakeHit.after))) { E.lastStopAt = now; E.stopSpeech(true); continue; }
+                    if (wakeHit.after.length >= 3) {
+                        if (now - E.lastChimeAt > 1600) { E.lastChimeAt = now; E.playChime("wake"); }
+                        E.dispatchToStreamlit(wakeHit.after);
+                    } else {
+                        E.armedUntil = now + 14000; E.pendingArmedInterim = "";
+                        if (now - E.lastChimeAt > 1600) { E.lastChimeAt = now; E.playChime("wake"); }
+                        E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");
+                    }
+                } else if (now < E.armedUntil) {
+                    if (E.stopRe.test(normText(bestTranscript))) { E.armedUntil = 0; E.pendingArmedInterim = ""; E.lastStopAt = now; E.stopSpeech(true); continue; }
+                    E.dispatchToStreamlit(bestTranscript);
+                }
+            }
+        };
+
+        rec.onerror = function(ev) {
+            if (E.rec !== rec) return;
+            E.starting = false;
+            var errCode = ev && ev.error ? ev.error : "";
+            if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+                E.permissionBlocked = true; E.running = false;
+                E.setPill("error", "⚠️ Clic para permitir micrófono a " + E.wakeLabel);
+                return;
+            }
+            if (errCode !== "no-speech") E.consecutiveErrors += 1;
+        };
+
+        rec.onend = function() {
+            if (E.rec !== rec) return;
+            E.running = false; E.starting = false;
+            if (E.enabled && !E.speaking && E.armedUntil > Date.now() && E.pendingArmedInterim && E.pendingArmedInterim.length >= 4 && (Date.now() - E.lastSentAt > 2000)) {
+                var rescued = E.pendingArmedInterim; E.pendingArmedInterim = "";
+                E.dispatchToStreamlit(rescued);
+            }
+            if (E.enabled && !E.permissionBlocked) {
+                E.scheduleRestart(E.consecutiveErrors > 2 ? 1500 : (E.consecutiveErrors > 0 ? 750 : 320));
+            }
+        };
+
+        try { rec.start(); } catch (eStart) { E.starting = false; E.running = false; }
+    };
+
+    E.attachGlobalListeners = function() {
+        if (E.listenersAttached) return;
+        E.listenersAttached = true;
+
+        var wakeOnGesture = function() {
+            if (!E.enabled) return;
+            E.unlockAudio();
+            if (!E.running && !E.starting && !E.permissionBlocked) E.startRec(true);
+        };
+        D.addEventListener("pointerdown", wakeOnGesture, { passive: true });
+        D.addEventListener("keydown", wakeOnGesture, { passive: true });
+
+        if (!D.__ecBetaInstantStopV22) {
+            D.__ecBetaInstantStopV22 = true;
+            D.addEventListener("click", function(ev) {
+                var btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+                if (!btn) return;
+                var txt = (btn.innerText || "").toLowerCase();
+                if (txt.indexOf("silenciar") !== -1 || txt.indexOf("cerrar") !== -1) {
+                    E.lastStopAt = Date.now();
+                    E.stopSpeech(true);
+                }
+            }, true);
+            D.addEventListener("keydown", function(ev) {
+                if (ev.key === "Escape") { E.lastStopAt = Date.now(); E.stopSpeech(true); }
+            }, true);
+        }
+
+        D.addEventListener("visibilitychange", function() {
+            if (!D.hidden && E.enabled && !E.permissionBlocked && !E.running && !E.starting) {
+                E.scheduleRestart(300);
+            }
+        });
+
+        E.watchdog = W.setInterval(function() {
+            if (!E.enabled) return;
+            var now = Date.now();
+            if (E.speaking) {
+                var isAudioBusy = !!(E.audioSource || (E.audioEl && !E.audioEl.paused));
+                var isSynthBusy = false;
+                try { isSynthBusy = !!(W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)); } catch (eS) {}
+                if ((!isAudioBusy && !isSynthBusy && (now - E.speakingStartedAt > 1800)) || (E.speakingMaxUntil > 0 && now > E.speakingMaxUntil)) {
+                    E.stopSpeech(true);
+                } else if (!E.running && !E.starting && !E.restartTimer && !D.hidden && !E.permissionBlocked) {
+                    E.startRec(false);
+                }
+                return;
+            }
+            if (E.permissionBlocked) return;
+            if (!E.running && !E.starting && !E.restartTimer && !D.hidden) {
+                E.startRec(true);
+                return;
+            }
+            if (E.armedUntil > 0 && now >= E.armedUntil) {
+                var remTxt = E.pendingArmedInterim; E.armedUntil = 0; E.pendingArmedInterim = "";
+                if (remTxt && remTxt.length >= 4 && (now - E.lastSentAt > 2000)) E.dispatchToStreamlit(remTxt);
+                else E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+                return;
+            }
+            if (E.running && E.armedUntil === 0 && E.sessionStartedAt > 0 && (now - E.sessionStartedAt > 240000) && (now - E.lastResultAt > 12000)) {
+                E.startRec(true);
+            }
+        }, 2000);
+    };
+
+    E.configure = function(cfg) {
+        cfg = cfg || {};
+        var wasEnabled = E.enabled;
+        E.enabled = !!cfg.enabled;
+        E.wakeLabel = cfg.wakeLabel || "Beta";
+        if (cfg.strongPattern) { try { E.strongRe = new RegExp(cfg.strongPattern, "i"); } catch (e1) {} }
+        if (cfg.fuzzyPattern) { try { E.fuzzyRe = new RegExp(cfg.fuzzyPattern, "i"); } catch (e2) { E.fuzzyRe = null; } }
+        else { E.fuzzyRe = null; }
+
+        if (!E.enabled) {
+            E.armedUntil = 0; E.pendingArmedInterim = "";
+            E.stopRecOnly(true);
+            E.setPill("off", "");
+            return;
+        }
+        E.attachGlobalListeners();
+        if (!wasEnabled) E.permissionBlocked = false;
+        if (E.speaking) {
+            E.setPill("sending", "🔊 " + E.wakeLabel + " hablando... (di «detente» o clic)");
+            return;
+        }
+        if (E.running && E.rec) {
+            var isArm = Date.now() < E.armedUntil;
+            E.setPill(isArm ? "armed" : "listening", isArm ? ("💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...") : ("🎙️ " + E.wakeLabel + " Atento"));
+        } else {
+            E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+            E.startRec(true);
+        }
+    };
+
+    W.__ecBetaEngine = E;
+    W.__ecBetaWake = E;
+})();"""
 
 
 def _emit_beta_engine_call_js(action_js: str) -> None:
-    """Inyecta (una sola vez) el motor persistente BETA v2.1 en window.parent y ejecuta `action_js`."""
+    """Inyecta (una sola vez) el motor persistente BETA v2.2 en window.parent y ejecuta `action_js`."""
     eng_lit = json.dumps(_BETA_ENGINE_V2_JS, ensure_ascii=False).replace("</", "<\\/")
     html_payload = (
         "<script>"
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.1'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.2'){"
         "var engineSrc=" + eng_lit + ";"
         "try{"
         "var oldTag=D.getElementById('ec-beta-engine-v2');"
@@ -321,7 +1189,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "s.textContent=engineSrc;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eInj){}"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.1'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.2'){"
         "try{(new W.Function(engineSrc))();}catch(eFn){}"
         "}"
         "}"
@@ -342,8 +1210,9 @@ def reproducir_voz_beta_js(
     forzar_completo: bool = False,
 ) -> None:
     """
-    Reproduce un sutil tono futurista (Web Audio API) y lee la respuesta de BETA en español
-    desde el motor persistente en window.parent (cola de frases sin cortes + auto-desbloqueo).
+    Genera voz neural estilo J.A.R.V.I.S. con ElevenLabs (si está configurado en st.secrets)
+    y la reproduce a través de Web Audio API (AnalyserNode) para animar el HUD al ritmo exacto
+    de la voz. Si ElevenLabs no está disponible, usa Web Speech API automáticamente.
     """
     jc = jcfg or {}
     max_ch = int(jc.get("voz_max_chars") or 560)
@@ -357,9 +1226,17 @@ def reproducir_voz_beta_js(
     if not texto_limpio:
         return
     frases = _dividir_texto_en_frases_voz(texto_limpio, max_chunk=165)
+
+    audio_b64, el_err = _sintetizar_elevenlabs_b64(texto_limpio, jcfg=jc)
+    if el_err:
+        st.session_state["beta_last_el_error"] = el_err
+    else:
+        st.session_state.pop("beta_last_el_error", None)
+
     opts_js = json.dumps(
         {
             "nonce": str(nonce_id),
+            "audioB64": audio_b64 or "",
             "chunks": frases,
             "voicePref": voz_pref,
             "rate": round(rate_v, 2),
@@ -372,7 +1249,7 @@ def reproducir_voz_beta_js(
 
 
 def detener_voz_beta_js(nonce_id: str) -> None:
-    """Detiene inmediatamente cualquier locución activa de BETA en el navegador."""
+    """Detiene inmediatamente cualquier locución activa (ElevenLabs o Web Speech) en el navegador."""
     nonce_js = json.dumps(str(nonce_id), ensure_ascii=False)
     _emit_beta_engine_call_js(f"var _n={nonce_js};E.stopSpeech(true);")
 
@@ -3571,6 +4448,571 @@ def _inject_beta_css() -> None:
     """, unsafe_allow_html=True)
 
 
+def render_beta_hologram_hud(
+    nombre_usuario: str,
+    depto_usuario: str,
+    sede_txt: str,
+    modelo_lbl: str,
+    estado_badge: str,
+    accent_hex: str,
+    el_activo: bool,
+    metricas_4: list[dict],
+) -> None:
+    """
+    HUD Holográfico interactivo estilo T.O.R.V.I.S. / J.A.R.V.I.S. a 60 FPS:
+      - Botón instantáneo (0 ms, guardado en localStorage) para alternar entre:
+          1) ESFERA 3D (partículas orbitales + haz holográfico inferior)
+          2) REACTOR (anillos concéntricos giratorios + espectro radial)
+      - 4 tarjetas fijas de telemetría real de database.py alrededor del núcleo.
+      - Sincronizado por Web Audio API (AnalyserNode) con la voz real de ElevenLabs.
+      - Clic directo sobre el núcleo para hablar o silenciar a BETA.
+    """
+    hud_cfg = {
+        "user": nombre_usuario,
+        "depto": depto_usuario,
+        "sede": sede_txt,
+        "model": modelo_lbl,
+        "badge": estado_badge,
+        "accent": accent_hex,
+        "ttsTag": "ELEVENLABS NEURAL" if el_activo else "WEB SPEECH",
+        "metrics": metricas_4[:4],
+    }
+    cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\\/")
+
+    hud_html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    background: transparent;
+    font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+    color: #e2f1ff;
+    overflow: hidden;
+  }}
+  .hud-shell {{
+    position: relative;
+    width: 100%;
+    height: 416px;
+    border-radius: 18px;
+    background: radial-gradient(circle at 50% 48%, #0a1f3d 0%, #061226 56%, #030914 100%);
+    border: 1.5px solid rgba(56, 189, 248, 0.42);
+    box-shadow: 0 14px 36px rgba(2, 12, 28, 0.55), inset 0 0 42px rgba(14, 165, 233, 0.12);
+    overflow: hidden;
+    user-select: none;
+  }}
+  .hud-grid-bg {{
+    position: absolute; inset: 0; pointer-events: none;
+    background-image:
+      linear-gradient(rgba(56,189,248,0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56,189,248,0.05) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }}
+  .corner {{ position: absolute; width: 18px; height: 18px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.8; }}
+  .c-tl {{ top: 10px; left: 10px; border-width: 2px 0 0 2px; border-radius: 4px 0 0 0; }}
+  .c-tr {{ top: 10px; right: 10px; border-width: 2px 2px 0 0; border-radius: 0 4px 0 0; }}
+  .c-bl {{ bottom: 10px; left: 10px; border-width: 0 0 2px 2px; border-radius: 0 0 0 4px; }}
+  .c-br {{ bottom: 10px; right: 10px; border-width: 0 2px 2px 0; border-radius: 0 0 4px 0; }}
+
+  .hud-top {{
+    position: relative; z-index: 5;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 18px 8px 18px;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+    background: linear-gradient(180deg, rgba(4, 15, 32, 0.88), rgba(4, 15, 32, 0.1));
+  }}
+  .brand-row {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .brand-title {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 16px; font-weight: 900; letter-spacing: 4px; color: #ffffff;
+    text-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
+  }}
+  .pill {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.6px;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
+  }}
+  .controls-row {{ display: flex; align-items: center; gap: 8px; }}
+  .mode-btn {{
+    cursor: pointer;
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 11px; font-weight: 800; letter-spacing: 0.5px;
+    color: #e0f2fe;
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.45), rgba(2, 132, 199, 0.35));
+    border: 1px solid #38bdf8;
+    border-radius: 999px;
+    padding: 5px 12px;
+    transition: all 0.2s ease;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+  }}
+  .mode-btn:hover {{
+    background: rgba(56, 189, 248, 0.32);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.55);
+    transform: translateY(-1px);
+  }}
+  .clock-box {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 12px; font-weight: 800; color: #7dd3fc;
+    background: rgba(2, 12, 27, 0.7);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    padding: 4px 10px; border-radius: 8px;
+  }}
+
+  #hudCanvas {{
+    position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: pointer;
+  }}
+
+  .m-card {{
+    position: absolute; z-index: 4;
+    width: 196px; padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(6, 20, 42, 0.78);
+    border: 1px solid rgba(56, 189, 248, 0.42);
+    backdrop-filter: blur(6px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }}
+  .m-card.alert {{
+    border-color: rgba(239, 68, 68, 0.8);
+    box-shadow: 0 0 16px rgba(239, 68, 68, 0.28);
+  }}
+  .m-card.ok {{
+    border-color: rgba(34, 197, 94, 0.65);
+  }}
+  .m-tl {{ top: 76px; left: 22px; }}
+  .m-tr {{ top: 76px; right: 22px; text-align: right; }}
+  .m-bl {{ bottom: 68px; left: 22px; }}
+  .m-br {{ bottom: 68px; right: 22px; text-align: right; }}
+
+  .m-label {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.9px;
+    color: #7dd3fc; text-transform: uppercase;
+  }}
+  .m-val {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 22px; font-weight: 900; color: #ffffff;
+    margin: 2px 0; line-height: 1.1;
+  }}
+  .m-sub {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .m-bar-wrap {{
+    margin-top: 6px; height: 4px; width: 100%; border-radius: 99px;
+    background: rgba(148, 163, 184, 0.2); overflow: hidden;
+  }}
+  .m-bar-fill {{ height: 100%; border-radius: 99px; transition: width 0.4s ease; }}
+
+  .hud-bottom {{
+    position: absolute; bottom: 12px; left: 18px; right: 18px; z-index: 5;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    pointer-events: none;
+  }}
+  .hud-state-txt {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 11px; font-weight: 800; letter-spacing: 1.2px; color: #38bdf8;
+    text-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+  }}
+  .hud-hint {{ font-size: 11px; color: #94a3b8; }}
+
+  @media (max-width: 720px) {{
+    .m-card {{ width: 145px; padding: 7px 9px; }}
+    .m-val {{ font-size: 17px; }}
+    .hud-hint {{ display: none; }}
+  }}
+</style>
+</head>
+<body>
+<div class="hud-shell" id="hudShell">
+  <div class="hud-grid-bg"></div>
+  <div class="corner c-tl"></div><div class="corner c-tr"></div>
+  <div class="corner c-bl"></div><div class="corner c-br"></div>
+
+  <div class="hud-top">
+    <div class="brand-row">
+      <span class="brand-title">B.E.T.A</span>
+      <span class="pill" id="badgeEl"></span>
+      <span class="pill" id="ttsEl"></span>
+      <span class="pill" id="modEl"></span>
+    </div>
+    <div class="controls-row">
+      <button class="mode-btn" id="btnToggleMode" title="Alternar diseño visual entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">
+        ⚛️ Cambiar a REACTOR (J.A.R.V.I.S.)
+      </button>
+      <div class="clock-box" id="hudClock">--:--:--</div>
+    </div>
+  </div>
+
+  <canvas id="hudCanvas" title="Haz clic en el núcleo para activar escucha por voz o silenciar a BETA"></canvas>
+
+  <div class="m-card m-tl" id="mc0"></div>
+  <div class="m-card m-tr" id="mc1"></div>
+  <div class="m-card m-bl" id="mc2"></div>
+  <div class="m-card m-br" id="mc3"></div>
+
+  <div class="hud-bottom">
+    <div class="hud-state-txt" id="hudStateTxt">● EN LÍNEA • STANDBY</div>
+    <div class="hud-hint" id="hudUserTxt"></div>
+  </div>
+</div>
+
+<script>
+(function() {{
+  var CFG = {cfg_json};
+  var W = window.parent || window;
+
+  function escHtml(s) {{
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }}
+
+  document.getElementById("badgeEl").textContent = CFG.badge;
+  document.getElementById("badgeEl").style.borderColor = CFG.accent;
+  document.getElementById("ttsEl").textContent = "🎙️ " + CFG.ttsTag;
+  document.getElementById("modEl").textContent = CFG.model;
+  document.getElementById("hudUserTxt").textContent = "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Clic en el núcleo para hablar/silenciar";
+
+  var metrics = CFG.metrics || [];
+  for (var i = 0; i < 4; i++) {{
+    var el = document.getElementById("mc" + i);
+    var m = metrics[i] || {{ label: "TELEMETRÍA", value: "—", sub: "", pct: 50, color: "#38bdf8", state: "info" }};
+    if (m.state === "alert") el.classList.add("alert");
+    else if (m.state === "ok") el.classList.add("ok");
+    var barPct = Math.max(6, Math.min(100, Number(m.pct || 50)));
+    var col = escHtml(m.color || "#38bdf8");
+    el.innerHTML =
+      '<div class="m-label">' + escHtml(m.label) + '</div>' +
+      '<div class="m-val" style="color:' + col + ';">' + escHtml(m.value) + '</div>' +
+      '<div class="m-sub">' + escHtml(m.sub) + '</div>' +
+      '<div class="m-bar-wrap"><div class="m-bar-fill" style="width:' + barPct + '%; background:' + col + ';"></div></div>';
+  }}
+
+  function updateClock() {{
+    var d = new Date();
+    var hh = String(d.getHours()).padStart(2, "0");
+    var mm = String(d.getMinutes()).padStart(2, "0");
+    var ss = String(d.getSeconds()).padStart(2, "0");
+    document.getElementById("hudClock").textContent = hh + ":" + mm + ":" + ss;
+  }}
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  var STORAGE_KEY = "ec_beta_hud_visual_mode";
+  var visualMode = "sphere";
+  try {{
+    var saved = W.localStorage.getItem(STORAGE_KEY);
+    if (saved === "reactor" || saved === "sphere") visualMode = saved;
+  }} catch (eLS) {{}}
+
+  var btnMode = document.getElementById("btnToggleMode");
+  function syncModeButton() {{
+    if (visualMode === "sphere") {{
+      btnMode.textContent = "⚛️ Cambiar a REACTOR (J.A.R.V.I.S.)";
+    }} else {{
+      btnMode.textContent = "🌐 Cambiar a ESFERA 3D (T.O.R.V.I.S.)";
+    }}
+  }}
+  syncModeButton();
+  btnMode.onclick = function(ev) {{
+    ev.stopPropagation();
+    visualMode = (visualMode === "sphere") ? "reactor" : "sphere";
+    try {{ W.localStorage.setItem(STORAGE_KEY, visualMode); }} catch (eS) {{}}
+    syncModeButton();
+  }};
+
+  var canvas = document.getElementById("hudCanvas");
+  var ctx = canvas.getContext("2d");
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  var cw = 900, ch = 416;
+
+  function resize() {{
+    var rect = canvas.getBoundingClientRect();
+    cw = rect.width || 900;
+    ch = rect.height || 416;
+    canvas.width = Math.floor(cw * dpr);
+    canvas.height = Math.floor(ch * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }}
+  resize();
+  window.addEventListener("resize", resize);
+
+  canvas.onclick = function() {{
+    try {{
+      if (W.__ecBetaEngine && W.__ecBetaEngine.triggerMicClick) {{
+        W.__ecBetaEngine.triggerMicClick();
+      }}
+    }} catch (eClick) {{}}
+  }};
+
+  var N_PTS = 230;
+  var pts = [];
+  var goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for (var p = 0; p < N_PTS; p++) {{
+    var y = 1 - (p / (N_PTS - 1)) * 2;
+    var r = Math.sqrt(Math.max(0, 1 - y * y));
+    var theta = goldenAngle * p;
+    pts.push({{
+      x: Math.cos(theta) * r,
+      y: y,
+      z: Math.sin(theta) * r,
+      size: 1.1 + (p % 3) * 0.55,
+      bandIdx: p % 24
+    }});
+  }}
+
+  function getEngineState() {{
+    try {{
+      if (W.__ecBetaEngine && W.__ecBetaEngine.getVisualState) {{
+        return W.__ecBetaEngine.getVisualState();
+      }}
+    }} catch (eG) {{}}
+    return {{ mode: "idle", level: 0.08, bands: new Array(24).fill(0.06), statusText: "EN LÍNEA • STANDBY", engine: CFG.ttsTag }};
+  }}
+
+  function hexToRgb(hex) {{
+    var h = (hex || "#38bdf8").replace("#", "");
+    if (h.length !== 6) return [56, 189, 248];
+    return [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)];
+  }}
+
+  var rotY = 0, rotX = 0.22, smoothLevel = 0.08;
+  var stateTxtEl = document.getElementById("hudStateTxt");
+
+  function drawConnectors(cx, cy, rgb) {{
+    if (cw < 650) return;
+    var col = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.28)";
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.1;
+    var targets = [
+      [220, 114, cx - 102, cy - 38],
+      [cw - 220, 114, cx + 102, cy - 38],
+      [220, ch - 104, cx - 102, cy + 38],
+      [cw - 220, ch - 104, cx + 102, cy + 38]
+    ];
+    for (var i = 0; i < targets.length; i++) {{
+      var t = targets[i];
+      var midX = (t[0] + t[2]) * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(t[0], t[1]);
+      ctx.lineTo(midX, t[1]);
+      ctx.lineTo(t[2], t[3]);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.85)";
+      ctx.beginPath();
+      ctx.arc(t[2], t[3], 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }}
+  }}
+
+  function drawBottomWave(cx, baseY, bands, rgb) {{
+    var n = bands.length || 24;
+    var barW = 4, gap = 3;
+    var totalW = n * (barW + gap);
+    var startX = cx - totalW / 2;
+    for (var i = 0; i < n; i++) {{
+      var v = bands[i] || 0.05;
+      var bh = Math.max(3, v * 30);
+      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.35 + v * 0.65).toFixed(2) + ")";
+      ctx.fillRect(startX + i * (barW + gap), baseY - bh * 0.5, barW, bh);
+    }}
+  }}
+
+  function drawSphereMode(cx, cy, st, rgb, tSec) {{
+    var R = 74 + smoothLevel * 22;
+    var baseY = cy + 106;
+
+    var coneGrad = ctx.createLinearGradient(cx, cy + 20, cx, baseY);
+    coneGrad.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.02)");
+    coneGrad.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.20 + smoothLevel * 0.18).toFixed(2) + ")");
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx - R * 0.92, cy + 16);
+    ctx.lineTo(cx + R * 0.92, cy + 16);
+    ctx.lineTo(cx + 52, baseY);
+    ctx.lineTo(cx - 52, baseY);
+    ctx.closePath();
+    ctx.fill();
+
+    for (var e = 0; e < 3; e++) {{
+      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.55 - e * 0.16) + ")";
+      ctx.lineWidth = e === 0 ? 1.8 : 1.0;
+      ctx.beginPath();
+      ctx.ellipse(cx, baseY, 54 + e * 18 + smoothLevel * 8, 9 + e * 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }}
+
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.45)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, R * 1.38, R * 0.28, Math.sin(tSec * 0.4) * 0.08, 0, Math.PI * 2);
+    ctx.stroke();
+
+    var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+    var cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+    var projected = [];
+    for (var i = 0; i < pts.length; i++) {{
+      var pt = pts[i];
+      var bVal = (st.bands && st.bands[pt.bandIdx]) ? st.bands[pt.bandIdx] : 0.05;
+      var radScale = R * (1 + bVal * 0.34);
+
+      var x1 = pt.x * cosY - pt.z * sinY;
+      var z1 = pt.x * sinY + pt.z * cosY;
+      var y2 = pt.y * cosX - z1 * sinX;
+      var z2 = pt.y * sinX + z1 * cosX;
+
+      var depth = 300 / (300 - z2 * radScale);
+      projected.push({{
+        sx: cx + x1 * radScale * depth,
+        sy: cy + y2 * radScale * depth,
+        z: z2,
+        r: pt.size * depth * (1 + bVal * 0.7),
+        alpha: Math.max(0.18, Math.min(1.0, (z2 + 1.3) * 0.48 + bVal * 0.4))
+      }});
+    }}
+    projected.sort(function(a, b) {{ return a.z - b.z; }});
+
+    var glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, R * 1.25);
+    glow.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.28 + smoothLevel * 0.35).toFixed(2) + ")");
+    glow.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * 1.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (var j = 0; j < projected.length; j++) {{
+      var pr = projected[j];
+      ctx.fillStyle = "rgba(" + Math.min(255, rgb[0] + 65) + "," + Math.min(255, rgb[1] + 55) + "," + Math.min(255, rgb[2] + 45) + "," + pr.alpha.toFixed(2) + ")";
+      ctx.beginPath();
+      ctx.arc(pr.sx, pr.sy, pr.r, 0, Math.PI * 2);
+      ctx.fill();
+    }}
+
+    ctx.fillStyle = "rgba(224, 242, 254, 0.9)";
+    ctx.font = "900 12px 'JetBrains Mono', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("B . E . T . A", cx, baseY + 28);
+  }}
+
+  function drawReactorMode(cx, cy, st, rgb, tSec) {{
+    var colFull = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+    var boost = smoothLevel * 18;
+
+    var radG = ctx.createRadialGradient(cx, cy, 8, cx, cy, 128 + boost);
+    radG.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.42 + smoothLevel * 0.38).toFixed(2) + ")");
+    radG.addColorStop(0.55, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.10)");
+    radG.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = radG;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 128 + boost, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(tSec * (st.mode === "thinking" ? 1.8 : 0.35));
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.55)";
+    ctx.lineWidth = 2.4;
+    for (var s = 0; s < 6; s++) {{
+      var a0 = s * (Math.PI / 3) + 0.08;
+      ctx.beginPath();
+      ctx.arc(0, 0, 102 + boost * 0.5, a0, a0 + 0.72);
+      ctx.stroke();
+    }}
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-tSec * (st.mode === "speaking" ? 1.35 : 0.6));
+    ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.85)";
+    ctx.lineWidth = 4.5;
+    ctx.setLineDash([18, 10, 6, 10]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 80 + boost * 0.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    var nSp = 36;
+    var innerR = 54 + boost * 0.25;
+    for (var b = 0; b < nSp; b++) {{
+      var ang = (b / nSp) * Math.PI * 2 - Math.PI / 2;
+      var val = (st.bands && st.bands[b % st.bands.length]) ? st.bands[b % st.bands.length] : 0.08;
+      var len = 6 + val * 34;
+      ctx.strokeStyle = "rgba(" + Math.min(255, rgb[0] + 60) + "," + Math.min(255, rgb[1] + 55) + "," + Math.min(255, rgb[2] + 40) + "," + (0.45 + val * 0.55).toFixed(2) + ")";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * innerR, cy + Math.sin(ang) * innerR);
+      ctx.lineTo(cx + Math.cos(ang) * (innerR + len), cy + Math.sin(ang) * (innerR + len));
+      ctx.stroke();
+    }}
+
+    ctx.strokeStyle = colFull;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 45 + boost * 0.2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    var coreG = ctx.createRadialGradient(cx, cy, 2, cx, cy, 34 + boost * 0.25);
+    coreG.addColorStop(0, "#ffffff");
+    coreG.addColorStop(0.45, colFull);
+    coreG.addColorStop(1, "rgba(3, 105, 161, 0.2)");
+    ctx.fillStyle = coreG;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 34 + boost * 0.25, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#031124";
+    ctx.font = "900 11px 'JetBrains Mono', Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("BETA", cx, cy);
+    ctx.textBaseline = "alphabetic";
+  }}
+
+  function frame(ts) {{
+    var tSec = ts * 0.001;
+    var st = getEngineState();
+    smoothLevel += (st.level - smoothLevel) * 0.22;
+
+    var activeHex = CFG.accent || "#38bdf8";
+    if (st.mode === "armed") activeHex = "#22c55e";
+    else if (st.mode === "thinking") activeHex = "#f59e0b";
+    else if (st.mode === "speaking") activeHex = "#38bdf8";
+    var rgb = hexToRgb(activeHex);
+
+    var speedY = st.mode === "thinking" ? 0.036 : (st.mode === "speaking" ? 0.014 + smoothLevel * 0.025 : 0.007);
+    rotY += speedY;
+
+    ctx.clearRect(0, 0, cw, ch);
+    var cx = cw * 0.5;
+    var cy = ch * 0.52;
+
+    drawConnectors(cx, cy, rgb);
+    if (visualMode === "sphere") {{
+      drawSphereMode(cx, cy - 10, st, rgb, tSec);
+    }} else {{
+      drawReactorMode(cx, cy, st, rgb, tSec);
+    }}
+    drawBottomWave(cx, ch - 26, st.bands || [], rgb);
+
+    stateTxtEl.style.color = activeHex;
+    stateTxtEl.textContent = "● " + (st.statusText || "EN LÍNEA • STANDBY");
+
+    requestAnimationFrame(frame);
+  }}
+  requestAnimationFrame(frame);
+}})();
+</script>
+</body>
+</html>"""
+
+    components.html(hud_html, height=424, scrolling=False)
+
+
 def render_beta_home_strip(
     db,
     logic,
@@ -4185,36 +5627,85 @@ def render_beta_tab(
     depto_u = html.escape(user.get("departamento") or "Planta")
     modelo_lbl = html.escape(st.session_state.get("beta_last_model") or models_chain[0])
 
-    # --- CABECERA HOLOGRÁFICA BETA ---
-    st.markdown(f"""
-    <div class="beta-hud">
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:16px;">
-            <div style="display:flex; align-items:center; gap:18px;">
-                <div class="beta-orb-wrap" style="--j-accent:{orb_accent}; --j-glow:{orb_glow};">
-                    <div class="beta-ring-outer"></div>
-                    <div class="beta-ring-mid"></div>
-                    <div class="beta-core"></div>
-                </div>
-                <div>
-                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                        <span style="font-size:1.7rem; font-weight:900; letter-spacing:2.4px; color:#ffffff;">BETA</span>
-                        <span class="beta-badge" style="background:rgba(15,23,42,0.6); border:1px solid {orb_accent}; color:#f8fafc;">{estado_badge}</span>
-                        <span class="beta-badge" style="background:rgba(56,189,248,0.16); border:1px solid rgba(125,211,252,0.5); color:#bae6fd;">FASE 4 • {modelo_lbl}</span>
-                    </div>
-                    <div style="font-size:13px; color:#cbd5e1; margin-top:4px;">
-                        Hola, <b>{html.escape(str(user.get("name") or u_first))}</b> ({depto_u}{sede_chip}). Voz sin cortes, Taller Manos Libres, Gráficas Plotly, Agua/Ósmosis, Visión y Relevo de Turno.
-                    </div>
-                </div>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">🎫 {len(abiertos_j)} OTs</span>
-                <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">🚨 {len(alertas_j)} Alarmas</span>
-                <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">📅 {len(prox7_j)} PM 7d</span>
-                <span class="beta-badge" style="background:rgba(255,255,255,0.10); border:1px solid rgba(255,255,255,0.2); color:#ffffff;">📦 {len(reps_bajos_j)} Stock Bajo</span>
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    # --- 4 INDICADORES FIJOS DE TELEMETRÍA REAL PARA EL HUD ---
+    try:
+        meta_mttr_hud = db.get_meta_mttr("GLOBAL")
+        escalados_hud = [
+            e for e in db.detectar_escalamientos_mttr(horas_limite=meta_mttr_hud)
+            if areas_filtro is None or e.get("area") in areas_filtro
+        ]
+    except Exception:
+        escalados_hud = []
+
+    iot_on_hud, iot_tot_hud = 0, 0
+    try:
+        balizas_hud = [
+            b for b in db.get_balizas_config(solo_activas=True)
+            if areas_filtro is None or b.get("area") in areas_filtro
+        ]
+        ult_tel_hud = db.get_ultima_telemetria_por_balizas()
+        iot_tot_hud = len(balizas_hud)
+        for b_h in balizas_hud:
+            tr_h = ult_tel_hud.get(b_h["baliza_id"].upper())
+            if not tr_h:
+                continue
+            m_hw_h = b_h.get("modo_hardware", "baliza_cableada")
+            umb_h = db.MODOS_HARDWARE_BALIZA.get(m_hw_h, {}).get("offline_default_seg", 90)
+            if db.evaluar_conectividad_baliza(tr_h, umbral_offline_seg=umb_h).get("en_linea"):
+                iot_on_hud += 1
+    except Exception:
+        iot_on_hud, iot_tot_hud = 0, 0
+
+    el_cfg_hud = _get_elevenlabs_config(jcfg)
+    metricas_4_hud = [
+        {
+            "label": "OTs ABIERTAS",
+            "value": str(len(abiertos_j)),
+            "sub": f"MTTR venc.: {len(escalados_hud)}" if escalados_hud else "Dentro de meta MTTR",
+            "pct": min(100, len(abiertos_j) * 12) if abiertos_j else 15,
+            "color": "#ef4444" if escalados_hud else ("#38bdf8" if abiertos_j else "#22c55e"),
+            "state": "alert" if escalados_hud else ("ok" if not abiertos_j else "info"),
+        },
+        {
+            "label": "ALARMAS & CRÍTICOS",
+            "value": f"{len(alertas_j)} / {len(crit_j)}",
+            "sub": "Alertas activas / Equipos crít.",
+            "pct": min(100, (len(alertas_j) + len(crit_j)) * 20) if (alertas_j or crit_j) else 10,
+            "color": "#ef4444" if (alertas_j or crit_j) else "#22c55e",
+            "state": "alert" if (alertas_j or crit_j) else "ok",
+        },
+        {
+            "label": "TELEMETRÍA IoT" if iot_tot_hud > 0 else "PM PRÓX. 7 DÍAS",
+            "value": f"{iot_on_hud}/{iot_tot_hud}" if iot_tot_hud > 0 else str(len(prox7_j)),
+            "sub": f"Nodos en línea • PM 7d: {len(prox7_j)}" if iot_tot_hud > 0 else "Preventivos agendados",
+            "pct": int((iot_on_hud / max(1, iot_tot_hud)) * 100) if iot_tot_hud > 0 else min(100, len(prox7_j) * 15),
+            "color": "#22c55e" if (iot_tot_hud > 0 and iot_on_hud == iot_tot_hud) else "#38bdf8",
+            "state": "ok" if (iot_tot_hud > 0 and iot_on_hud == iot_tot_hud) else "info",
+        },
+        {
+            "label": "STOCK CRÍTICO",
+            "value": str(len(reps_bajos_j)),
+            "sub": "Repuestos en mínimo" if reps_bajos_j else "Inventario saludable",
+            "pct": min(100, len(reps_bajos_j) * 18) if reps_bajos_j else 100,
+            "color": "#f59e0b" if reps_bajos_j else "#22c55e",
+            "state": "alert" if len(reps_bajos_j) >= 3 else ("ok" if not reps_bajos_j else "info"),
+        },
+    ]
+
+    # --- HUD HOLOGRÁFICO DUAL (ESFERA 3D T.O.R.V.I.S. <-> REACTOR J.A.R.V.I.S.) ---
+    render_beta_hologram_hud(
+        nombre_usuario=str(user.get("name") or u_first),
+        depto_usuario=str(user.get("departamento") or "Planta"),
+        sede_txt=f" • {sede_activa}" if multi_sede_activo else "",
+        modelo_lbl=str(st.session_state.get("beta_last_model") or models_chain[0]),
+        estado_badge=estado_badge,
+        accent_hex=orb_accent,
+        el_activo=el_cfg_hud["enabled"],
+        metricas_4=metricas_4_hud,
+    )
+
+    if is_admin and st.session_state.get("beta_last_el_error"):
+        st.caption(f"⚠️ ElevenLabs fallback a voz local: `{st.session_state['beta_last_el_error']}`")
 
     if is_admin:
         _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
@@ -4242,6 +5733,17 @@ def render_beta_tab(
     st.session_state.setdefault("beta_voz_out", True)
     st.session_state.setdefault("beta_messages", [])
     st.session_state.setdefault("beta_last_audio_sig", None)
+
+    st.session_state.setdefault("beta_tts_motor", "elevenlabs")
+    if _get_elevenlabs_config(jcfg)["api_key"]:
+        st.radio(
+            "Motor de voz",
+            ["elevenlabs", "webspeech"],
+            horizontal=True,
+            key="beta_tts_motor",
+            format_func=lambda x: "🎙️ ElevenLabs (Voz J.A.R.V.I.S. + Ondas FFT reales)" if x == "elevenlabs" else "🔊 Voz del Navegador (Sin consumo de créditos)",
+            label_visibility="collapsed",
+        )
 
     vc1, vc2, vc3, vc4 = st.columns([1.4, 1.0, 1.0, 1.0], vertical_alignment="center")
     voz_activa = vc1.checkbox(
