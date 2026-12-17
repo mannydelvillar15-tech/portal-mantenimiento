@@ -3635,6 +3635,264 @@ def _construir_system_instruction(
 
 
 
+def _intentar_comando_hud_directo(prompt_texto: str) -> dict | None:
+    """
+    Intercepta en < 5 ms órdenes directas para controlar el HUD holográfico de BETA:
+      - Volver a 'solo la esfera' / limpiar tarjetas proyectadas de pantalla.
+      - Mostrar u ocultar el menú lateral izquierdo del portal.
+    """
+    import unicodedata as _ud_hud
+
+    raw = str(prompt_texto or "").strip()
+    if not raw or len(raw) > 85:
+        return None
+    norm = "".join(c for c in _ud_hud.normalize("NFD", raw.lower()) if _ud_hud.category(c) != "Mn")
+    norm = re.sub(r"[¿?¡!.,;:]+", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+
+    # 1. Limpiar tarjetas / volver a solo la esfera
+    if re.search(
+        r"\b(?:"
+        r"solo\s+(?:la\s+)?esfera|"
+        r"solo\s+(?:el\s+)?nucleo|"
+        r"solo\s+(?:el\s+)?reactor|"
+        r"limpi(?:a|ar)\s+(?:la\s+)?(?:pantalla|hud|vista|informacion|datos|panel)|"
+        r"quit(?:a|ar)\s+(?:la\s+|las\s+|los\s+|esa\s+|esta\s+)?(?:informacion|datos|tarjetas|detalles|resultados|panel)|"
+        r"ocult(?:a|ar)\s+(?:la\s+|las\s+|los\s+|esa\s+|esta\s+)?(?:informacion|datos|tarjetas|detalles|resultados|panel)|"
+        r"cerr(?:a|ar)\s+(?:el\s+|los\s+|la\s+)?(?:panel|resultados|tarjetas|detalles|informacion)|"
+        r"borr(?:a|ar)\s+(?:la\s+)?(?:pantalla|resultados|tarjetas)|"
+        r"pantalla\s+limpia|"
+        r"modo\s+reposo|"
+        r"volver\s+a\s+(?:la\s+)?esfera|"
+        r"deja(?:r)?\s+solo\s+(?:la\s+)?esfera"
+        r")\b",
+        norm,
+    ):
+        return {
+            "ok": True,
+            "texto": "Pantalla limpia. Dejando únicamente el núcleo en espera.",
+            "texto_voz_corto": "Listo, pantalla limpia.",
+            "modelo": "hud-directo",
+            "tools_usadas": ["control_hud_beta"],
+            "pending_actions": {"hud_clear": True},
+            "error": "",
+        }
+
+    # 2. Mostrar / ocultar menú desplegable izquierdo
+    if re.search(r"\b(?:muestra|mostrar|abre|abrir|ver|volver\s+al|regresar\s+al)\s+(?:el\s+)?menu(?:\s+lateral|\s+izquierdo|\s+desplegable)?\b", norm):
+        return {
+            "ok": True,
+            "texto": "Mostrando el menú lateral izquierdo.",
+            "texto_voz_corto": "Mostrando el menú lateral.",
+            "modelo": "hud-directo",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "desactivar_taller"}},
+            "error": "",
+        }
+    if re.search(r"\b(?:oculta|ocultar|esconde|esconder|cierra|cerrar)\s+(?:el\s+)?menu(?:\s+lateral|\s+izquierdo|\s+desplegable)?\b", norm):
+        return {
+            "ok": True,
+            "texto": "Ocultando el menú lateral para vista completa de BETA.",
+            "texto_voz_corto": "Menú oculto.",
+            "modelo": "hud-directo",
+            "tools_usadas": ["navegar_o_controlar_portal"],
+            "pending_actions": {"nav": {"accion": "activar_taller"}},
+            "error": "",
+        }
+
+    return None
+
+
+def _limpiar_md_linea_hud(txt: str) -> str:
+    s = str(txt or "").strip()
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"[`*_#>~]", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _color_semantica_hud(texto: str) -> tuple[str, str]:
+    low = str(texto or "").lower()
+    if any(k in low for k in ("alarma", "crític", "critic", "vencid", "falla", "detenid", "urgente", "error", "peligro", "alto riesgo")):
+        return "#ef4444", "alert"
+    if any(k in low for k in ("advertencia", "stock bajo", "mínimo", "minimo", "pendiente", "próxim", "proxim", "reponer", "observación")):
+        return "#f59e0b", "warn"
+    if any(k in low for k in ("óptim", "optim", "estable", "completad", "conforme", "disponible", "confirmado", "sin alertas", "al día")):
+        return "#22c55e", "ok"
+    return "#38bdf8", "info"
+
+
+def _extraer_tarjetas_holograficas_beta(
+    pregunta: str,
+    respuesta: str,
+    tools_usadas: list[str] | None = None,
+    tiene_extra_debajo: bool = False,
+) -> dict:
+    """
+    Convierte cualquier respuesta de BETA en una proyección holográfica estructurada
+    de 1 a 4 tarjetas que emergen desde el núcleo central (esfera/reactor).
+    """
+    preg_clean = _limpiar_md_linea_hud(str(pregunta or "").replace("🎙️ BETA:", "").replace("🎙️", ""))[:105]
+    raw = re.sub(r"```[\s\S]*?```", "", str(respuesta or "")).strip()
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+
+    resumen_lines = []
+    bullets = []
+    table_headers = []
+    table_rows = []
+
+    for ln in lines:
+        if ln.startswith("|") and ln.endswith("|"):
+            cells = [_limpiar_md_linea_hud(c) for c in ln.strip("|").split("|")]
+            if all(re.match(r"^[-: ]*$", c) for c in cells):
+                continue
+            if not table_headers:
+                table_headers = [c for c in cells if c]
+            else:
+                table_rows.append(cells)
+            continue
+        m_bul = re.match(r"^(?:[*•-]|\d+[.)])\s+(.+)$", ln)
+        if m_bul:
+            bullets.append(m_bul.group(1).strip())
+        elif not bullets and not table_rows:
+            cl = _limpiar_md_linea_hud(ln)
+            if cl:
+                resumen_lines.append(cl)
+        else:
+            cl = _limpiar_md_linea_hud(ln)
+            if cl and len(cl) > 6:
+                bullets.append(cl)
+
+    resumen = " ".join(resumen_lines).strip()
+    if len(resumen) > 220:
+        resumen = resumen[:217].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+    tarjetas: list[dict] = []
+
+    if table_rows and table_headers:
+        per_card = max(1, (len(table_rows) + 3) // 4)
+        for ci in range(0, min(len(table_rows), per_card * 4), per_card):
+            chunk = table_rows[ci:ci + per_card]
+            row0 = chunk[0]
+            tit = (row0[0] if row0 else f"DATO {len(tarjetas)+1}")[:34]
+            val = (row0[1] if len(row0) > 1 else "")[:38]
+            items_c = []
+            for rw in chunk:
+                pares = [
+                    f"{table_headers[j]}: {rw[j]}"
+                    for j in range(min(len(table_headers), len(rw)))
+                    if rw[j]
+                ]
+                if pares:
+                    items_c.append(" • ".join(pares[:4]))
+            col_c, est_c = _color_semantica_hud(" ".join(items_c))
+            tarjetas.append({
+                "titulo": tit.upper(),
+                "valor": val,
+                "items": items_c[:4],
+                "color": col_c,
+                "estado": est_c,
+            })
+
+    elif bullets:
+        parsed_items = []
+        for b_raw in bullets:
+            m_kv = re.match(r"^(?:[^\wÁÉÍÓÚáéíóúñÑ]{0,4})\*\*([^*]{2,48}?)\*\*\s*[:—–-]\s*(.+)$", b_raw)
+            if not m_kv:
+                m_kv = re.match(r"^([^:]{3,38}?):\s+(.+)$", _limpiar_md_linea_hud(b_raw))
+            if m_kv:
+                k_t = _limpiar_md_linea_hud(m_kv.group(1)).rstrip(":")
+                v_t = _limpiar_md_linea_hud(m_kv.group(2))
+                parsed_items.append((k_t, v_t))
+            else:
+                parsed_items.append(("", _limpiar_md_linea_hud(b_raw)))
+
+        if len(parsed_items) <= 4:
+            for idx_b, (k_t, v_t) in enumerate(parsed_items):
+                tit = (k_t or f"DETALLE {idx_b + 1}")[:34].upper()
+                val_short = ""
+                items_c = [v_t]
+                m_num = re.match(r"^([A-Z0-9-]{3,14}|\d+(?:[.,]\d+)?\s*(?:%|h|hrs|°C|bar|mm/s|OTs|pendientes?)?)\b[.,;:\s—–-]*(.*)$", v_t)
+                if m_num and len(m_num.group(1)) <= 22 and m_num.group(2):
+                    val_short = m_num.group(1).strip()
+                    items_c = [m_num.group(2).strip()]
+                elif len(v_t) <= 34:
+                    val_short = v_t
+                    items_c = []
+                col_c, est_c = _color_semantica_hud(f"{tit} {v_t}")
+                tarjetas.append({
+                    "titulo": tit,
+                    "valor": val_short,
+                    "items": items_c,
+                    "color": col_c,
+                    "estado": est_c,
+                })
+        else:
+            n_groups = 4
+            chunk_sz = (len(parsed_items) + n_groups - 1) // n_groups
+            for g_i in range(0, len(parsed_items), chunk_sz):
+                grp = parsed_items[g_i:g_i + chunk_sz]
+                if not grp:
+                    continue
+                tit0 = grp[0][0] if grp[0][0] else f"BLOQUE {len(tarjetas) + 1}"
+                tit = f"{tit0[:24]} (+{len(grp)-1})" if (len(grp) > 1 and grp[0][0]) else tit0[:34]
+                items_c = [f"{k}: {v}" if k else v for k, v in grp[:4]]
+                col_c, est_c = _color_semantica_hud(" ".join(items_c))
+                tarjetas.append({
+                    "titulo": tit.upper(),
+                    "valor": f"{len(grp)} ítem(s)",
+                    "items": items_c,
+                    "color": col_c,
+                    "estado": est_c,
+                })
+                if len(tarjetas) >= 4:
+                    break
+
+    if not tarjetas and raw:
+        clean_all = _limpiar_md_linea_hud(raw)
+        frases = [f.strip() for f in re.split(r"(?<=[.!?])\s+", clean_all) if f.strip()]
+        if not resumen and frases:
+            resumen = frases[0][:210]
+        resto = frases[1:] if len(frases) > 1 else frases
+        col_c, est_c = _color_semantica_hud(clean_all)
+        if len(resto) <= 2:
+            tarjetas.append({
+                "titulo": "RESPUESTA BETA",
+                "valor": "",
+                "items": resto[:2] or [clean_all[:200]],
+                "color": col_c,
+                "estado": est_c,
+            })
+        else:
+            mid = (len(resto) + 1) // 2
+            tarjetas.append({
+                "titulo": "ANÁLISIS PRINCIPAL",
+                "valor": "",
+                "items": resto[:mid][:3],
+                "color": col_c,
+                "estado": est_c,
+            })
+            tarjetas.append({
+                "titulo": "DETALLE / ACCIÓN",
+                "valor": "",
+                "items": resto[mid:][:3],
+                "color": "#38bdf8",
+                "estado": "info",
+            })
+
+    if not resumen:
+        resumen = _limpiar_md_linea_hud(raw)[:200]
+
+    return {
+        "pregunta": preg_clean,
+        "resumen": resumen,
+        "tarjetas": tarjetas[:4],
+        "tools": list(dict.fromkeys(tools_usadas or []))[:4],
+        "tiene_extra_debajo": bool(tiene_extra_debajo),
+        "ts": datetime.now().strftime("%H:%M:%S"),
+    }
+
+
 def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = False) -> dict | None:
     """
     Detecta comandos explícitos de cambio de pestaña/sección en < 10 ms (tanto con API como en modo local),
@@ -3824,11 +4082,14 @@ def ejecutar_turno_beta(
     Ejecuta un turno completo de conversación con BETA usando Gemini + Function Calling.
     Retorna {'ok': bool, 'texto': str, 'modelo': str, 'tools_usadas': list[str], 'error': str}.
     """
-    # Intercepción instantánea por voz/texto para fichaje RFID y navegación directa entre pestañas
+    # Intercepción instantánea por voz/texto para fichaje RFID, control HUD (solo esfera / menú) y navegación
     if prompt_texto and not audio_bytes:
         _fast_fch = _intentar_comando_fichaje_directo(prompt_texto, db=db, cfg=cfg, user=user)
         if _fast_fch is not None:
             return _fast_fch
+        _fast_hud = _intentar_comando_hud_directo(prompt_texto)
+        if _fast_hud is not None:
+            return _fast_hud
         _fast_nav = _intentar_comando_navegacion_directo(prompt_texto, is_admin=is_admin)
         if _fast_nav is not None:
             return _fast_nav
@@ -4372,18 +4633,19 @@ def render_beta_hologram_hud(
     estado_badge: str,
     accent_hex: str,
     metricas_4: list[dict],
-    ultimo_dialogo: str = "",
-    ultima_pregunta: str = "",
+    hud_view: dict | None = None,
+    menu_oculto: bool = False,
+    panel_abierto: bool = False,
 ) -> None:
     """
-    HUD Holográfico a pantalla grande (ocupando toda la ventana) estilo T.O.R.V.I.S. / J.A.R.V.I.S. a 60 FPS:
-      - Alternancia instantánea 0 ms entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.).
-      - Botón Pantalla Completa nativa del navegador para ocupar el 100% del monitor.
-      - 4 tarjetas fijas de telemetría real de database.py alrededor del núcleo.
-      - Subtítulo flotante con la última respuesta de BETA y onda vocal sin superposiciones.
-      - 100% gratis con la voz integrada del navegador (sin costos por créditos externos).
+    HUD Holográfico a ventana completa estilo T.O.R.V.I.S. / J.A.R.V.I.S. (60 FPS):
+      - Se ajusta automáticamente al 100% del alto de la ventana sin tener que pulsar Pantalla Completa.
+      - Incluye botón directo '☰ Menú' / '✕ Ocultar Menú' para recuperar siempre el menú lateral izquierdo.
+      - Incluye botón '⚙️ Panel' para mostrar/ocultar la configuración, comandos rápidos e historial.
+      - Proyección holográfica dinámica: cuando BETA responde una consulta, los detalles salen
+        directamente desde la esfera con líneas luminosas conectadas al núcleo, reemplazando cualquier
+        consulta anterior y limpiándose al pedir 'solo la esfera' o pulsar '✕ Solo Esfera'.
     """
-    resumen_hud = _limpiar_texto_para_voz(ultimo_dialogo, max_chars=240, solo_titular=False) if ultimo_dialogo else ""
     hud_cfg = {
         "user": nombre_usuario,
         "depto": depto_usuario,
@@ -4393,8 +4655,9 @@ def render_beta_hologram_hud(
         "accent": accent_hex,
         "ttsTag": "VOZ INTEGRADA",
         "metrics": metricas_4[:4],
-        "lastReply": resumen_hud,
-        "lastPrompt": (ultima_pregunta or "").strip()[:110],
+        "hudView": hud_view if isinstance(hud_view, dict) and (hud_view.get("tarjetas") or hud_view.get("resumen")) else None,
+        "menuOculto": bool(menu_oculto),
+        "panelAbierto": bool(panel_abierto),
     }
     cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\\/")
 
@@ -4407,7 +4670,7 @@ def render_beta_hologram_hud(
   html, body {{
     width: 100%;
     height: 100%;
-    background: transparent;
+    background: #020814;
     font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
     color: #e2f1ff;
     overflow: hidden;
@@ -4416,11 +4679,11 @@ def render_beta_hologram_hud(
     position: relative;
     width: 100%;
     height: 100%;
-    min-height: 620px;
-    border-radius: 18px;
-    background: radial-gradient(circle at 50% 48%, #0b2447 0%, #061329 55%, #020814 100%);
-    border: 1.5px solid rgba(56, 189, 248, 0.45);
-    box-shadow: 0 18px 46px rgba(2, 12, 28, 0.6), inset 0 0 60px rgba(14, 165, 233, 0.14);
+    min-height: 520px;
+    border-radius: 16px;
+    background: radial-gradient(circle at 50% 50%, #0b254a 0%, #061329 54%, #020814 100%);
+    border: 1.5px solid rgba(56, 189, 248, 0.42);
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65), inset 0 0 65px rgba(14, 165, 233, 0.14);
     overflow: hidden;
     user-select: none;
   }}
@@ -4437,92 +4700,152 @@ def render_beta_hologram_hud(
       linear-gradient(90deg, rgba(56,189,248,0.055) 1px, transparent 1px);
     background-size: 36px 36px;
   }}
-  .corner {{ position: absolute; width: 22px; height: 22px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.85; z-index: 6; }}
-  .c-tl {{ top: 10px; left: 10px; border-width: 2px 0 0 2px; border-radius: 5px 0 0 0; }}
-  .c-tr {{ top: 10px; right: 10px; border-width: 2px 2px 0 0; border-radius: 0 5px 0 0; }}
-  .c-bl {{ bottom: 10px; left: 10px; border-width: 0 0 2px 2px; border-radius: 0 0 0 5px; }}
-  .c-br {{ bottom: 10px; right: 10px; border-width: 0 2px 2px 0; border-radius: 0 0 5px 0; }}
+  .corner {{ position: absolute; width: 20px; height: 20px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.85; z-index: 8; }}
+  .c-tl {{ top: 8px; left: 8px; border-width: 2px 0 0 2px; border-radius: 5px 0 0 0; }}
+  .c-tr {{ top: 8px; right: 8px; border-width: 2px 2px 0 0; border-radius: 0 5px 0 0; }}
+  .c-bl {{ bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-radius: 0 0 0 5px; }}
+  .c-br {{ bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-radius: 0 0 5px 0; }}
 
-  /* Barra superior en una sola fila limpia */
   .hud-top {{
-    position: relative; z-index: 6;
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 13px 22px;
+    position: relative; z-index: 9;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 18px;
     border-bottom: 1px solid rgba(56, 189, 248, 0.22);
-    background: linear-gradient(180deg, rgba(3, 13, 29, 0.92), rgba(3, 13, 29, 0.28));
+    background: linear-gradient(180deg, rgba(2, 10, 24, 0.94), rgba(2, 10, 24, 0.45));
   }}
   .brand-row {{ display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }}
   .brand-title {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 18px; font-weight: 900; letter-spacing: 5px; color: #ffffff;
+    font-size: 16px; font-weight: 900; letter-spacing: 4.5px; color: #ffffff;
     text-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
     flex-shrink: 0;
   }}
   .pill {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10px; font-weight: 800; letter-spacing: 0.5px;
-    padding: 4px 10px; border-radius: 999px;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.4px;
+    padding: 3.5px 9px; border-radius: 999px;
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(56, 189, 248, 0.55);
     color: #bae6fd;
-    white-space: nowrap;
-    flex-shrink: 0;
+    white-space: nowrap; flex-shrink: 0;
   }}
-  .pill.model-pill {{ color: #7dd3fc; border-color: rgba(125, 211, 252, 0.38); }}
-  .controls-row {{ display: flex; align-items: center; gap: 8px; flex-shrink: 0; }}
-  .mode-btn {{
+  .pill.model-pill {{ color: #7dd3fc; border-color: rgba(125, 211, 252, 0.35); }}
+  .controls-row {{ display: flex; align-items: center; gap: 6px; flex-shrink: 0; }}
+  .hud-btn {{
     cursor: pointer;
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 11px; font-weight: 800; letter-spacing: 0.4px;
+    font-size: 10.5px; font-weight: 800; letter-spacing: 0.35px;
     color: #e0f2fe;
-    background: linear-gradient(135deg, rgba(14, 116, 144, 0.48), rgba(2, 132, 199, 0.36));
-    border: 1px solid #38bdf8;
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.42), rgba(2, 132, 199, 0.32));
+    border: 1px solid rgba(56, 189, 248, 0.75);
     border-radius: 999px;
-    padding: 6px 13px;
-    transition: all 0.2s ease;
-    box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+    padding: 5px 11px;
+    transition: all 0.18s ease;
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.22);
     white-space: nowrap;
   }}
-  .mode-btn:hover {{
-    background: rgba(56, 189, 248, 0.34);
-    box-shadow: 0 0 18px rgba(56, 189, 248, 0.6);
+  .hud-btn:hover {{
+    background: rgba(56, 189, 248, 0.35);
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.6);
     transform: translateY(-1px);
+  }}
+  .hud-btn.active {{
+    background: rgba(56, 189, 248, 0.34);
+    border-color: #7dd3fc;
+    color: #ffffff;
+  }}
+  .hud-btn.warn-btn {{
+    border-color: rgba(245, 158, 11, 0.85);
+    background: rgba(180, 83, 9, 0.32);
+    color: #fef3c7;
+  }}
+  .hud-btn.warn-btn:hover {{
+    background: rgba(245, 158, 11, 0.42);
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.55);
   }}
   .clock-box {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 13px; font-weight: 800; color: #7dd3fc;
+    font-size: 12px; font-weight: 800; color: #7dd3fc;
     background: rgba(2, 12, 27, 0.78);
     border: 1px solid rgba(56, 189, 248, 0.32);
-    padding: 5px 11px; border-radius: 8px;
+    padding: 4px 10px; border-radius: 8px;
     white-space: nowrap;
+  }}
+
+  .mini-telemetry-bar {{
+    position: relative; z-index: 8;
+    display: none; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px;
+    padding: 6px 18px;
+    background: rgba(4, 15, 34, 0.78);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+  }}
+  .mini-chip {{
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10.5px; font-weight: 800; color: #cbd5e1;
+    background: rgba(9, 26, 54, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    padding: 3px 10px; border-radius: 999px;
+  }}
+
+  .proj-header {{
+    position: absolute; top: 96px; left: 50%; transform: translateX(-50%);
+    z-index: 7; width: min(680px, calc(100% - 48px));
+    text-align: center; pointer-events: none;
+    display: none;
+    animation: hudFadeSlide 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }}
+  .proj-banner {{
+    display: inline-block; max-width: 100%;
+    padding: 8px 16px; border-radius: 12px;
+    background: rgba(5, 20, 44, 0.86);
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    box-shadow: 0 0 22px rgba(14, 165, 233, 0.28);
+    backdrop-filter: blur(8px);
+  }}
+  .proj-q {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10.5px; font-weight: 800; color: #7dd3fc; letter-spacing: 0.4px;
+    margin-bottom: 3px;
+  }}
+  .proj-sum {{
+    font-size: 12.5px; line-height: 1.38; color: #f0f9ff;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }}
 
   #hudCanvas {{
     position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; cursor: pointer;
   }}
 
-  /* 4 Tarjetas fijas de telemetría real */
+  @keyframes hudEmergeLeft {{
+    0%   {{ opacity: 0; transform: translateX(70px) scale(0.76); filter: blur(4px); }}
+    100% {{ opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }}
+  }}
+  @keyframes hudEmergeRight {{
+    0%   {{ opacity: 0; transform: translateX(-70px) scale(0.76); filter: blur(4px); }}
+    100% {{ opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }}
+  }}
+  @keyframes hudFadeSlide {{
+    0%   {{ opacity: 0; transform: translate(-50%, -10px) scale(0.95); }}
+    100% {{ opacity: 1; transform: translate(-50%, 0) scale(1); }}
+  }}
+
   .m-card {{
-    position: absolute; z-index: 5;
-    width: 224px; padding: 12px 14px;
+    position: absolute; z-index: 6;
+    width: 228px; padding: 12px 14px;
     border-radius: 12px;
     background: rgba(5, 18, 39, 0.80);
     border: 1px solid rgba(56, 189, 248, 0.44);
     backdrop-filter: blur(8px);
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
-    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    transition: opacity 0.28s ease, transform 0.28s ease;
   }}
-  .m-card.alert {{
-    border-color: rgba(239, 68, 68, 0.85);
-    box-shadow: 0 0 20px rgba(239, 68, 68, 0.30);
-  }}
-  .m-card.ok {{
-    border-color: rgba(34, 197, 94, 0.68);
-  }}
-  .m-tl {{ top: 82px; left: 26px; }}
-  .m-tr {{ top: 82px; right: 26px; text-align: right; }}
-  .m-bl {{ bottom: 118px; left: 26px; }}
-  .m-br {{ bottom: 118px; right: 26px; text-align: right; }}
+  .m-card.alert {{ border-color: rgba(239, 68, 68, 0.85); box-shadow: 0 0 20px rgba(239, 68, 68, 0.28); }}
+  .m-card.ok    {{ border-color: rgba(34, 197, 94, 0.68); }}
+  .m-tl {{ top: 78px; left: 26px; }}
+  .m-tr {{ top: 78px; right: 26px; text-align: right; }}
+  .m-bl {{ bottom: 68px; left: 26px; }}
+  .m-br {{ bottom: 68px; right: 26px; text-align: right; }}
 
   .m-label {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
@@ -4539,51 +4862,84 @@ def render_beta_hologram_hud(
     margin-top: 8px; height: 4px; width: 100%; border-radius: 99px;
     background: rgba(148, 163, 184, 0.22); overflow: hidden;
   }}
-  .m-bar-fill {{ height: 100%; border-radius: 99px; transition: width 0.4s ease; }}
+  .m-bar-fill {{ height: 100%; border-radius: 99px; }}
 
-  /* Franja flotante de respuesta en vivo de BETA */
-  .hud-caption-wrap {{
-    position: absolute; bottom: 44px; left: 50%; transform: translateX(-50%);
-    z-index: 6; width: min(760px, calc(100% - 56px));
-    text-align: center; pointer-events: none;
+  .p-card {{
+    position: absolute; z-index: 7;
+    width: min(335px, 31vw);
+    max-height: 192px;
+    padding: 12px 14px;
+    border-radius: 13px;
+    background: linear-gradient(145deg, rgba(6, 24, 52, 0.90), rgba(4, 14, 32, 0.88));
+    border: 1.4px solid rgba(56, 189, 248, 0.68);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 0 24px rgba(14, 165, 233, 0.22), 0 10px 26px rgba(0, 0, 0, 0.45);
+    overflow-y: auto;
+    display: none;
+    user-select: text;
   }}
-  .hud-caption {{
-    display: inline-block;
-    max-width: 100%;
-    padding: 7px 16px;
-    border-radius: 12px;
-    background: rgba(4, 16, 36, 0.84);
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    backdrop-filter: blur(6px);
-    font-size: 12.5px; line-height: 1.38; color: #e0f2fe;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-  }}
-  .hud-caption b {{ color: #38bdf8; }}
+  .p-card::-webkit-scrollbar {{ width: 5px; }}
+  .p-card::-webkit-scrollbar-thumb {{ background: rgba(56, 189, 248, 0.45); border-radius: 99px; }}
+  .p-card.left-side  {{ animation: hudEmergeLeft 0.46s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
+  .p-card.right-side {{ animation: hudEmergeRight 0.46s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
+  .p-card.alert {{ border-color: rgba(239, 68, 68, 0.9); box-shadow: 0 0 24px rgba(239, 68, 68, 0.30); }}
+  .p-card.warn  {{ border-color: rgba(245, 158, 11, 0.88); box-shadow: 0 0 22px rgba(245, 158, 11, 0.26); }}
+  .p-card.ok    {{ border-color: rgba(34, 197, 94, 0.82); box-shadow: 0 0 22px rgba(34, 197, 94, 0.24); }}
 
-  /* Pie inferior sin superposiciones */
+  .p-tl {{ top: 174px; left: 22px; }}
+  .p-tr {{ top: 174px; right: 22px; }}
+  .p-bl {{ bottom: 66px; left: 22px; }}
+  .p-br {{ bottom: 66px; right: 22px; }}
+  .p-ml {{ top: 53%; left: 22px; transform: translateY(-50%); max-height: 270px; }}
+  .p-mr {{ top: 53%; right: 22px; transform: translateY(-50%); max-height: 270px; }}
+
+  .p-head {{
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    padding-bottom: 5px; margin-bottom: 6px;
+  }}
+  .p-title {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 10.5px; font-weight: 900; letter-spacing: 0.85px;
+    color: #7dd3fc; text-transform: uppercase;
+  }}
+  .p-val {{
+    font-family: 'JetBrains Mono', 'Consolas', monospace;
+    font-size: 12.5px; font-weight: 900; color: #ffffff;
+    white-space: nowrap;
+  }}
+  .p-list {{ list-style: none; display: flex; flex-direction: column; gap: 5px; }}
+  .p-list li {{
+    font-size: 12px; line-height: 1.38; color: #e2f1ff;
+    padding-left: 10px; position: relative;
+  }}
+  .p-list li::before {{
+    content: "▸"; position: absolute; left: 0; color: #38bdf8; font-weight: 900;
+  }}
+
   .hud-bottom {{
-    position: absolute; bottom: 12px; left: 22px; right: 22px; z-index: 6;
+    position: absolute; bottom: 10px; left: 20px; right: 20px; z-index: 8;
     display: flex; align-items: center; justify-content: space-between; gap: 14px;
     pointer-events: none;
     border-top: 1px solid rgba(56, 189, 248, 0.14);
-    padding-top: 8px;
+    padding-top: 7px;
   }}
   .hud-state-txt {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 11px; font-weight: 800; letter-spacing: 1.2px; color: #38bdf8;
+    font-size: 11px; font-weight: 800; letter-spacing: 1.1px; color: #38bdf8;
     text-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
     white-space: nowrap;
   }}
   .hud-hint {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 
-  @media (max-width: 980px) {{
+  @media (max-width: 1020px) {{
     .pill.model-pill {{ display: none; }}
     .m-card {{ width: 175px; padding: 9px 11px; }}
     .m-val {{ font-size: 21px; }}
+    .p-card {{ width: 42vw; }}
   }}
   @media (max-width: 720px) {{
-    .m-card {{ width: 142px; padding: 7px 9px; }}
+    .m-card {{ width: 144px; padding: 7px 9px; }}
     .m-val {{ font-size: 17px; }}
     .hud-hint {{ display: none; }}
   }}
@@ -4597,19 +4953,27 @@ def render_beta_hologram_hud(
 
   <div class="hud-top">
     <div class="brand-row">
+      <button class="hud-btn" id="btnMenuToggle" title="Mostrar u ocultar el menú desplegable izquierdo del portal">☰ Menú</button>
       <span class="brand-title">B.E.T.A</span>
       <span class="pill" id="badgeEl"></span>
       <span class="pill" id="ttsEl"></span>
       <span class="pill model-pill" id="modEl"></span>
     </div>
     <div class="controls-row">
-      <button class="mode-btn" id="btnToggleMode" title="Alternar entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">
-        ⚛️ Reactor (J.A.R.V.I.S.)
-      </button>
-      <button class="mode-btn" id="btnFullscreen" title="Expandir o salir de pantalla completa del monitor">
-        ⛶ Pantalla Completa
-      </button>
+      <button class="hud-btn warn-btn" id="btnClearHud" style="display:none;" title="Quitar los paneles de consulta y dejar solo la esfera">✕ Solo Esfera</button>
+      <button class="hud-btn" id="btnToggleMode" title="Alternar entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">⚛️ Reactor</button>
+      <button class="hud-btn" id="btnPanelToggle" title="Mostrar u ocultar configuración, comandos rápidos, cámara/manuales e historial">⚙️ Panel</button>
+      <button class="hud-btn" id="btnFullscreen" title="Pantalla completa del monitor">⛶</button>
       <div class="clock-box" id="hudClock">--:--:--</div>
+    </div>
+  </div>
+
+  <div class="mini-telemetry-bar" id="miniTelBar"></div>
+
+  <div class="proj-header" id="projHeader">
+    <div class="proj-banner">
+      <div class="proj-q" id="projQ"></div>
+      <div class="proj-sum" id="projSum"></div>
     </div>
   </div>
 
@@ -4620,9 +4984,10 @@ def render_beta_hologram_hud(
   <div class="m-card m-bl" id="mc2"></div>
   <div class="m-card m-br" id="mc3"></div>
 
-  <div class="hud-caption-wrap" id="captionWrap" style="display:none;">
-    <div class="hud-caption" id="captionText"></div>
-  </div>
+  <div class="p-card" id="pc0"></div>
+  <div class="p-card" id="pc1"></div>
+  <div class="p-card" id="pc2"></div>
+  <div class="p-card" id="pc3"></div>
 
   <div class="hud-bottom">
     <div class="hud-state-txt" id="hudStateTxt">● EN LÍNEA • STANDBY</div>
@@ -4634,6 +4999,7 @@ def render_beta_hologram_hud(
 (function() {{
   var CFG = {cfg_json};
   var W = window.parent || window;
+  var D = W.document;
 
   function escHtml(s) {{
     return String(s == null ? "" : s)
@@ -4643,22 +5009,77 @@ def render_beta_hologram_hud(
       .replace(/"/g, "&quot;");
   }}
 
+  function syncIframeHeight() {{
+    try {{
+      if (window.frameElement) {{
+        var targetH = Math.max(540, (W.innerHeight || 760) - 96);
+        window.frameElement.style.height = targetH + "px";
+        window.frameElement.style.minHeight = targetH + "px";
+      }}
+    }} catch (eSz) {{}}
+    resize();
+  }}
+
+  function sendHudAction(actionName) {{
+    var now = Date.now();
+    var payload = String(now) + "||" + String(actionName);
+    function tryDispatch(attempt) {{
+      var inp = D.querySelector('.st-key-beta_hud_cmd_bridge input') || D.querySelector('input[aria-label="beta_hud_cmd_bridge"]');
+      if (!inp) {{
+        if (attempt < 5) W.setTimeout(function() {{ tryDispatch(attempt + 1); }}, 180);
+        return;
+      }}
+      try {{
+        var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
+        if (inp._valueTracker) inp._valueTracker.setValue("__hud_prev_" + String(now) + "_" + String(attempt));
+        nativeSetter.call(inp, payload);
+        inp.dispatchEvent(new W.Event("input", {{ bubbles: true }}));
+        W.setTimeout(function() {{
+          try {{
+            ["keydown", "keypress", "keyup"].forEach(function(evName) {{
+              inp.dispatchEvent(new W.KeyboardEvent(evName, {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }}));
+            }});
+            inp.dispatchEvent(new W.Event("change", {{ bubbles: true }}));
+            inp.dispatchEvent(new W.FocusEvent("blur", {{ bubbles: true }}));
+          }} catch (eK) {{}}
+        }}, 60);
+      }} catch (eD) {{}}
+    }}
+    tryDispatch(0);
+  }}
+
   document.getElementById("badgeEl").textContent = CFG.badge;
   document.getElementById("badgeEl").style.borderColor = CFG.accent;
   document.getElementById("ttsEl").textContent = "🔊 " + CFG.ttsTag;
   document.getElementById("modEl").textContent = CFG.model;
   document.getElementById("hudUserTxt").textContent =
-    "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Di «Beta, ve a ...» para cambiar de pestaña o clic en el núcleo";
+    "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Di «Beta, solo la esfera» para limpiar o «Beta, ve a ...» para navegar";
 
-  if (CFG.lastReply) {{
-    var cwEl = document.getElementById("captionWrap");
-    var ctEl = document.getElementById("captionText");
-    var prefix = CFG.lastPrompt ? ('<b>«' + escHtml(CFG.lastPrompt) + '»</b> — ') : '<b>BETA:</b> ';
-    ctEl.innerHTML = prefix + escHtml(CFG.lastReply);
-    cwEl.style.display = "block";
-  }}
+  var btnMenu = document.getElementById("btnMenuToggle");
+  btnMenu.textContent = CFG.menuOculto ? "☰ Menú" : "✕ Ocultar Menú";
+  if (!CFG.menuOculto) btnMenu.classList.add("active");
+  btnMenu.onclick = function(ev) {{
+    ev.stopPropagation();
+    sendHudAction("toggle_menu");
+  }};
+
+  var btnPanel = document.getElementById("btnPanelToggle");
+  btnPanel.textContent = CFG.panelAbierto ? "✕ Ocultar Panel" : "⚙️ Panel";
+  if (CFG.panelAbierto) btnPanel.classList.add("active");
+  btnPanel.onclick = function(ev) {{
+    ev.stopPropagation();
+    sendHudAction("toggle_panel");
+  }};
+
+  var btnClear = document.getElementById("btnClearHud");
+  btnClear.onclick = function(ev) {{
+    ev.stopPropagation();
+    sendHudAction("clear_hud");
+  }};
 
   var metrics = CFG.metrics || [];
+  var miniBar = document.getElementById("miniTelBar");
+  var miniHtml = "";
   for (var i = 0; i < 4; i++) {{
     var el = document.getElementById("mc" + i);
     var m = metrics[i] || {{ label: "TELEMETRÍA", value: "—", sub: "", pct: 50, color: "#38bdf8", state: "info" }};
@@ -4671,19 +5092,64 @@ def render_beta_hologram_hud(
       '<div class="m-val" style="color:' + col + ';">' + escHtml(m.value) + '</div>' +
       '<div class="m-sub">' + escHtml(m.sub) + '</div>' +
       '<div class="m-bar-wrap"><div class="m-bar-fill" style="width:' + barPct + '%; background:' + col + ';"></div></div>';
+    miniHtml += '<span class="mini-chip" style="border-color:' + col + '55;"><span style="color:#7dd3fc;">' + escHtml(m.label) + ':</span> <b style="color:' + col + ';">' + escHtml(m.value) + '</b></span>';
+  }}
+  miniBar.innerHTML = miniHtml;
+
+  var activeCardsEls = [];
+  var hudView = CFG.hudView;
+  var hasProjection = !!(hudView && ((hudView.tarjetas && hudView.tarjetas.length > 0) || hudView.resumen));
+
+  if (hasProjection) {{
+    for (var mb = 0; mb < 4; mb++) document.getElementById("mc" + mb).style.display = "none";
+    miniBar.style.display = "flex";
+    btnClear.style.display = "inline-block";
+
+    var ph = document.getElementById("projHeader");
+    ph.style.display = "block";
+    document.getElementById("projQ").textContent = hudView.pregunta ? ("💠 CONSULTA: «" + hudView.pregunta + "»") : "💠 INFORME EN VIVO — B.E.T.A";
+    var extraHint = hudView.tiene_extra_debajo ? "  [↓ Gráfica o confirmación disponible debajo]" : "";
+    document.getElementById("projSum").textContent = (hudView.resumen || "") + extraHint;
+
+    var cards = hudView.tarjetas || [];
+    var nC = Math.min(4, cards.length);
+    var posClasses = nC <= 2 ? ["p-ml left-side", "p-mr right-side"] : ["p-tl left-side", "p-tr right-side", "p-bl left-side", "p-br right-side"];
+
+    for (var ci = 0; ci < nC; ci++) {{
+      var cData = cards[ci];
+      var pc = document.getElementById("pc" + ci);
+      pc.className = "p-card " + posClasses[ci] + (cData.estado ? (" " + cData.estado) : "");
+      pc.style.display = "block";
+      var cCol = escHtml(cData.color || "#38bdf8");
+      var listHtml = "";
+      var cItems = cData.items || [];
+      for (var li = 0; li < cItems.length; li++) {{
+        listHtml += "<li>" + escHtml(cItems[li]) + "</li>";
+      }}
+      pc.innerHTML =
+        '<div class="p-head">' +
+          '<span class="p-title" style="color:' + cCol + ';">' + escHtml(cData.titulo || "DETALLE") + '</span>' +
+          (cData.valor ? ('<span class="p-val" style="color:' + cCol + ';">' + escHtml(cData.valor) + '</span>') : '') +
+        '</div>' +
+        (listHtml ? ('<ul class="p-list">' + listHtml + '</ul>') : '');
+      activeCardsEls.push({{ el: pc, side: (ci % 2 === 0 ? "left" : "right"), color: cData.color || "#38bdf8" }});
+    }}
+  }} else {{
+    for (var ma = 0; ma < 4; ma++) {{
+      activeCardsEls.push({{ el: document.getElementById("mc" + ma), side: (ma % 2 === 0 ? "left" : "right"), color: (metrics[ma] && metrics[ma].color) || "#38bdf8" }});
+    }}
   }}
 
   function updateClock() {{
     var d = new Date();
-    var hh = String(d.getHours()).padStart(2, "0");
-    var mm = String(d.getMinutes()).padStart(2, "0");
-    var ss = String(d.getSeconds()).padStart(2, "0");
-    document.getElementById("hudClock").textContent = hh + ":" + mm + ":" + ss;
+    document.getElementById("hudClock").textContent =
+      String(d.getHours()).padStart(2, "0") + ":" +
+      String(d.getMinutes()).padStart(2, "0") + ":" +
+      String(d.getSeconds()).padStart(2, "0");
   }}
   updateClock();
   setInterval(updateClock, 1000);
 
-  // Alternar Esfera 3D <-> Reactor
   var STORAGE_KEY = "ec_beta_hud_visual_mode";
   var visualMode = "sphere";
   try {{
@@ -4693,9 +5159,7 @@ def render_beta_hologram_hud(
 
   var btnMode = document.getElementById("btnToggleMode");
   function syncModeButton() {{
-    btnMode.textContent = (visualMode === "sphere")
-      ? "⚛️ Reactor (J.A.R.V.I.S.)"
-      : "🌐 Esfera 3D (T.O.R.V.I.S.)";
+    btnMode.textContent = (visualMode === "sphere") ? "⚛️ Reactor" : "🌐 Esfera 3D";
   }}
   syncModeButton();
   btnMode.onclick = function(ev) {{
@@ -4705,12 +5169,8 @@ def render_beta_hologram_hud(
     syncModeButton();
   }};
 
-  // Botón Pantalla Completa nativa
   var shellEl = document.getElementById("hudShell");
   var btnFS = document.getElementById("btnFullscreen");
-  function syncFSBtn() {{
-    btnFS.textContent = document.fullscreenElement ? "✕ Salir Pantalla" : "⛶ Pantalla Completa";
-  }}
   btnFS.onclick = function(ev) {{
     ev.stopPropagation();
     try {{
@@ -4722,26 +5182,27 @@ def render_beta_hologram_hud(
     }} catch (eFS) {{}}
   }};
   document.addEventListener("fullscreenchange", function() {{
-    syncFSBtn();
+    btnFS.textContent = document.fullscreenElement ? "✕" : "⛶";
     setTimeout(resize, 120);
   }});
 
-  // Canvas 60 FPS adaptado dinámicamente al tamaño completo de la ventana
   var canvas = document.getElementById("hudCanvas");
   var ctx = canvas.getContext("2d");
   var dpr = Math.min(window.devicePixelRatio || 1, 2);
-  var cw = 1100, ch = 620;
+  var cw = 1200, ch = 680;
 
   function resize() {{
     var rect = canvas.getBoundingClientRect();
-    cw = rect.width || 1100;
-    ch = rect.height || 620;
+    cw = rect.width || 1200;
+    ch = rect.height || 680;
     canvas.width = Math.floor(cw * dpr);
     canvas.height = Math.floor(ch * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }}
-  resize();
+  syncIframeHeight();
+  setTimeout(syncIframeHeight, 220);
   window.addEventListener("resize", resize);
+  try {{ W.addEventListener("resize", syncIframeHeight); }} catch (eR) {{}}
 
   canvas.onclick = function() {{
     try {{
@@ -4751,8 +5212,7 @@ def render_beta_hologram_hud(
     }} catch (eClick) {{}}
   }};
 
-  // Partículas Fibonacci para Esfera 3D estilo T.O.R.V.I.S.
-  var N_PTS = 290;
+  var N_PTS = 300;
   var pts = [];
   var goldenAngle = Math.PI * (3 - Math.sqrt(5));
   for (var p = 0; p < N_PTS; p++) {{
@@ -4786,31 +5246,41 @@ def render_beta_hologram_hud(
   var rotY = 0, rotX = 0.22, smoothLevel = 0.08;
   var stateTxtEl = document.getElementById("hudStateTxt");
 
-  function drawConnectors(cx, cy, rgb, scaleR) {{
-    if (cw < 720) return;
-    var cardEdge = cw < 980 ? 205 : 252;
-    var col = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.28)";
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.2;
-    var dx = scaleR * 1.18;
-    var dy = scaleR * 0.48;
-    var targets = [
-      [cardEdge, 126, cx - dx, cy - dy],
-      [cw - cardEdge, 126, cx + dx, cy - dy],
-      [cardEdge, ch - 160, cx - dx, cy + dy],
-      [cw - cardEdge, ch - 160, cx + dx, cy + dy]
-    ];
-    for (var i = 0; i < targets.length; i++) {{
-      var t = targets[i];
-      var midX = (t[0] + t[2]) * 0.5;
+  function drawDynamicConnectors(cx, cy, scaleR, defaultRgb, tSec) {{
+    if (cw < 700) return;
+    var shellRect = shellEl.getBoundingClientRect();
+    var pulse = 0.5 + 0.5 * Math.sin(tSec * 4.0);
+
+    for (var i = 0; i < activeCardsEls.length; i++) {{
+      var item = activeCardsEls[i];
+      if (!item.el || item.el.style.display === "none") continue;
+      var cr = item.el.getBoundingClientRect();
+      if (cr.width <= 0 || cr.height <= 0) continue;
+
+      var rgb = hasProjection ? hexToRgb(item.color) : defaultRgb;
+      var cardX = item.side === "left" ? (cr.right - shellRect.left) : (cr.left - shellRect.left);
+      var cardY = (cr.top + cr.bottom) * 0.5 - shellRect.top;
+
+      var ang = Math.atan2(cardY - cy, cardX - cx);
+      var coreR = scaleR * 1.18;
+      var startX = cx + Math.cos(ang) * coreR;
+      var startY = cy + Math.sin(ang) * coreR;
+      var midX = cardX + (item.side === "left" ? 26 : -26);
+
+      ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (hasProjection ? (0.48 + pulse * 0.22) : 0.30).toFixed(2) + ")";
+      ctx.lineWidth = hasProjection ? 1.6 : 1.2;
       ctx.beginPath();
-      ctx.moveTo(t[0], t[1]);
-      ctx.lineTo(midX, t[1]);
-      ctx.lineTo(t[2], t[3]);
+      ctx.moveTo(cardX, cardY);
+      ctx.lineTo(midX, cardY);
+      ctx.lineTo(startX, startY);
       ctx.stroke();
-      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.88)";
+
+      ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.92)";
       ctx.beginPath();
-      ctx.arc(t[2], t[3], 3.0, 0, Math.PI * 2);
+      ctx.arc(startX, startY, hasProjection ? 3.5 : 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cardX, cardY, 3.0, 0, Math.PI * 2);
       ctx.fill();
     }}
   }}
@@ -4822,7 +5292,7 @@ def render_beta_hologram_hud(
     var startX = cx - totalW / 2;
     for (var i = 0; i < n; i++) {{
       var v = bands[i] || 0.05;
-      var bh = Math.max(4, v * 36);
+      var bh = Math.max(4, v * 34);
       ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.35 + v * 0.65).toFixed(2) + ")";
       ctx.fillRect(startX + i * (barW + gap), baseY - bh * 0.5, barW, bh);
     }}
@@ -4901,7 +5371,7 @@ def render_beta_hologram_hud(
     ctx.fillStyle = "rgba(224, 242, 254, 0.92)";
     ctx.font = "900 14px 'JetBrains Mono', Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("B . E . T . A", cx, baseY + 32);
+    ctx.fillText("B . E . T . A", cx, baseY + 30);
   }}
 
   function drawReactorMode(cx, cy, st, rgb, tSec, scaleR) {{
@@ -4917,7 +5387,6 @@ def render_beta_hologram_hud(
     ctx.arc(cx, cy, scaleR * 1.55 + boost, 0, Math.PI * 2);
     ctx.fill();
 
-    // Anillo exterior segmentado
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(tSec * (st.mode === "thinking" ? 1.8 : 0.35));
@@ -4931,7 +5400,6 @@ def render_beta_hologram_hud(
     }}
     ctx.restore();
 
-    // Anillo medio contrarrotatorio
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-tSec * (st.mode === "speaking" ? 1.35 : 0.6));
@@ -4944,7 +5412,6 @@ def render_beta_hologram_hud(
     ctx.setLineDash([]);
     ctx.restore();
 
-    // Espectro radial de 42 barras
     var nSp = 42;
     var innerR = scaleR * 0.64 + boost * 0.25;
     for (var b = 0; b < nSp; b++) {{
@@ -4959,7 +5426,6 @@ def render_beta_hologram_hud(
       ctx.stroke();
     }}
 
-    // Anillo interior + Núcleo brillante
     ctx.strokeStyle = colFull;
     ctx.lineWidth = 2.6;
     ctx.beginPath();
@@ -4999,19 +5465,19 @@ def render_beta_hologram_hud(
 
     ctx.clearRect(0, 0, cw, ch);
     var cx = cw * 0.5;
-    var cy = ch * 0.46;
-    var scaleR = Math.max(84, Math.min(138, Math.min(cw * 0.16, ch * 0.24)));
+    var cy = hasProjection ? (ch * 0.56) : (ch * 0.48);
+    var scaleR = hasProjection
+      ? Math.max(66, Math.min(106, Math.min(cw * 0.11, ch * 0.19)))
+      : Math.max(88, Math.min(148, Math.min(cw * 0.16, ch * 0.25)));
 
-    drawConnectors(cx, cy, rgb, scaleR);
+    drawDynamicConnectors(cx, cy, scaleR, rgb, tSec);
     if (visualMode === "sphere") {{
-      drawSphereMode(cx, cy - 12, st, rgb, tSec, scaleR);
+      drawSphereMode(cx, cy - 10, st, rgb, tSec, scaleR);
     }} else {{
       drawReactorMode(cx, cy, st, rgb, tSec, scaleR);
     }}
 
-    // Onda vocal ubicada limpiamente encima de los subtítulos y del pie inferior
-    var waveY = CFG.lastReply ? (ch - 108) : (ch - 66);
-    drawBottomWave(cx, waveY, st.bands || [], rgb);
+    drawBottomWave(cx, ch - 52, st.bands || [], rgb);
 
     stateTxtEl.style.color = activeHex;
     stateTxtEl.textContent = "● " + (st.statusText || "EN LÍNEA • STANDBY");
@@ -5024,7 +5490,7 @@ def render_beta_hologram_hud(
 </body>
 </html>"""
 
-    components.html(hud_html, height=636, scrolling=False)
+    components.html(hud_html, height=700, scrolling=False)
 
 
 def render_beta_home_strip(
@@ -5116,6 +5582,8 @@ def _aplicar_pending_actions(p_acts: dict) -> bool:
     ]:
         if p_acts.get(k_b):
             st.session_state[ss_k] = p_acts[k_b]
+    if p_acts.get("hud_clear"):
+        st.session_state.pop("beta_hud_active_view", None)
     nav = p_acts.get("nav")
     if isinstance(nav, dict):
         acc = nav.get("accion")
@@ -5582,21 +6050,69 @@ def render_beta_tab(
     multi_sede_activo: bool = False,
     w_perm: dict | None = None,
 ) -> None:
-    """Renderiza la pestaña principal de BETA ocupando toda la ventana con HUD holográfico."""
+    """
+    Renderiza BETA como cockpit holográfico a ventana completa (estilo T.O.R.V.I.S. / J.A.R.V.I.S.):
+      - Ocupa automáticamente toda la ventana sin necesidad de pulsar Pantalla Completa.
+      - Proyecta los detalles de cada consulta saliendo de la esfera y se limpia a 'solo la esfera'
+        con una orden o clic.
+      - Mantiene configuración, comandos rápidos, cámara/manuales e historial ocultos bajo '⚙️ Panel'.
+      - Permite abrir o cerrar el menú desplegable izquierdo en 1 clic desde el botón '☰ Menú' del HUD.
+    """
     _inject_beta_css()
     st.markdown("""
     <style>
+        .stApp,
+        [data-testid="stAppViewContainer"],
+        [data-testid="stHeader"],
+        [data-testid="stBottom"],
+        [data-testid="stBottom"] > div,
+        [data-testid="stBottomBlockContainer"] {
+            background-color: #020814 !important;
+        }
         .main .block-container,
         [data-testid="stAppViewBlockContainer"],
         section.main > div.block-container {
             max-width: 100% !important;
-            padding-top: 2.3rem !important;
-            padding-left: 1.1rem !important;
-            padding-right: 1.1rem !important;
-            padding-bottom: 1.5rem !important;
+            padding-top: 0.45rem !important;
+            padding-left: 0.55rem !important;
+            padding-right: 0.55rem !important;
+            padding-bottom: 0.35rem !important;
+        }
+        .st-key-beta_hud_cmd_bridge {
+            position: fixed !important;
+            left: -9999px !important;
+            top: -9999px !important;
+            width: 1px !important;
+            height: 1px !important;
+            opacity: 0 !important;
+            overflow: hidden !important;
+            pointer-events: none !important;
+        }
+        [data-testid="stChatInput"] {
+            background: transparent !important;
+            padding-top: 4px !important;
+            padding-bottom: 6px !important;
+        }
+        [data-testid="stChatInput"] > div {
+            background: rgba(6, 20, 42, 0.94) !important;
+            border: 1.5px solid rgba(56, 189, 248, 0.52) !important;
+            border-radius: 14px !important;
+            box-shadow: 0 0 18px rgba(14, 165, 233, 0.22) !important;
+        }
+        [data-testid="stChatInput"] textarea {
+            color: #e0f2fe !important;
+            caret-color: #38bdf8 !important;
+        }
+        [data-testid="stChatInput"] textarea::placeholder {
+            color: #7dd3fc !important;
+            opacity: 0.72 !important;
+        }
+        [data-testid="stChatInput"] button {
+            color: #38bdf8 !important;
         }
     </style>
     """, unsafe_allow_html=True)
+
     user = user or {}
     cfg = db.get_config()
     jcfg = db.get_beta_config(cfg)
@@ -5611,11 +6127,34 @@ def render_beta_tab(
     ver_beta_vis = wp_b.get("beta_vision_manuales", True)
     ver_beta_pdf = wp_b.get("beta_exportar_pdf", True) and wp_b.get("_allow_export_global", True)
 
+    st.session_state.setdefault("beta_voz_out", True)
+    st.session_state.setdefault("beta_messages", [])
+    st.session_state.setdefault("beta_last_audio_sig", None)
+    st.session_state.setdefault("beta_show_panel", False)
+
+    # Puente oculto para los botones internos del HUD (☰ Menú, ⚙️ Panel, ✕ Solo Esfera)
+    raw_hud_cmd = st.text_input("beta_hud_cmd_bridge", key="beta_hud_cmd_bridge", label_visibility="collapsed")
+    if raw_hud_cmd and "||" in raw_hud_cmd:
+        sig_h, act_h = raw_hud_cmd.split("||", 1)
+        act_h = act_h.strip()
+        if sig_h and act_h and sig_h != st.session_state.get("beta_last_hud_cmd_sig"):
+            st.session_state["beta_last_hud_cmd_sig"] = sig_h
+            if act_h == "toggle_menu":
+                st.session_state["modo_pantalla_taller"] = not bool(st.session_state.get("modo_pantalla_taller", False))
+                st.rerun()
+            elif act_h == "toggle_panel":
+                st.session_state["beta_show_panel"] = not bool(st.session_state.get("beta_show_panel", False))
+                st.rerun()
+            elif act_h == "clear_hud":
+                st.session_state.pop("beta_hud_active_view", None)
+                st.session_state.pop("beta_hud_active_chart", None)
+                st.session_state.pop("beta_hud_active_relevo", None)
+                st.rerun()
+
     api_key = _get_gemini_api_key()
     api_conectada = bool(api_key)
     models_chain = _get_gemini_model_chain(jcfg)
 
-    # Cargar historial persistente del usuario una vez por sesión (si está activo en config)
     u_key_hist = (user.get("username") or "").strip().lower()
     if jcfg.get("historial_activo", True) and st.session_state.get("beta_hist_loaded_user") != u_key_hist:
         st.session_state["beta_hist_loaded_user"] = u_key_hist
@@ -5631,7 +6170,6 @@ def render_beta_tab(
                 for r in prev_db
             ]
 
-    # Pulso rápido en vivo para color del núcleo BETA
     abiertos_j = [t for t in db.get_tickets("Abierto") if areas_filtro is None or t.get("area") in areas_filtro]
     alertas_j = db.get_alertas_automaticas_live(solo_activas=True, limite=100)
     crit_j = db.escanear_equipos_criticos_en_alerta(
@@ -5641,20 +6179,18 @@ def render_beta_tab(
     reps_bajos_j = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
 
     if not api_conectada:
-        orb_accent, orb_glow, estado_badge = "#94a3b8", "rgba(148,163,184,0.65)", "PENDIENTE API KEY"
+        orb_accent, estado_badge = "#94a3b8", "PENDIENTE API KEY"
     elif crit_j or len(alertas_j) > 0:
-        orb_accent, orb_glow, estado_badge = "#ef4444", "rgba(239,68,68,0.85)", f"ALERTA ACTIVA ({len(crit_j)} CRÍT.)"
+        orb_accent, estado_badge = "#ef4444", f"ALERTA ACTIVA ({len(crit_j)} CRÍT.)"
     elif len(abiertos_j) > 0:
-        orb_accent, orb_glow, estado_badge = "#38bdf8", "rgba(56,189,248,0.9)", "EN LÍNEA • VIGILANCIA ACTIVA"
+        orb_accent, estado_badge = "#38bdf8", "EN LÍNEA • VIGILANCIA ACTIVA"
     else:
-        orb_accent, orb_glow, estado_badge = "#22c55e", "rgba(34,197,94,0.85)", "EN LÍNEA • PLANTA ÓPTIMA"
+        orb_accent, estado_badge = "#22c55e", "EN LÍNEA • PLANTA ÓPTIMA"
 
-    sede_chip = f" • 🏢 {html.escape(sede_activa)}" if multi_sede_activo else ""
-    u_first = html.escape(((user.get("name") or "Usuario").split(" ")[0]))
-    depto_u = html.escape(user.get("departamento") or "Planta")
-    modelo_lbl = html.escape(st.session_state.get("beta_last_model") or models_chain[0])
+    u_first = ((user.get("name") or "Usuario").split(" ")[0])
+    last_mod_raw = str(st.session_state.get("beta_last_model") or "")
+    modelo_lbl_clean = last_mod_raw if last_mod_raw.lower().startswith("gemini") else models_chain[0]
 
-    # --- 4 INDICADORES FIJOS DE TELEMETRÍA REAL PARA EL HUD ---
     try:
         meta_mttr_hud = db.get_meta_mttr("GLOBAL")
         escalados_hud = [
@@ -5718,329 +6254,39 @@ def render_beta_tab(
         },
     ]
 
-    # Último intercambio para mostrarlo en la franja flotante del HUD
-    _msgs_hud = st.session_state.get("beta_messages") or []
-    _ult_resp_hud = ""
-    _ult_preg_hud = ""
-    for _mh in reversed(_msgs_hud):
-        if not _ult_resp_hud and _mh.get("role") == "assistant":
-            _ult_resp_hud = str(_mh.get("content") or "")
-        elif not _ult_preg_hud and _mh.get("role") == "user":
-            _ult_preg_hud = str(_mh.get("content") or "").replace("🎙️ BETA:", "").strip()
-        if _ult_resp_hud and _ult_preg_hud:
-            break
+    hud_view_cur = st.session_state.get("beta_hud_active_view")
+    menu_oculto_cur = bool(st.session_state.get("modo_pantalla_taller", False))
+    panel_abierto_cur = bool(st.session_state.get("beta_show_panel", False))
 
-    # --- HUD HOLOGRÁFICO DUAL A PANTALLA GRANDE (ESFERA 3D T.O.R.V.I.S. <-> REACTOR J.A.R.V.I.S.) ---
     render_beta_hologram_hud(
         nombre_usuario=str(user.get("name") or u_first),
         depto_usuario=str(user.get("departamento") or "Planta"),
         sede_txt=f" • {sede_activa}" if multi_sede_activo else "",
-        modelo_lbl=str(st.session_state.get("beta_last_model") or models_chain[0]),
+        modelo_lbl=modelo_lbl_clean,
         estado_badge=estado_badge,
         accent_hex=orb_accent,
         metricas_4=metricas_4_hud,
-        ultimo_dialogo=_ult_resp_hud,
-        ultima_pregunta=_ult_preg_hud,
+        hud_view=hud_view_cur,
+        menu_oculto=menu_oculto_cur,
+        panel_abierto=panel_abierto_cur,
     )
 
-    if is_admin:
-        _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
-        _w_lbl_tab = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
-        st.session_state.setdefault("beta_global_toggle_tab", _cur_glb_tab)
-        with st.container(border=True):
-            at1, at2 = st.columns([2.4, 1.2], vertical_alignment="center")
-            at1.markdown(
-                f"**🎙️ BETA Siempre Activo (Global — Solo Administrador)**  \n"
-                f"<span style='font-size:12px; color:#475569;'>"
-                f"{'🟢 Encendido para todos los departamentos autorizados (di «' + html.escape(_w_lbl_tab) + ', ...» en cualquier pestaña).' if _cur_glb_tab else '🔇 Apagado globalmente. Enciéndelo para que todos los usuarios autorizados puedan hablar con BETA sin tocar nada.'}"
-                f"</span>",
-                unsafe_allow_html=True,
-            )
-            at2.toggle(
-                "BETA Siempre Activo",
-                key="beta_global_toggle_tab",
-                on_change=_on_toggle_beta_siempre_activo,
-                args=(db, "beta_global_toggle_tab"),
-                help="Encendido por defecto para todos los usuarios autorizados. Solo el Administrador puede apagarlo o encenderlo.",
-            )
-        _render_beta_admin_config_panel(db, cfg, jcfg)
-
-    # Controles superiores de voz y sesión de chat
-    st.session_state.setdefault("beta_voz_out", True)
-    st.session_state.setdefault("beta_messages", [])
-    st.session_state.setdefault("beta_last_audio_sig", None)
-
-    vc1, vc2, vc3, vc4 = st.columns([1.4, 1.0, 1.0, 1.0], vertical_alignment="center")
-    voz_activa = vc1.checkbox(
-        "🔊 Respuesta hablada de BETA",
-        key="beta_voz_out",
-        help="BETA leerá en voz alta un resumen claro de cada respuesta en tu navegador.",
-    )
-    if vc2.button("⚡ Briefing de Turno", type="primary", use_container_width=True, key="btn_beta_briefing_top"):
-        st.session_state["beta_queued_prompt"] = (
-            "Dame el briefing operativo completo de turno en este momento: estado general de planta, "
-            "tickets urgentes o vencidos MTTR, alarmas o sensores IoT críticos, próximos mantenimientos y repuestos en stock bajo."
-        )
-        st.rerun()
-    if vc3.button("⏹️ Silenciar Voz", use_container_width=True, key="btn_beta_mute"):
-        st.session_state["beta_stop_voice_nonce"] = f"stop_{datetime.now().strftime('%H%M%S%f')}"
-        st.rerun()
-    if vc4.button("🧹 Nueva Conversación", use_container_width=True, key="btn_beta_clear"):
-        st.session_state["beta_messages"] = []
-        st.session_state["beta_stop_voice_nonce"] = f"clr_{datetime.now().strftime('%H%M%S%f')}"
-        st.rerun()
+    voz_activa = bool(st.session_state.get("beta_voz_out", True))
 
     if st.session_state.get("beta_stop_voice_nonce"):
         detener_voz_beta_js(st.session_state.pop("beta_stop_voice_nonce"))
 
-    # --- GUÍA DE ACTIVACIÓN SI FALTA GEMINI_API_KEY EN st.secrets ---
-    if not api_conectada:
-        with st.container(border=True):
-            st.markdown("### 🔑 Activa el cerebro de BETA con tu API Key de Gemini")
-            st.warning(
-                "Aún no se detectó `GEMINI_API_KEY` en `st.secrets`. El módulo **BETA** ya está instalado y conectado "
-                "a tus 12 herramientas de planta; solo falta añadir la clave en Streamlit Cloud."
-            )
-            st.markdown("""
-            **Cómo configurarlo en 1 minuto:**
-            1. Obtén tu clave gratuita o de pago en **Google AI Studio** (`aistudio.google.com/apikey`).
-            2. En **Streamlit Cloud**, abre tu app → **Settings** → **Secrets**.
-            3. Añade esta línea debajo de `CLOUD_DB_URL` y guarda:
-            """)
-            st.code('GEMINI_API_KEY = "AIzaSyTU_CLAVE_DE_GEMINI_AQUI"\n# Opcional (por defecto usa gemini-2.5-flash):\n# GEMINI_MODEL = "gemini-2.5-flash"', language="toml")
-            st.caption("Para ejecución local en tu PC, crea o edita el archivo `.streamlit/secrets.toml` con las mismas líneas.")
-
-            if st.button("⚡ Probar Briefing Operativo Local ahora (sin API Key)", type="primary", use_container_width=True, key="btn_beta_local_no_key"):
-                txt_loc = generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
-                st.session_state["beta_messages"].append({"role": "user", "content": "⚡ Briefing Operativo de Turno (Modo Local)"})
-                st.session_state["beta_messages"].append({
-                    "role": "assistant",
-                    "content": txt_loc,
-                    "tools": ["obtener_resumen_planta (local)"],
-                    "modelo": "Motor Local BD",
-                })
-                if voz_activa:
-                    st.session_state["beta_speak_pending"] = {
-                        "texto": txt_loc,
-                        "nonce": f"jloc_{datetime.now().strftime('%H%M%S%f')}",
-                    }
-                st.rerun()
-
-    # --- COMANDOS RÁPIDOS DE 1 CLIC ---
-    if ver_beta_cmds:
-     with st.expander("⚡ Comandos Rápidos para BETA (1 clic)", expanded=(len(st.session_state["beta_messages"]) == 0)):
-        comandos = [
-            ("🔬 Diagnóstico Predictivo IoT", "Ejecuta un diagnóstico predictivo automático de todas las alarmas y advertencias IoT activas, cruzando telemetría con historial de fallas, RCAs y repuestos."),
-            ("📋 Inspecciones Diarias Hoy", "Revisa las inspecciones diarias de hoy: dime qué equipos ya fueron revisados, por quién y cuáles faltan por inspeccionar."),
-            ("💧 Agua: Ósmosis BWT y Químico", "Analiza el estado de Ósmosis BWT (EC-Diff/ΔP/CIP) y Control Químico (EC-Hydro/EC-Dose: pH, ORP, conductividad, LSI y LPR)."),
-            ("📊 Graficar KPIs del Año", "Genera una gráfica interactiva de la evolución mensual de cumplimiento PMP y MTTR de este año y resume la tendencia."),
-            ("👷 Graficar Carga Técnicos", "Genera la gráfica de carga activa por técnico (OTs y PMs pendientes) y dime quién tiene más disponibilidad hoy."),
-            ("🕵️ Generar 5 Porqués (RCA)", "Revisa los equipos con fallas recientes o reincidentes y prepara un borrador de Análisis 5 Porqués (RCA) para el caso más crítico."),
-            ("🚨 Alarmas y Críticos", "¿Qué alarmas activas, equipos críticos en alerta o tickets vencidos MTTR tenemos ahora mismo?"),
-            ("🎫 Tickets Urgentes", "Muéstrame los tickets abiertos más urgentes, su prioridad, tiempo abierto y técnico asignado."),
-            ("📅 PMs Próx. 7 Días", "¿Qué mantenimientos preventivos tenemos agendados en los próximos 7 días y cuál es el porcentaje del plan vencido este mes?"),
-            ("📦 Stock Bajo + Gráfica", "Muéstrame los repuestos en stock bajo y genera la gráfica comparativa de stock actual vs mínimo."),
-            ("🧰 Herramientas y Pañol", "¿Qué herramientas están en uso actualmente y cuáles tienen calibración vencida o próxima a vencer?"),
-            ("📚 Manuales y SOPs", "Consulta los manuales técnicos y procedimientos registrados en la Hoja de Vida de los equipos y dime qué documentación tenemos disponible."),
-        ]
-        if puede_ver_costos:
-            comandos.append(("💰 Costos por Área (Gráfica)", "Resume el presupuesto vs gasto real acumulado del año y genera la gráfica de costos por área."))
-
-        cols_cmd = st.columns(3)
-        for idx_c, (lbl_c, q_c) in enumerate(comandos):
-            if cols_cmd[idx_c % 3].button(lbl_c, disabled=not api_conectada, use_container_width=True, key=f"j_qcmd_{idx_c}"):
-                st.session_state["beta_queued_prompt"] = q_c
-                st.rerun()
-
-        # Botón directo de Acta de Relevo de Turno (funciona incluso sin consumir API Key)
-        if st.button("📋 Generar Acta de Relevo / Entrega de Turno (WhatsApp + PDF en 1 clic)", type="primary", use_container_width=True, key="btn_beta_relevo_1clic"):
-            rel_direct = _compilar_datos_relevo_turno(
-                db=db, logic=logic, cfg=cfg, user=user, areas_filtro=areas_filtro,
-                sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
-            )
-            st.session_state["beta_messages"].append({"role": "user", "content": "📋 Generar Acta de Relevo de Turno (WhatsApp + PDF)"})
-            txt_rel_msg = (
-                f"Listo, {user.get('name') or 'compañero'}. He preparado el **Acta de Relevo del {rel_direct['turno']}** con los datos en vivo de planta: "
-                f"**{rel_direct['tickets_abiertos_total']} OTs abiertas** ({rel_direct['escalamientos_mttr']} vencidas MTTR), "
-                f"**{rel_direct['equipos_criticos_cnt']} equipo(s) crítico(s) en alerta** y **{rel_direct['inspecciones_hoy_done']}/{rel_direct['inspecciones_hoy_total']} rondas diarias**. "
-                "Abajo tienes el mensaje listo para WhatsApp y la descarga en PDF."
-            )
-            st.session_state["beta_messages"].append({
-                "role": "assistant",
-                "content": txt_rel_msg,
-                "tools": ["generar_acta_relevo_turno"],
-                "modelo": "Motor Local BD",
-                "relevo": rel_direct,
-            })
-            if voz_activa:
-                st.session_state["beta_speak_pending"] = {
-                    "texto": txt_rel_msg,
-                    "nonce": f"jrel_{datetime.now().strftime('%H%M%S%f')}",
-                }
-            st.rerun()
-
-    # --- ENTRADA POR VOZ (MICRÓFONO NATIVO DE STREAMLIT) ---
-    audio_file = None
-    if api_conectada and hasattr(st, "audio_input"):
-        with st.container(border=True):
-            ac1, ac2 = st.columns([1.8, 1.2], vertical_alignment="center")
-            ac1.markdown("**🎙️ Comando por Voz (Habla directo con BETA)**")
-            ac1.caption("Pulsa el micrófono, haz tu pregunta en español y detén la grabación. BETA te responderá con datos reales y por voz.")
-            audio_file = ac2.audio_input("Hablar con BETA", label_visibility="collapsed", key="beta_mic_input")
-
-    # Detectar si llegó un audio nuevo (no procesado aún)
-    audio_bytes_nuevo = None
-    audio_mime_nuevo = "audio/wav"
-    if audio_file is not None:
-        raw_ab = audio_file.getvalue()
-        sig_ab = f"{len(raw_ab)}_{hash(raw_ab[:256])}"
-        if raw_ab and sig_ab != st.session_state.get("beta_last_audio_sig"):
-            st.session_state["beta_last_audio_sig"] = sig_ab
-            audio_bytes_nuevo = raw_ab
-            audio_mime_nuevo = getattr(audio_file, "type", None) or "audio/wav"
-
-    # --- PANEL FASE 3: VISIÓN ARTIFICIAL (CÁMARA / FOTO) Y MEMORIA DE MANUALES (PDF/TXT) ---
-    if api_conectada and ver_beta_vis:
-        with st.expander("📷 Visión Artificial (Placa / VFD / Manómetro / Falla) y 📚 Manual Técnico (PDF/TXT)", expanded=False):
-            vt_img, vt_doc = st.tabs(["📷 Analizar Foto o Cámara", "📚 Consultar Manual PDF / TXT"])
-
-            with vt_img:
-                st.caption(
-                    "Sube una foto o activa la cámara de tu tablet/celular para leer placas de motores, códigos de error en VFD, "
-                    "manómetros o inspeccionar fugas/desgaste. BETA analiza la imagen y puede preparar el ticket automáticamente."
-                )
-                usar_cam = st.checkbox("📸 Activar cámara en vivo", value=False, key="beta_usar_camara")
-                img_file = None
-                if usar_cam and hasattr(st, "camera_input"):
-                    img_file = st.camera_input("Tomar foto para BETA", key="beta_cam_input")
-                else:
-                    img_file = st.file_uploader(
-                        "Subir imagen técnica (JPG, PNG, WEBP)",
-                        type=["jpg", "jpeg", "png", "webp"],
-                        key="beta_img_upload",
-                    )
-
-                if img_file is not None:
-                    img_raw = img_file.getvalue()
-                    img_mime = getattr(img_file, "type", None) or "image/jpeg"
-                    st.session_state["beta_active_img"] = {
-                        "bytes": img_raw,
-                        "mime": img_mime,
-                        "name": getattr(img_file, "name", "captura_camara.jpg"),
-                    }
-                    ic_p1, ic_p2 = st.columns([1.0, 2.0], vertical_alignment="center")
-                    ic_p1.image(img_raw, caption=st.session_state["beta_active_img"]["name"], use_container_width=True)
-                    with ic_p2:
-                        st.markdown("**⚡ Análisis rápido de esta imagen (1 clic):**")
-                        vb1, vb2 = st.columns(2)
-                        if vb1.button("🏷️ Leer Placa de Equipo", use_container_width=True, key="j_vis_placa"):
-                            st.session_state["beta_queued_prompt"] = (
-                                "Lee todos los datos técnicos de esta placa de equipo (marca, modelo, N° de serie, potencia, voltaje, "
-                                "corriente nominal, RPM, Hz, factor de servicio, grado IP) y organízalos en una tabla lista para la Ficha Técnica."
-                            )
-                            st.session_state["beta_send_with_img"] = True
-                            st.rerun()
-                        if vb2.button("🎛️ Error VFD / Pantalla", use_container_width=True, key="j_vis_vfd"):
-                            st.session_state["beta_queued_prompt"] = (
-                                "Lee el código de error o parámetros mostrados en esta pantalla/VFD, explica la causa técnica más probable, "
-                                "pasos seguros de verificación y si conviene abrir un borrador de ticket."
-                            )
-                            st.session_state["beta_send_with_img"] = True
-                            st.rerun()
-                        vb3, vb4 = st.columns(2)
-                        if vb3.button("🌡️ Leer Manómetro / Medidor", use_container_width=True, key="j_vis_mano"):
-                            st.session_state["beta_queued_prompt"] = (
-                                "Lee la medición exacta de este manómetro o instrumento (valor y unidad), evalúa si está en zona normal o de riesgo "
-                                "e indica qué revisar."
-                            )
-                            st.session_state["beta_send_with_img"] = True
-                            st.rerun()
-                        if vb4.button("🔧 Inspeccionar Falla Visual", use_container_width=True, key="j_vis_falla"):
-                            st.session_state["beta_queued_prompt"] = (
-                                "Inspecciona esta fotografía de campo, identifica anomalías (fuga, corrosión, sobrecalentamiento, desgaste o desalineación), "
-                                "estima la severidad y prepara un borrador de ticket si requiere intervención."
-                            )
-                            st.session_state["beta_send_with_img"] = True
-                            st.rerun()
-                        st.caption("También puedes escribir tu propia pregunta abajo en el chat: la imagen se enviará adjunta automáticamente.")
-                else:
-                    st.session_state.pop("beta_active_img", None)
-
-            with vt_doc:
-                st.caption(
-                    "Adjunta un manual de fabricante, ficha técnica o SOP (`.pdf`, `.txt` o `.md`, máx. 15 MB) para preguntarle "
-                    "a BETA cosas específicas como *«¿qué grasa y torque lleva?»* o *«¿cómo resetear la falla F002?»*."
-                )
-                doc_file = st.file_uploader(
-                    "Adjuntar manual técnico (PDF, TXT, MD)",
-                    type=["pdf", "txt", "md"],
-                    key="beta_doc_upload",
-                )
-                if doc_file is not None:
-                    doc_raw = doc_file.getvalue()
-                    if len(doc_raw) > 15 * 1024 * 1024:
-                        st.error("El archivo supera los 15 MB. Sube un extracto o capítulo más ligero.")
-                    else:
-                        d_mime = getattr(doc_file, "type", None) or ("application/pdf" if doc_file.name.lower().endswith(".pdf") else "text/plain")
-                        st.session_state["beta_active_doc"] = {
-                            "bytes": doc_raw,
-                            "mime": d_mime,
-                            "name": doc_file.name,
-                        }
-                        st.success(f"📚 Manual cargado en memoria de sesión: **{doc_file.name}** ({len(doc_raw)/1024:.0f} KB). Ya puedes hacer preguntas sobre él en el chat.")
-                        if st.button("📋 Extraer Plan Preventivo y Repuestos del Manual", use_container_width=True, key="j_doc_resumen"):
-                            st.session_state["beta_queued_prompt"] = (
-                                f"Analiza el manual adjunto ({doc_file.name}) y extrae: 1) tareas de mantenimiento preventivo con frecuencias, "
-                                "2) lubricantes/consumibles y pares de apriete si aparecen, y 3) lista de repuestos críticos recomendados."
-                            )
-                            st.rerun()
-                else:
-                    st.session_state.pop("beta_active_doc", None)
-
-    # --- HISTORIAL DE CONVERSACIÓN ---
-    mensajes = st.session_state["beta_messages"]
-    if not mensajes:
-        st.info(
-            "💠 **BETA listo para operar.** Escribe una consulta abajo, pulsa un comando rápido o usa el micrófono para hablar. "
-            "Ejemplos: *«¿Cómo está la Caldera 1?»*, *«¿Qué técnico tiene menos carga hoy?»*, *«¿Qué repuestos faltan en almacén?»*."
-        )
-    else:
-        for idx_m, m in enumerate(mensajes):
-            rol = m.get("role", "assistant")
-            av = "💠" if rol == "assistant" else "👤"
-            with st.chat_message(rol, avatar=av):
-                st.markdown(m.get("content", ""))
-                if rol == "assistant" and m.get("chart"):
-                    _render_plotly_chart_beta(m["chart"], key_str=f"beta_chart_msg_{idx_m}")
-                if rol == "assistant" and m.get("relevo"):
-                    _render_tarjeta_relevo_turno(m["relevo"], key_prefix=f"beta_rel_msg_{idx_m}", allow_export_pdf=ver_beta_pdf)
-                if rol == "assistant":
-                    f_col1, f_col2 = st.columns([3.8, 0.9], vertical_alignment="center")
-                    tools_m = m.get("tools") or []
-                    mod_m = m.get("modelo") or ""
-                    if tools_m:
-                        unicos_t = list(dict.fromkeys(tools_m))
-                        f_col1.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(unicos_t)}` • Motor: `{mod_m}`")
-                    elif mod_m:
-                        f_col1.caption(f"⚡ Motor: `{mod_m}`")
-                    if is_admin and m.get("error_tecnico"):
-                        with st.expander("🔧 Diagnóstico técnico de conexión IA (solo Admin)", expanded=False):
-                            st.code(str(m["error_tecnico"]), language="text")
-                    if f_col2.button("🔊 Escuchar", key=f"j_replay_{idx_m}", use_container_width=True):
-                        st.session_state["beta_speak_pending"] = {
-                            "texto": m.get("content", ""),
-                            "nonce": f"rep_{idx_m}_{datetime.now().strftime('%H%M%S%f')}",
-                        }
-                        st.rerun()
-
-    # Reproducir voz pendiente si aplica
     speak_p = st.session_state.pop("beta_speak_pending", None)
     if speak_p and voz_activa:
         reproducir_voz_beta_js(speak_p["texto"], speak_p["nonce"], con_chime=True, jcfg=jcfg)
 
-    # --- TARJETAS DE CONFIRMACIÓN FASE 2 (TICKET Y 5 PORQUÉS RCA) ---
     if st.session_state.get("beta_action_feedback"):
         st.success(st.session_state.pop("beta_action_feedback"))
+
+    if hud_view_cur and st.session_state.get("beta_hud_active_chart"):
+        _render_plotly_chart_beta(st.session_state["beta_hud_active_chart"], key_str="beta_hud_live_chart")
+    if hud_view_cur and st.session_state.get("beta_hud_active_relevo"):
+        _render_tarjeta_relevo_turno(st.session_state["beta_hud_active_relevo"], key_prefix="beta_hud_live_rel", allow_export_pdf=ver_beta_pdf)
 
     pend_tkt = st.session_state.get("beta_pending_ticket")
     if pend_tkt:
@@ -6114,13 +6360,15 @@ def render_beta_tab(
                     })
                     if ok_tk:
                         st.session_state.pop("beta_pending_ticket", None)
+                        msg_ok_t = f"✅ Confirmado. He registrado el ticket **`{cod_final}`** para **{jt_eq.strip()}** ({jt_area}) con prioridad **{jt_prio}**."
                         st.session_state["beta_action_feedback"] = f"✅ Ticket **{cod_final}** creado exitosamente para **{jt_eq.strip()}** ({jt_prio})."
                         st.session_state["beta_messages"].append({
                             "role": "assistant",
-                            "content": f"✅ Confirmado. He registrado el ticket **`{cod_final}`** para **{jt_eq.strip()}** ({jt_area}) con prioridad **{jt_prio}**.",
+                            "content": msg_ok_t,
                             "tools": ["create_ticket"],
                             "modelo": "Acción Confirmada",
                         })
+                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta("Registro de Ticket", msg_ok_t, ["create_ticket"])
                         if voz_activa:
                             st.session_state["beta_speak_pending"] = {
                                 "texto": f"Confirmado. Ticket {cod_final.replace('-', ' ')} registrado para {jt_eq.strip()} con prioridad {jt_prio}.",
@@ -6190,10 +6438,252 @@ def render_beta_tab(
 
     _render_tarjetas_confirmacion_extra(db, logic, user, voz_activa, jcfg, key_prefix="jtab")
 
-    # --- CAPTURA DE INPUT (COLA DE BOTÓN, VOZ O CHAT INPUT) ---
+    if not api_conectada:
+        with st.container(border=True):
+            st.markdown("### 🔑 Activa el cerebro de BETA con tu API Key de Gemini")
+            st.warning("Aún no se detectó `GEMINI_API_KEY` en `st.secrets`.")
+            st.code('GEMINI_API_KEY = "AIzaSyTU_CLAVE_DE_GEMINI_AQUI"', language="toml")
+            if st.button("⚡ Probar Briefing Operativo Local ahora (sin API Key)", type="primary", use_container_width=True, key="btn_beta_local_no_key"):
+                txt_loc = generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
+                st.session_state["beta_messages"].append({"role": "user", "content": "⚡ Briefing Operativo de Turno (Modo Local)"})
+                st.session_state["beta_messages"].append({
+                    "role": "assistant",
+                    "content": txt_loc,
+                    "tools": ["obtener_resumen_planta (local)"],
+                    "modelo": "Motor Local BD",
+                })
+                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta("Briefing de Turno", txt_loc, ["obtener_resumen_planta (local)"])
+                if voz_activa:
+                    st.session_state["beta_speak_pending"] = {
+                        "texto": txt_loc,
+                        "nonce": f"jloc_{datetime.now().strftime('%H%M%S%f')}",
+                    }
+                st.rerun()
+
+    # --- PANEL SECUNDARIO (OCULTO POR DEFECTO — SE ABRE CON EL BOTÓN '⚙️ Panel' DEL HUD) ---
+    audio_file = None
+    if panel_abierto_cur:
+        st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
+        with st.container(border=True):
+            ph1, ph2 = st.columns([3.4, 0.9], vertical_alignment="center")
+            ph1.markdown("### ⚙️ Panel de Control, Configuración e Historial de BETA")
+            if ph2.button("✕ Cerrar Panel", use_container_width=True, key="btn_beta_close_panel_inner"):
+                st.session_state["beta_show_panel"] = False
+                st.rerun()
+
+            if is_admin:
+                _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
+                _w_lbl_tab = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
+                st.session_state.setdefault("beta_global_toggle_tab", _cur_glb_tab)
+                with st.container(border=True):
+                    at1, at2 = st.columns([2.4, 1.2], vertical_alignment="center")
+                    at1.markdown(
+                        f"**🎙️ BETA Siempre Activo (Global — Solo Administrador)**  \n"
+                        f"<span style='font-size:12px; color:#475569;'>"
+                        f"{'🟢 Encendido para todos los departamentos autorizados (di «' + html.escape(_w_lbl_tab) + ', ...» en cualquier pestaña).' if _cur_glb_tab else '🔇 Apagado globalmente. Enciéndelo para que todos los usuarios autorizados puedan hablar con BETA sin tocar nada.'}"
+                        f"</span>",
+                        unsafe_allow_html=True,
+                    )
+                    at2.toggle(
+                        "BETA Siempre Activo",
+                        key="beta_global_toggle_tab",
+                        on_change=_on_toggle_beta_siempre_activo,
+                        args=(db, "beta_global_toggle_tab"),
+                    )
+                _render_beta_admin_config_panel(db, cfg, jcfg)
+
+            vc1, vc2, vc3, vc4 = st.columns([1.4, 1.0, 1.0, 1.0], vertical_alignment="center")
+            voz_activa = vc1.checkbox(
+                "🔊 Respuesta hablada de BETA",
+                key="beta_voz_out",
+                help="BETA leerá en voz alta un resumen claro de cada respuesta en tu navegador.",
+            )
+            if vc2.button("⚡ Briefing de Turno", type="primary", use_container_width=True, key="btn_beta_briefing_top"):
+                st.session_state["beta_show_panel"] = False
+                st.session_state["beta_queued_prompt"] = (
+                    "Dame el briefing operativo completo de turno en este momento: estado general de planta, "
+                    "tickets urgentes o vencidos MTTR, alarmas o sensores IoT críticos, próximos mantenimientos y repuestos en stock bajo."
+                )
+                st.rerun()
+            if vc3.button("⏹️ Silenciar Voz", use_container_width=True, key="btn_beta_mute"):
+                st.session_state["beta_stop_voice_nonce"] = f"stop_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
+            if vc4.button("🧹 Nueva Conversación", use_container_width=True, key="btn_beta_clear"):
+                st.session_state["beta_messages"] = []
+                st.session_state.pop("beta_hud_active_view", None)
+                st.session_state.pop("beta_hud_active_chart", None)
+                st.session_state.pop("beta_hud_active_relevo", None)
+                st.session_state["beta_stop_voice_nonce"] = f"clr_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
+
+            if ver_beta_cmds:
+                with st.expander("⚡ Comandos Rápidos para BETA (1 clic)", expanded=False):
+                    comandos = [
+                        ("🔬 Diagnóstico Predictivo IoT", "Ejecuta un diagnóstico predictivo automático de todas las alarmas y advertencias IoT activas, cruzando telemetría con historial de fallas, RCAs y repuestos."),
+                        ("📋 Inspecciones Diarias Hoy", "Revisa las inspecciones diarias de hoy: dime qué equipos ya fueron revisados, por quién y cuáles faltan por inspeccionar."),
+                        ("💧 Agua: Ósmosis BWT y Químico", "Analiza el estado de Ósmosis BWT (EC-Diff/ΔP/CIP) y Control Químico (EC-Hydro/EC-Dose: pH, ORP, conductividad, LSI y LPR)."),
+                        ("📊 Graficar KPIs del Año", "Genera una gráfica interactiva de la evolución mensual de cumplimiento PMP y MTTR de este año y resume la tendencia."),
+                        ("👷 Graficar Carga Técnicos", "Genera la gráfica de carga activa por técnico (OTs y PMs pendientes) y dime quién tiene más disponibilidad hoy."),
+                        ("🕵️ Generar 5 Porqués (RCA)", "Revisa los equipos con fallas recientes o reincidentes y prepara un borrador de Análisis 5 Porqués (RCA) para el caso más crítico."),
+                        ("🚨 Alarmas y Críticos", "¿Qué alarmas activas, equipos críticos en alerta o tickets vencidos MTTR tenemos ahora mismo?"),
+                        ("🎫 Tickets Urgentes", "Muéstrame los tickets abiertos más urgentes, su prioridad, tiempo abierto y técnico asignado."),
+                        ("📅 PMs Próx. 7 Días", "¿Qué mantenimientos preventivos tenemos agendados en los próximos 7 días y cuál es el porcentaje del plan vencido este mes?"),
+                        ("📦 Stock Bajo + Gráfica", "Muéstrame los repuestos en stock bajo y genera la gráfica comparativa de stock actual vs mínimo."),
+                        ("🧰 Herramientas y Pañol", "¿Qué herramientas están en uso actualmente y cuáles tienen calibración vencida o próxima a vencer?"),
+                        ("📚 Manuales y SOPs", "Consulta los manuales técnicos y procedimientos registrados en la Hoja de Vida de los equipos y dime qué documentación tenemos disponible."),
+                    ]
+                    if puede_ver_costos:
+                        comandos.append(("💰 Costos por Área (Gráfica)", "Resume el presupuesto vs gasto real acumulado del año y genera la gráfica de costos por área."))
+
+                    cols_cmd = st.columns(3)
+                    for idx_c, (lbl_c, q_c) in enumerate(comandos):
+                        if cols_cmd[idx_c % 3].button(lbl_c, disabled=not api_conectada, use_container_width=True, key=f"j_qcmd_{idx_c}"):
+                            st.session_state["beta_show_panel"] = False
+                            st.session_state["beta_queued_prompt"] = q_c
+                            st.rerun()
+
+                    if st.button("📋 Generar Acta de Relevo / Entrega de Turno (WhatsApp + PDF en 1 clic)", type="primary", use_container_width=True, key="btn_beta_relevo_1clic"):
+                        rel_direct = _compilar_datos_relevo_turno(
+                            db=db, logic=logic, cfg=cfg, user=user, areas_filtro=areas_filtro,
+                            sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
+                        )
+                        st.session_state["beta_messages"].append({"role": "user", "content": "📋 Generar Acta de Relevo de Turno (WhatsApp + PDF)"})
+                        txt_rel_msg = (
+                            f"Listo, {user.get('name') or 'compañero'}. He preparado el **Acta de Relevo del {rel_direct['turno']}** con los datos en vivo de planta:\n"
+                            f"* **OTs Abiertas:** {rel_direct['tickets_abiertos_total']} ({rel_direct['escalamientos_mttr']} vencidas MTTR)\n"
+                            f"* **Equipos Críticos:** {rel_direct['equipos_criticos_cnt']} en alerta\n"
+                            f"* **Rondas Diarias:** {rel_direct['inspecciones_hoy_done']}/{rel_direct['inspecciones_hoy_total']} completadas\n"
+                            f"* **Stock Bajo:** {len(rel_direct.get('repuestos_bajos') or [])} repuesto(s)"
+                        )
+                        st.session_state["beta_messages"].append({
+                            "role": "assistant",
+                            "content": txt_rel_msg,
+                            "tools": ["generar_acta_relevo_turno"],
+                            "modelo": "Motor Local BD",
+                            "relevo": rel_direct,
+                        })
+                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
+                            "Acta de Relevo de Turno", txt_rel_msg, ["generar_acta_relevo_turno"], tiene_extra_debajo=True
+                        )
+                        st.session_state["beta_hud_active_relevo"] = rel_direct
+                        st.session_state.pop("beta_hud_active_chart", None)
+                        st.session_state["beta_show_panel"] = False
+                        if voz_activa:
+                            st.session_state["beta_speak_pending"] = {
+                                "texto": txt_rel_msg,
+                                "nonce": f"jrel_{datetime.now().strftime('%H%M%S%f')}",
+                            }
+                        st.rerun()
+
+            if api_conectada and hasattr(st, "audio_input"):
+                with st.container(border=True):
+                    ac1, ac2 = st.columns([1.8, 1.2], vertical_alignment="center")
+                    ac1.markdown("**🎙️ Grabación Manual por Micrófono**")
+                    ac1.caption("Alternativa al modo manos libres 'Beta, ...'.")
+                    audio_file = ac2.audio_input("Hablar con BETA", label_visibility="collapsed", key="beta_mic_input")
+
+            if api_conectada and ver_beta_vis:
+                with st.expander("📷 Visión Artificial (Placa / VFD / Manómetro / Falla) y 📚 Manual Técnico (PDF/TXT)", expanded=False):
+                    vt_img, vt_doc = st.tabs(["📷 Analizar Foto o Cámara", "📚 Consultar Manual PDF / TXT"])
+                    with vt_img:
+                        usar_cam = st.checkbox("📸 Activar cámara en vivo", value=False, key="beta_usar_camara")
+                        img_file = st.camera_input("Tomar foto para BETA", key="beta_cam_input") if (usar_cam and hasattr(st, "camera_input")) else st.file_uploader(
+                            "Subir imagen técnica (JPG, PNG, WEBP)", type=["jpg", "jpeg", "png", "webp"], key="beta_img_upload"
+                        )
+                        if img_file is not None:
+                            img_raw = img_file.getvalue()
+                            img_mime = getattr(img_file, "type", None) or "image/jpeg"
+                            st.session_state["beta_active_img"] = {
+                                "bytes": img_raw, "mime": img_mime, "name": getattr(img_file, "name", "captura_camara.jpg")
+                            }
+                            ic_p1, ic_p2 = st.columns([1.0, 2.0], vertical_alignment="center")
+                            ic_p1.image(img_raw, caption=st.session_state["beta_active_img"]["name"], use_container_width=True)
+                            with ic_p2:
+                                vb1, vb2 = st.columns(2)
+                                if vb1.button("🏷️ Leer Placa de Equipo", use_container_width=True, key="j_vis_placa"):
+                                    st.session_state["beta_show_panel"] = False
+                                    st.session_state["beta_queued_prompt"] = "Lee todos los datos técnicos de esta placa de equipo (marca, modelo, N° de serie, potencia, voltaje, corriente nominal, RPM, Hz, factor de servicio, grado IP) y organízalos."
+                                    st.session_state["beta_send_with_img"] = True
+                                    st.rerun()
+                                if vb2.button("🎛️ Error VFD / Pantalla", use_container_width=True, key="j_vis_vfd"):
+                                    st.session_state["beta_show_panel"] = False
+                                    st.session_state["beta_queued_prompt"] = "Lee el código de error o parámetros mostrados en esta pantalla/VFD, explica la causa técnica más probable y pasos seguros de verificación."
+                                    st.session_state["beta_send_with_img"] = True
+                                    st.rerun()
+                                vb3, vb4 = st.columns(2)
+                                if vb3.button("🌡️ Leer Manómetro / Medidor", use_container_width=True, key="j_vis_mano"):
+                                    st.session_state["beta_show_panel"] = False
+                                    st.session_state["beta_queued_prompt"] = "Lee la medición exacta de este manómetro o instrumento (valor y unidad) y evalúa si está en zona normal o de riesgo."
+                                    st.session_state["beta_send_with_img"] = True
+                                    st.rerun()
+                                if vb4.button("🔧 Inspeccionar Falla Visual", use_container_width=True, key="j_vis_falla"):
+                                    st.session_state["beta_show_panel"] = False
+                                    st.session_state["beta_queued_prompt"] = "Inspecciona esta fotografía de campo, identifica anomalías, estima la severidad y prepara un borrador de ticket si requiere intervención."
+                                    st.session_state["beta_send_with_img"] = True
+                                    st.rerun()
+                        else:
+                            st.session_state.pop("beta_active_img", None)
+
+                    with vt_doc:
+                        doc_file = st.file_uploader("Adjuntar manual técnico (PDF, TXT, MD)", type=["pdf", "txt", "md"], key="beta_doc_upload")
+                        if doc_file is not None:
+                            doc_raw = doc_file.getvalue()
+                            if len(doc_raw) > 15 * 1024 * 1024:
+                                st.error("El archivo supera los 15 MB.")
+                            else:
+                                d_mime = getattr(doc_file, "type", None) or ("application/pdf" if doc_file.name.lower().endswith(".pdf") else "text/plain")
+                                st.session_state["beta_active_doc"] = {"bytes": doc_raw, "mime": d_mime, "name": doc_file.name}
+                                st.success(f"📚 Manual cargado: **{doc_file.name}** ({len(doc_raw)/1024:.0f} KB).")
+                                if st.button("📋 Extraer Plan Preventivo y Repuestos del Manual", use_container_width=True, key="j_doc_resumen"):
+                                    st.session_state["beta_show_panel"] = False
+                                    st.session_state["beta_queued_prompt"] = f"Analiza el manual adjunto ({doc_file.name}) y extrae tareas preventivas, lubricantes/torques y repuestos críticos."
+                                    st.rerun()
+                        else:
+                            st.session_state.pop("beta_active_doc", None)
+
+            with st.expander(f"💬 Historial de Conversación ({len(st.session_state['beta_messages'])} mensajes)", expanded=False):
+                mensajes = st.session_state["beta_messages"]
+                if not mensajes:
+                    st.info("Sin mensajes en esta sesión todavía.")
+                else:
+                    for idx_m, m in enumerate(mensajes):
+                        rol = m.get("role", "assistant")
+                        av = "💠" if rol == "assistant" else "👤"
+                        with st.chat_message(rol, avatar=av):
+                            st.markdown(m.get("content", ""))
+                            if rol == "assistant" and m.get("chart"):
+                                _render_plotly_chart_beta(m["chart"], key_str=f"beta_chart_msg_{idx_m}")
+                            if rol == "assistant" and m.get("relevo"):
+                                _render_tarjeta_relevo_turno(m["relevo"], key_prefix=f"beta_rel_msg_{idx_m}", allow_export_pdf=ver_beta_pdf)
+                            if rol == "assistant":
+                                f_col1, f_col2 = st.columns([3.8, 0.9], vertical_alignment="center")
+                                tools_m = m.get("tools") or []
+                                mod_m = m.get("modelo") or ""
+                                if tools_m:
+                                    f_col1.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(dict.fromkeys(tools_m))}` • Motor: `{mod_m}`")
+                                if is_admin and m.get("error_tecnico"):
+                                    with st.expander("🔧 Diagnóstico técnico de conexión IA (solo Admin)", expanded=False):
+                                        st.code(str(m["error_tecnico"]), language="text")
+                                if f_col2.button("🔊 Escuchar", key=f"j_replay_{idx_m}", use_container_width=True):
+                                    st.session_state["beta_speak_pending"] = {
+                                        "texto": m.get("content", ""),
+                                        "nonce": f"rep_{idx_m}_{datetime.now().strftime('%H%M%S%f')}",
+                                    }
+                                    st.rerun()
+
+    audio_bytes_nuevo = None
+    audio_mime_nuevo = "audio/wav"
+    if audio_file is not None:
+        raw_ab = audio_file.getvalue()
+        sig_ab = f"{len(raw_ab)}_{hash(raw_ab[:256])}"
+        if raw_ab and sig_ab != st.session_state.get("beta_last_audio_sig"):
+            st.session_state["beta_last_audio_sig"] = sig_ab
+            audio_bytes_nuevo = raw_ab
+            audio_mime_nuevo = getattr(audio_file, "type", None) or "audio/wav"
+
     queued_prompt = st.session_state.pop("beta_queued_prompt", None)
     typed_prompt = st.chat_input(
-        "Pregúntale a BETA sobre equipos, tickets, sensores IoT, PMs, stock o KPIs...",
+        "Pregúntale a BETA, di «solo la esfera» para limpiar o «ve a ...» para cambiar de sección...",
         disabled=not api_conectada,
         key="beta_chat_input",
     )
@@ -6237,7 +6727,8 @@ def render_beta_tab(
             )
 
         if res_j["ok"]:
-            st.session_state["beta_last_model"] = res_j["modelo"]
+            if str(res_j.get("modelo") or "").lower().startswith("gemini"):
+                st.session_state["beta_last_model"] = res_j["modelo"]
             p_acts = res_j.get("pending_actions") or {}
             nav_trig_tab = _aplicar_pending_actions(p_acts)
             st.session_state["beta_messages"].append({
@@ -6249,6 +6740,29 @@ def render_beta_tab(
                 "relevo": p_acts.get("relevo"),
             })
             _persistir_par_mensajes(db, user, etq_usuario, res_j["texto"], res_j["modelo"], res_j["tools_usadas"], origen="chat")
+
+            if p_acts.get("hud_clear") or nav_trig_tab:
+                st.session_state.pop("beta_hud_active_view", None)
+                st.session_state.pop("beta_hud_active_chart", None)
+                st.session_state.pop("beta_hud_active_relevo", None)
+            else:
+                tiene_extra = bool(
+                    p_acts.get("chart") or p_acts.get("relevo") or any(
+                        p_acts.get(k_e) for k_e in ("ticket", "rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
+                    )
+                )
+                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
+                    etq_usuario, res_j["texto"], res_j["tools_usadas"], tiene_extra_debajo=tiene_extra
+                )
+                if p_acts.get("chart"):
+                    st.session_state["beta_hud_active_chart"] = p_acts["chart"]
+                else:
+                    st.session_state.pop("beta_hud_active_chart", None)
+                if p_acts.get("relevo"):
+                    st.session_state["beta_hud_active_relevo"] = p_acts["relevo"]
+                else:
+                    st.session_state.pop("beta_hud_active_relevo", None)
+
             if voz_activa:
                 txt_voz_t = res_j.get("texto_voz_corto") or res_j["texto"]
                 nonce_t = f"jmsg_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}"
@@ -6268,23 +6782,15 @@ def render_beta_tab(
                 "modelo": "Motor Local BD",
                 "error_tecnico": str(res_j.get("error") or ""),
             })
+            st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(etq_usuario, loc_ans, loc_tools)
+            st.session_state.pop("beta_hud_active_chart", None)
+            st.session_state.pop("beta_hud_active_relevo", None)
             if voz_activa:
                 st.session_state["beta_speak_pending"] = {
                     "texto": loc_ans,
                     "nonce": f"jmsg_loc_{len(st.session_state['beta_messages'])}_{datetime.now().strftime('%H%M%S%f')}",
                 }
         st.rerun()
-
-    # Pie informativo de alcance Fase 4 y seguridad
-    with st.expander("🛡️ Seguridad y Capacidades de BETA (Fase 4)", expanded=False):
-        st.markdown(f"""
-        * **Saludo Interactivo al Iniciar Sesión:** Te recibe por tu nombre completo con voz natural, pulso del turno y respuesta directa en pantalla.
-        * **Conexión en vivo (27 herramientas):** Tickets (crear/reasignar/cerrar), Telemetría IoT, **Ósmosis BWT & Control Químico**, **Inspecciones Diarias e Híbridas**, Alarmas y MTTR (con atención en 1 clic), Plan Preventivo, KPIs de Confiabilidad, Fallas y RCA, **Repuestos (stock + vales consumo/entrada)**, Fichas y Horómetros, Personal y Carga, **Pañol de Herramientas (préstamo/devolución/calibración)**, Manuales/SOPs{', y Presupuesto/Costos' if puede_ver_costos else ''}.
-        * **Analítica Visual y Relevo de Turno (Fase 4):** Genera **gráficas interactivas Plotly** dentro del chat y **Actas de Relevo de Turno** listas para WhatsApp y descarga en PDF.
-        * **Visión Artificial, Manuales PDF y Memoria de Planta:** Lee placas, errores VFD y manómetros desde foto/cámara, analiza manuales PDF/TXT y respeta siempre las reglas operativas fijas de tu planta.
-        * **Seguridad estricta:** Ninguna acción de escritura (Tickets, Repuestos, Herramientas, Alarmas, Horómetros o RCA) se guarda sin tu confirmación en 1 clic.
-        * **Modelo activo:** `{models_chain[0]}` vía API oficial de Gemini (`st.secrets["GEMINI_API_KEY"]`).
-        """)
 
 
 # ==============================================================================
@@ -6695,7 +7201,8 @@ def render_beta_global_overlay(
                         puede_acciones=puede_acciones,
                     )
                 if res_w["ok"]:
-                    st.session_state["beta_last_model"] = res_w["modelo"]
+                    if str(res_w.get("modelo") or "").lower().startswith("gemini"):
+                        st.session_state["beta_last_model"] = res_w["modelo"]
                     p_acts = res_w.get("pending_actions") or {}
                     nav_trig = _aplicar_pending_actions(p_acts)
                     st.session_state["beta_messages"].append({
@@ -6710,9 +7217,38 @@ def render_beta_global_overlay(
                     txt_voz_w = res_w.get("texto_voz_corto") or res_w["texto"]
                     if nav_trig:
                         st.session_state.pop("beta_global_response", None)
+                        st.session_state.pop("beta_hud_active_view", None)
+                        st.session_state.pop("beta_hud_active_chart", None)
+                        st.session_state.pop("beta_hud_active_relevo", None)
                         st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_w, "nonce": f"gw_nav_{sig_w}"}
                         st.rerun()
+                    elif p_acts.get("hud_clear"):
+                        st.session_state.pop("beta_global_response", None)
+                        st.session_state.pop("beta_hud_active_view", None)
+                        st.session_state.pop("beta_hud_active_chart", None)
+                        st.session_state.pop("beta_hud_active_relevo", None)
+                        st.session_state["beta_nav_speak_pending"] = {"texto": txt_voz_w, "nonce": f"gw_clr_{sig_w}"}
+                        if not estaba_en_beta:
+                            st.session_state.seccion_activa = tab_beta_key
+                        st.rerun()
                     else:
+                        tiene_extra_w = bool(
+                            p_acts.get("chart") or p_acts.get("relevo") or any(
+                                p_acts.get(k_e) for k_e in ("ticket", "rca", "reasignar", "horometro", "cierre", "repuesto_mov", "herramienta_mov", "atender_alarma")
+                            )
+                        )
+                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
+                            cmd_txt, res_w["texto"], res_w["tools_usadas"], tiene_extra_debajo=tiene_extra_w
+                        )
+                        if p_acts.get("chart"):
+                            st.session_state["beta_hud_active_chart"] = p_acts["chart"]
+                        else:
+                            st.session_state.pop("beta_hud_active_chart", None)
+                        if p_acts.get("relevo"):
+                            st.session_state["beta_hud_active_relevo"] = p_acts["relevo"]
+                        else:
+                            st.session_state.pop("beta_hud_active_relevo", None)
+
                         st.session_state["beta_global_response"] = {
                             "pregunta": cmd_txt,
                             "respuesta": res_w["texto"],
@@ -6723,7 +7259,6 @@ def render_beta_global_overlay(
                             "nonce": f"gw_{sig_w}",
                         }
                         st.session_state["beta_global_speak_nonce"] = f"gw_{sig_w}"
-                        # Mostrar siempre la pantalla principal grande de BETA al conversar con él
                         if not estaba_en_beta:
                             st.session_state.seccion_activa = tab_beta_key
                             st.rerun()
@@ -6739,6 +7274,9 @@ def render_beta_global_overlay(
                         "modelo": "Motor Local BD",
                         "error_tecnico": str(res_w.get("error") or ""),
                     })
+                    st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(cmd_txt, loc_ans, loc_tools)
+                    st.session_state.pop("beta_hud_active_chart", None)
+                    st.session_state.pop("beta_hud_active_relevo", None)
                     st.session_state["beta_global_response"] = {
                         "pregunta": cmd_txt,
                         "respuesta": loc_ans,
@@ -6753,18 +7291,24 @@ def render_beta_global_overlay(
                         st.rerun()
             else:
                 fast_fch_na = _intentar_comando_fichaje_directo(cmd_txt, db=db, cfg=cfg, user=user)
-                fast_nav_na = None if fast_fch_na is not None else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin)
-                if fast_nav_na is not None:
-                    nav_trig = _aplicar_pending_actions(fast_nav_na.get("pending_actions") or {})
+                fast_hud_na = None if fast_fch_na is not None else _intentar_comando_hud_directo(cmd_txt)
+                fast_nav_na = None if (fast_fch_na is not None or fast_hud_na is not None) else _intentar_comando_navegacion_directo(cmd_txt, is_admin=is_admin)
+                fast_ctrl_na = fast_hud_na or fast_nav_na
+                if fast_ctrl_na is not None:
+                    p_act_na = fast_ctrl_na.get("pending_actions") or {}
+                    nav_trig = _aplicar_pending_actions(p_act_na)
                     st.session_state["beta_messages"].append({
                         "role": "assistant",
-                        "content": fast_nav_na["texto"],
-                        "tools": fast_nav_na["tools_usadas"],
-                        "modelo": fast_nav_na["modelo"],
+                        "content": fast_ctrl_na["texto"],
+                        "tools": fast_ctrl_na["tools_usadas"],
+                        "modelo": fast_ctrl_na["modelo"],
                     })
                     st.session_state.pop("beta_global_response", None)
+                    st.session_state.pop("beta_hud_active_view", None)
+                    st.session_state.pop("beta_hud_active_chart", None)
+                    st.session_state.pop("beta_hud_active_relevo", None)
                     st.session_state["beta_nav_speak_pending"] = {
-                        "texto": fast_nav_na.get("texto_voz_corto") or fast_nav_na["texto"],
+                        "texto": fast_ctrl_na.get("texto_voz_corto") or fast_ctrl_na["texto"],
                         "nonce": f"gw_nav_{sig_w}",
                     }
                     st.rerun()
@@ -6783,6 +7327,9 @@ def render_beta_global_overlay(
                     "tools": loc_tools,
                     "modelo": loc_mod,
                 })
+                st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(cmd_txt, loc_ans, loc_tools)
+                st.session_state.pop("beta_hud_active_chart", None)
+                st.session_state.pop("beta_hud_active_relevo", None)
                 st.session_state["beta_global_response"] = {
                     "pregunta": cmd_txt,
                     "respuesta": loc_ans,

@@ -7390,7 +7390,9 @@ def render_dashboard():
     resumen_lbl = "📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"
 
     # En Modo Pantalla Taller el lateral está oculto; mostramos la franja superior compacta como respaldo
-    if st.session_state.get("modo_pantalla_taller", False):
+    # (excepto en 💠 BETA, donde el HUD holográfico ocupa toda la ventana e incluye su propio botón ☰ Menú)
+    _sec_actual_top = st.session_state.get("seccion_activa")
+    if st.session_state.get("modo_pantalla_taller", False) and _sec_actual_top != SECCIONES_MENU[19]:
         st.markdown(_html_compact(f"""
         <div class="ec-topbar">
             <div class="ec-topbar-brand">{brand_top_html}</div>
@@ -7408,6 +7410,15 @@ def render_dashboard():
             </div>
         </div>
         """), unsafe_allow_html=True)
+        # Botón de respaldo para volver a mostrar el menú desplegable izquierdo desde cualquier pestaña
+        if _sec_actual_top != SECCIONES_MENU[14]:
+            _tb_sp, _tb_m1, _tb_m2 = st.columns([3.8, 1.0, 1.0])
+            if _tb_m1.button("☰ Mostrar Menú", use_container_width=True, key="btn_global_show_menu_taller"):
+                st.session_state["modo_pantalla_taller"] = False
+                st.rerun()
+            if _beta_ok_usr and _tb_m2.button("💠 Volver a BETA", type="primary", use_container_width=True, key="btn_global_back_beta_taller"):
+                st.session_state.seccion_activa = SECCIONES_MENU[19]
+                st.rerun()
 
     # --- MENÚ LATERAL IZQUIERDO (LOGO + RESUMEN ARRIBA DE NAVEGACIÓN + PERFIL AL PIE) ---
     sede_activa_sb = "Todas las Sedes"
