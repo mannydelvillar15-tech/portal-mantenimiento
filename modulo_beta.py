@@ -307,10 +307,10 @@ def _dividir_texto_en_frases_voz(texto_limpio: str, max_chunk: int = 165) -> lis
 _BETA_ENGINE_V2_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.5") return;
+    if (W.__ecBetaEngine && W.__ecBetaEngine.version === "2.6") return;
 
     var prev = W.__ecBetaEngine || W.__ecBetaWake;
-    if (prev && prev.version !== "2.5") {
+    if (prev && prev.version !== "2.6") {
         try {
             prev.enabled = false;
             if (prev.watchdog) W.clearInterval(prev.watchdog);
@@ -328,8 +328,9 @@ _BETA_ENGINE_V2_JS = r"""(function() {
     }
 
     var E = {
-        version: "2.5",
+        version: "2.6",
         enabled: false,
+        manualListen: false,
         wakeLabel: "Beta",
         strongRe: /\b(beta|veta)\b[,.:;!?\s-]*(.*)/i,
         fuzzyRe: null,
@@ -425,12 +426,22 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             level = 0.50;
         } else if (E.enabled && E.running) {
             mode = "listening";
+            if (E.hudStatus && (E.hudStatus.indexOf("ESCUCHANDO") !== -1 || E.hudStatus.indexOf("PROCESANDO") !== -1)) {
+                E.hudStatus = "EN LÍNEA • STANDBY";
+            }
             var tl = now * 0.003;
             for (var l = 0; l < nBands; l++) {
                 bands.push(0.06 + 0.08 * (0.5 + 0.5 * Math.sin(tl + l * 0.28)));
             }
             level = 0.12;
         } else {
+            if (E.hudStatus && (E.hudStatus.indexOf("ESCUCHANDO") !== -1 || E.hudStatus.indexOf("PROCESANDO") !== -1)) {
+                E.hudStatus = "EN LÍNEA • STANDBY";
+            }
+            if (E.manualListen && now >= E.armedUntil) {
+                E.manualListen = false;
+                if (!E.enabled) E.stopRecOnly(true);
+            }
             for (var z = 0; z < nBands; z++) bands.push(0.04);
             level = 0.06;
         }
@@ -453,16 +464,19 @@ _BETA_ENGINE_V2_JS = r"""(function() {
             E.lastStopAt = Date.now();
             E.stopSpeech(true);
             E.hudStatus = "SILENCIADO • EN ESPERA";
-            E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");
+            if (E.enabled) E.setPill("listening", "🔇 Silenciado • 🎙️ " + E.wakeLabel + " Atento");
             return "stopped";
         }
+        E.manualListen = true;
         E.armedUntil = Date.now() + 14000;
         E.pendingArmedInterim = "";
         E.hudStatus = "ESCUCHANDO COMANDO DE VOZ...";
         E.playChime("wake");
         if (E.enabled) {
             E.setPill("armed", "💠 " + E.wakeLabel + ": ¡Te escucho! Habla ahora...");
-            if (!E.running) E.startRec(true);
+        }
+        if (!E.running) {
+            E.startRec(true);
         }
         return "armed";
     };
@@ -817,24 +831,32 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         var now = Date.now();
         if (clean.toLowerCase() === E.lastSentText && (now - E.lastSentAt) < 3500) return;
 
+        E.manualListen = false;
         E.armedUntil = 0;
         E.pendingArmedInterim = "";
         E.thinkingUntil = now + 18000;
         E.lastSentAt = now;
         E.lastSentText = clean.toLowerCase();
         E.playChime("send");
-        E.setPill("sending", "⏳ " + E.wakeLabel + ": Procesando...");
+        E.hudStatus = "PROCESANDO CONSULTA...";
+        if (E.enabled) E.setPill("sending", "⏳ " + E.wakeLabel + ": Procesando...");
+        else E.stopRecOnly(true);
 
         var payload = String(now) + "||" + clean;
 
         function trySend(attempt) {
             var inp = D.querySelector('.st-key-beta_global_wake_bridge input') || D.querySelector('input[aria-label="beta_wake_bridge"]');
             if (!inp) {
-                if (attempt < 4) W.setTimeout(function() { trySend(attempt + 1); }, 350);
-                else if (E.enabled && !E.speaking) E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+                if (attempt < 5) W.setTimeout(function() { trySend(attempt + 1); }, 300);
+                else {
+                    E.thinkingUntil = 0;
+                    E.hudStatus = "EN LÍNEA • STANDBY";
+                    if (E.enabled && !E.speaking) E.setPill("listening", "🎙️ " + E.wakeLabel + " Atento");
+                }
                 return;
             }
             try {
+                try { inp.focus({ preventScroll: true }); } catch (eF) { try { inp.focus(); } catch (eF2) {} }
                 var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
                 if (inp._valueTracker) inp._valueTracker.setValue("__beta_prev_" + String(now) + "_" + String(attempt));
                 nativeSetter.call(inp, payload);
@@ -846,6 +868,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
                         });
                         inp.dispatchEvent(new W.Event("change", { bubbles: true }));
                         inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));
+                        try { inp.blur(); } catch (eBl) {}
                     } catch (eKey) {}
                 }, 75);
             } catch (eDisp) {}
@@ -854,9 +877,13 @@ _BETA_ENGINE_V2_JS = r"""(function() {
     };
 
     E.startRec = function(forceRecreate) {
-        if (!E.enabled || E.permissionBlocked) return;
+        if ((!E.enabled && !E.manualListen) || E.permissionBlocked) return;
         var SpeechRec = W.SpeechRecognition || W.webkitSpeechRecognition;
-        if (!SpeechRec) { E.setPill("error", "⚠️ Voz continua requiere Chrome o Edge"); return; }
+        if (!SpeechRec) {
+            E.hudStatus = "VOZ REQUIERE CHROME O EDGE";
+            if (E.enabled) E.setPill("error", "⚠️ Voz continua requiere Chrome o Edge");
+            return;
+        }
         if ((E.running || E.starting) && E.rec && !forceRecreate) return;
 
         E.stopRecOnly(true);
@@ -880,7 +907,7 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         };
 
         rec.onresult = function(event) {
-            if (E.rec !== rec || !E.enabled) return;
+            if (E.rec !== rec || (!E.enabled && !E.manualListen)) return;
             var now = Date.now();
             E.lastResultAt = now;
             var isTtsActive = E.speaking;
@@ -959,16 +986,28 @@ _BETA_ENGINE_V2_JS = r"""(function() {
         rec.onend = function() {
             if (E.rec !== rec) return;
             E.running = false; E.starting = false;
-            if (E.enabled && !E.speaking && E.armedUntil > Date.now() && E.pendingArmedInterim && E.pendingArmedInterim.length >= 4 && (Date.now() - E.lastSentAt > 2000)) {
+            if ((E.enabled || E.manualListen) && !E.speaking && E.armedUntil > Date.now() && E.pendingArmedInterim && E.pendingArmedInterim.length >= 4 && (Date.now() - E.lastSentAt > 2000)) {
                 var rescued = E.pendingArmedInterim; E.pendingArmedInterim = "";
                 E.dispatchToStreamlit(rescued);
             }
-            if (E.enabled && !E.permissionBlocked) {
+            if (E.manualListen && Date.now() >= E.armedUntil) {
+                E.manualListen = false;
+                if (!E.enabled) E.hudStatus = "EN LÍNEA • STANDBY";
+            }
+            if ((E.enabled || (E.manualListen && Date.now() < E.armedUntil)) && !E.permissionBlocked) {
                 E.scheduleRestart(E.consecutiveErrors > 2 ? 1500 : (E.consecutiveErrors > 0 ? 750 : 320));
             }
         };
 
-        try { rec.start(); } catch (eStart) { E.starting = false; E.running = false; }
+        try {
+            rec.start();
+        } catch (eStart) {
+            E.starting = false;
+            E.running = false;
+            if ((E.enabled || E.manualListen) && !E.permissionBlocked) {
+                E.scheduleRestart(650);
+            }
+        }
     };
 
     E.attachGlobalListeners = function() {
@@ -1088,7 +1127,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.5'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.6'){"
         "var engineSrc=" + eng_lit + ";"
         "try{"
         "var oldTag=D.getElementById('ec-beta-engine-v2');"
@@ -1098,7 +1137,7 @@ def _emit_beta_engine_call_js(action_js: str) -> None:
         "s.textContent=engineSrc;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eInj){}"
-        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.5'){"
+        "if(!W.__ecBetaEngine||W.__ecBetaEngine.version!=='2.6'){"
         "try{(new W.Function(engineSrc))();}catch(eFn){}"
         "}"
         "}"
@@ -7520,7 +7559,9 @@ def render_beta_hologram_hud(
             if (hAttr > 10 || ifrs[f].getBoundingClientRect().height > 10) hasVisIfr = true;
           }}
           var isTrulyVis = !isBridge && (txtVis.length > 0 || hasBtn || hasPlot || hasAlert || hasVisIfr);
-          if (!isTrulyVis) {{
+          if (isBridge) {{
+            chEl.classList.remove('ec-beta-zero-slot');
+          }} else if (!isTrulyVis) {{
             chEl.classList.add('ec-beta-zero-slot');
           }} else {{
             chEl.classList.remove('ec-beta-zero-slot');
@@ -7577,6 +7618,7 @@ def render_beta_hologram_hud(
         return;
       }}
       try {{
+        try {{ inp.focus({{ preventScroll: true }}); }} catch (eF) {{ try {{ inp.focus(); }} catch (eF2) {{}} }}
         var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
         if (inp._valueTracker) inp._valueTracker.setValue("__hud_prev_" + String(now) + "_" + String(attempt));
         nativeSetter.call(inp, payload);
@@ -7588,11 +7630,70 @@ def render_beta_hologram_hud(
             }});
             inp.dispatchEvent(new W.Event("change", {{ bubbles: true }}));
             inp.dispatchEvent(new W.FocusEvent("blur", {{ bubbles: true }}));
+            try {{ inp.blur(); }} catch (eBl) {{}}
           }} catch (eK) {{}}
         }}, 60);
       }} catch (eD) {{}}
     }}
     tryDispatch(0);
+  }}
+
+  function isSidebarActuallyVisible() {{
+    try {{
+      var sb = D.querySelector('section[data-testid="stSidebar"]');
+      if (!sb) return false;
+      var cs = W.getComputedStyle ? W.getComputedStyle(sb) : null;
+      if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+      if (sb.getAttribute("aria-expanded") === "false") return false;
+      var rect = sb.getBoundingClientRect();
+      return rect.width > 40 && rect.right > 20;
+    }} catch (eSb) {{
+      return !CFG.menuOculto;
+    }}
+  }}
+
+  function ensureSidebarForceOpenDom() {{
+    try {{
+      // Quitar temporalmente cualquier regla CSS de modo taller que oculte el sidebar
+      var styles = D.querySelectorAll('style');
+      for (var si = 0; si < styles.length; si++) {{
+        var txtS = styles[si].textContent || "";
+        if (txtS.indexOf('stSidebar') !== -1 && txtS.indexOf('display: none') !== -1 && txtS.indexOf('stSidebarCollapsedControl') !== -1) {{
+          styles[si].disabled = true;
+        }}
+      }}
+      var sb = D.querySelector('section[data-testid="stSidebar"]');
+      if (sb) {{
+        sb.style.removeProperty("display");
+      }}
+      // Si Streamlit lo tenía colapsado nativamente, pulsar su botón nativo de expandir
+      if (!isSidebarActuallyVisible()) {{
+        var expBtn =
+          D.querySelector('[data-testid="stExpandSidebarButton"] button') ||
+          D.querySelector('[data-testid="stExpandSidebarButton"]') ||
+          D.querySelector('[data-testid="stSidebarCollapsedControl"] button') ||
+          D.querySelector('button[aria-label*="Expand sidebar" i]') ||
+          D.querySelector('button[aria-label*="Open sidebar" i]');
+        if (expBtn && expBtn.click) {{
+          expBtn.click();
+        }}
+      }}
+    }} catch (eOpen) {{}}
+  }}
+
+  function collapseSidebarDom() {{
+    try {{
+      var sb = D.querySelector('section[data-testid="stSidebar"]');
+      if (!sb) return;
+      var colBtn =
+        sb.querySelector('[data-testid="stSidebarCollapseButton"] button') ||
+        sb.querySelector('[data-testid="stSidebarCollapseButton"]') ||
+        sb.querySelector('button[aria-label*="Close sidebar" i]') ||
+        sb.querySelector('button[aria-label*="Collapse" i]');
+      if (colBtn && colBtn.click) {{
+        colBtn.click();
+      }}
+    }} catch (eCol) {{}}
   }}
 
   document.getElementById("badgeEl").textContent = CFG.badge;
@@ -7603,11 +7704,26 @@ def render_beta_hologram_hud(
     "Operador: " + CFG.user + " (" + CFG.depto + CFG.sede + ") • Di «Beta, despliega las opciones» o «Beta, solo la esfera»";
 
   var btnMenu = document.getElementById("btnMenuToggle");
-  btnMenu.textContent = CFG.menuOculto ? "☰ Menú" : "✕ Ocultar Menú";
-  if (!CFG.menuOculto) btnMenu.classList.add("active");
+  function syncMenuBtnLabel() {{
+    var vis = isSidebarActuallyVisible();
+    btnMenu.textContent = vis ? "✕ Ocultar Menú" : "☰ Menú";
+    if (vis) btnMenu.classList.add("active");
+    else btnMenu.classList.remove("active");
+  }}
+  syncMenuBtnLabel();
+  setInterval(syncMenuBtnLabel, 450);
+
   btnMenu.onclick = function(ev) {{
     ev.stopPropagation();
-    sendHudAction("toggle_menu");
+    if (isSidebarActuallyVisible()) {{
+      collapseSidebarDom();
+      sendHudAction("hide_menu");
+    }} else {{
+      ensureSidebarForceOpenDom();
+      sendHudAction("open_menu");
+    }}
+    setTimeout(syncMenuBtnLabel, 180);
+    setTimeout(syncIframeHeight, 320);
   }};
 
   var btnClear = document.getElementById("btnClearHud");
@@ -8792,9 +8908,6 @@ def render_beta_tab(
             gap: 0.16rem !important;
         }
         .ec-beta-zero-slot,
-        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_hud_cmd_bridge),
-        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_global_wake_bridge),
-        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-rfid_global_bridge),
         [data-testid="stMain"] [data-testid="stElementContainer"]:has(iframe[height="0"]),
         [data-testid="stMain"] [data-testid="stElementContainer"]:has(style):not(:has(div[class], p, h1, h2, h3, span, button, input)) {
             position: fixed !important;
@@ -8809,6 +8922,20 @@ def render_beta_tab(
             overflow: hidden !important;
             pointer-events: none !important;
         }
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_hud_cmd_bridge),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_global_wake_bridge),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-rfid_global_bridge) {
+            position: fixed !important;
+            left: -9999px !important;
+            top: 0px !important;
+            width: 40px !important;
+            height: 24px !important;
+            min-height: 0px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            opacity: 0.001 !important;
+            overflow: hidden !important;
+        }
         [data-testid="stMain"].ec-beta-lock-scroll {
             overflow-y: hidden !important;
             height: 100vh !important;
@@ -8817,12 +8944,11 @@ def render_beta_tab(
         .st-key-beta_hud_cmd_bridge {
             position: fixed !important;
             left: -9999px !important;
-            top: -9999px !important;
-            width: 1px !important;
-            height: 1px !important;
-            opacity: 0 !important;
+            top: 0px !important;
+            width: 40px !important;
+            height: 24px !important;
+            opacity: 0.001 !important;
             overflow: hidden !important;
-            pointer-events: none !important;
         }
         [data-testid="stBottom"],
         [data-testid="stBottom"] > div,
@@ -8898,6 +9024,12 @@ def render_beta_tab(
             st.session_state["beta_last_hud_cmd_sig"] = sig_h
             if act_h == "toggle_menu":
                 st.session_state["modo_pantalla_taller"] = not bool(st.session_state.get("modo_pantalla_taller", False))
+                st.rerun()
+            elif act_h == "open_menu":
+                st.session_state["modo_pantalla_taller"] = False
+                st.rerun()
+            elif act_h == "hide_menu":
+                st.session_state["modo_pantalla_taller"] = True
                 st.rerun()
             elif act_h == "clear_hud":
                 limpiar_estado_consultas_beta(limpiar_auth=True)
@@ -9613,26 +9745,22 @@ def render_beta_global_overlay(
     puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
     puede_acciones = usuario_puede_acciones_beta(user, jcfg, is_admin=is_admin)
 
-    # Ocultar el input puente fuera de pantalla (0px)
+    # Ocultar el input puente fuera de pantalla (siempre enfocable para clic en esfera y voz continua)
     st.markdown("""
     <style>
         .st-key-beta_global_wake_bridge {
             position: fixed !important;
             left: -9999px !important;
-            top: -9999px !important;
-            width: 1px !important;
-            height: 1px !important;
-            opacity: 0 !important;
+            top: 0px !important;
+            width: 40px !important;
+            height: 24px !important;
+            opacity: 0.001 !important;
             overflow: hidden !important;
-            pointer-events: none !important;
         }
     </style>
     """, unsafe_allow_html=True)
 
-    if activo:
-        raw_bridge = st.text_input("beta_wake_bridge", key="beta_global_wake_bridge", label_visibility="collapsed")
-    else:
-        raw_bridge = ""
+    raw_bridge = st.text_input("beta_wake_bridge", key="beta_global_wake_bridge", label_visibility="collapsed")
 
     # Inyectar (o detener) el motor de reconocimiento continuo ANTES del saludo por voz
     st.session_state["beta_wake_word_lbl"] = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
@@ -9651,7 +9779,7 @@ def render_beta_global_overlay(
         reproducir_voz_beta_js(nav_sp["texto"], nav_sp["nonce"], con_chime=True, jcfg=jcfg)
 
     # Procesar nuevo comando recibido por voz ("TIMESTAMP||COMANDO")
-    if activo and raw_bridge and "||" in raw_bridge:
+    if raw_bridge and "||" in raw_bridge:
         sig_w, cmd_txt = raw_bridge.split("||", 1)
         cmd_txt = cmd_txt.strip()
         if sig_w and cmd_txt and sig_w != st.session_state.get("beta_last_wake_sig"):
