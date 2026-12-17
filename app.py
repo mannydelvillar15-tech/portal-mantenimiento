@@ -3222,9 +3222,19 @@ def modal_historial_accesos():
                 }
                 nuevo_ses["excepciones_usuario"] = excs
                 db.save_sesion_config(nuevo_ses)
+                # Autorizar también esta sesión automáticamente como Estación de Fichaje RFID/PIN
+                try:
+                    fcfg_p = db.get_fichaje_config(cfg)
+                    u_fch_p = list(fcfg_p.get("usuarios_autorizados") or [])
+                    if target_u_exc.lower() not in {x.lower() for x in u_fch_p}:
+                        u_fch_p.append(target_u_exc)
+                        fcfg_p["usuarios_autorizados"] = u_fch_p
+                        db.save_fichaje_config(fcfg_p)
+                except Exception:
+                    pass
                 st.session_state["admin_sesion_msg"] = (
-                    f"✅ Modo Taller 24/7 configurado para @{target_u_exc}: nunca cierra sesión, vuelve a Pantalla de Inicio "
-                    "tras 5 min de inactividad en otras pestañas y oculta la barra lateral."
+                    f"✅ Modo Taller 24/7 configurado y autorizado para fichaje RFID en @{target_u_exc}: nunca cierra sesión, "
+                    "vuelve a Pantalla de Inicio tras 5 min de inactividad y habilita el lector global sin clic."
                 )
                 st.rerun()
 
@@ -3253,10 +3263,23 @@ def modal_historial_accesos():
                 "(por ejemplo, la sesión fija del taller), impidiendo fichar desde casa u otros dispositivos."
             )
             fcfg_adm = db.get_fichaje_config(cfg)
+            u_fch_lbls = {
+                u["username"]: f"@{u['username']} — {u['name']}"
+                for u in users_ses_list
+            }
             opts_u_fch = [u["username"] for u in users_ses_list]
             for u_a in fcfg_adm["usuarios_autorizados"]:
                 if u_a not in opts_u_fch:
                     opts_u_fch.append(u_a)
+                    u_fch_lbls[u_a] = f"@{u_a}"
+
+            ses_act_ok = db.sesion_autorizada_fichaje(
+                user, cfg=cfg, modo_taller_on=bool(st.session_state.get("modo_pantalla_taller", False))
+            )
+            st.caption(
+                f"Sesión actual: **`@{user.get('username', '')}`** ({user.get('name', '')}) — "
+                + ("🟢 **Autorizada como estación de fichaje**" if ses_act_ok else "⚪ **No autorizada actualmente**")
+            )
 
             fc_a1, fc_a2 = st.columns([1.0, 1.35])
             fch_hab = fc_a1.checkbox("⏱️ Habilitar Fichaje RFID + PIN en Taller", value=fcfg_adm["habilitado"], key="fch_adm_hab")
@@ -3266,6 +3289,7 @@ def modal_historial_accesos():
                 "Cuentas / sesiones autorizadas para fichar",
                 opts_u_fch,
                 default=fcfg_adm["usuarios_autorizados"],
+                format_func=lambda k: u_fch_lbls.get(k, k),
                 key="fch_adm_users",
             )
             fch_extra_u = st.text_input(

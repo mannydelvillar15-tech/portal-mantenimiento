@@ -14380,19 +14380,80 @@ def save_fichaje_config(fichaje_dict):
     return True, "Configuración de Estación de Fichaje (RFID + PIN) guardada correctamente."
 
 
+def _norm_identidad_fichaje(txt):
+    """Normaliza un nombre de usuario o sesión para comparaciones sin tildes, mayúsculas ni separadores."""
+    import unicodedata as _ud_fch
+    raw = str(txt or "").strip().lstrip("@")
+    if not raw:
+        return "", ""
+    sin_tildes = "".join(
+        ch for ch in _ud_fch.normalize("NFD", raw.lower())
+        if _ud_fch.category(ch) != "Mn"
+    )
+    esp_norm = " ".join(sin_tildes.split())
+    compact = re.sub(r"[^a-z0-9]", "", esp_norm)
+    return esp_norm, compact
+
+
+def _norm_uid_rfid(codigo_rfid):
+    """Normaliza UID RFID manteniendo una variante exacta y otra sin separadores ni ceros iniciales."""
+    exact = re.sub(r"[^A-Za-z0-9:_-]", "", str(codigo_rfid or "").strip()).upper()
+    compact = re.sub(r"[^A-Z0-9]", "", exact)
+    sin_ceros = compact.lstrip("0") or compact
+    return exact, compact, sin_ceros
+
+
 def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
     """
     Determina si la sesión actualmente abierta está autorizada como estación de fichaje
     (evitando fichajes remotos desde casa o dispositivos no autorizados).
+    Soporta coincidencia flexible por username o nombre visible (sin tildes/espacios/mayúsculas)
+    y autoriza automáticamente cuentas configuradas con Modo Pantalla Taller en Sesiones/Taller.
     """
+    if cfg is None:
+        cfg = get_config()
     fcfg = get_fichaje_config(cfg)
     if not fcfg["habilitado"]:
         return False
-    uname = str((user or {}).get("username") or "").strip().lower()
-    if not uname:
+    if not isinstance(user, dict):
         return False
-    permitidos = {u.lower() for u in fcfg["usuarios_autorizados"]}
-    if uname not in permitidos:
+
+    cands_norm = set()
+    cands_compact = set()
+    for campo in ("username", "usuario", "name", "nombre"):
+        n_v, c_v = _norm_identidad_fichaje(user.get(campo))
+        if n_v:
+            cands_norm.add(n_v)
+        if c_v:
+            cands_compact.add(c_v)
+    if not cands_norm:
+        return False
+
+    permitidos_norm = set()
+    permitidos_compact = set()
+    for u in (fcfg.get("usuarios_autorizados") or []):
+        n_p, c_p = _norm_identidad_fichaje(u)
+        if n_p:
+            permitidos_norm.add(n_p)
+        if c_p:
+            permitidos_compact.add(c_p)
+
+    # También autorizar cuentas marcadas con regla de Modo Pantalla Taller (Preset Taller 1-Clic)
+    try:
+        ses_cfg = get_sesion_config(cfg)
+        for k_ex, v_ex in (ses_cfg.get("excepciones_usuario") or {}).items():
+            if isinstance(v_ex, dict) and v_ex.get("modo_taller_auto"):
+                for ref_ex in (k_ex, v_ex.get("username")):
+                    n_e, c_e = _norm_identidad_fichaje(ref_ex)
+                    if n_e:
+                        permitidos_norm.add(n_e)
+                    if c_e:
+                        permitidos_compact.add(c_e)
+    except Exception:
+        pass
+
+    autorizado = bool((cands_norm & permitidos_norm) or (cands_compact & permitidos_compact))
+    if not autorizado:
         return False
     if fcfg["requerir_modo_taller"] and not modo_taller_on:
         return False
@@ -14400,12 +14461,20 @@ def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
 
 
 def buscar_tecnico_por_rfid(codigo_rfid):
-    """Busca un técnico activo por el UID de su tarjeta/llavero RFID."""
-    uid = str(codigo_rfid or "").strip().upper()
-    if not uid:
+    """Busca un técnico activo por el UID de su tarjeta/llavero RFID (tolerando separadores y ceros iniciales)."""
+    exact, compact, sin_ceros = _norm_uid_rfid(codigo_rfid)
+    if not exact:
         return None
-    for t in get_tecnicos_planta(solo_activos=True):
-        if (t.get("codigo_rfid") or "").strip().upper() == uid:
+    tecnicos = get_tecnicos_planta(solo_activos=True)
+    # 1. Coincidencia exacta
+    for t in tecnicos:
+        t_ex, _, _ = _norm_uid_rfid(t.get("codigo_rfid"))
+        if t_ex and t_ex == exact:
+            return t
+    # 2. Coincidencia sin separadores (: - _) o sin ceros a la izquierda
+    for t in tecnicos:
+        _, t_cp, t_sz = _norm_uid_rfid(t.get("codigo_rfid"))
+        if t_cp and (t_cp == compact or (t_sz and t_sz == sin_ceros)):
             return t
     return None
 
