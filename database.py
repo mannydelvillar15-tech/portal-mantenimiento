@@ -2756,6 +2756,28 @@ def reset_user_password(username, new_password):
     return True, f"Contraseña de '{username}' actualizada correctamente."
 
 
+def update_superadmin_password(new_password, current_password=None):
+    """Permite al Administrador Principal (@admin) actualizar su propia contraseña de acceso."""
+    p_new = (new_password or "").strip()
+    if len(p_new) < 4:
+        return False, "La nueva contraseña debe tener al menos 4 caracteres."
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    ph = _ph(db_type)
+    c.execute("SELECT password FROM users WHERE LOWER(username) = 'admin' LIMIT 1")
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return False, "Cuenta de Administrador Principal no encontrada."
+    if current_password is not None and row[0] != current_password:
+        conn.close()
+        return False, "La contraseña actual ingresada es incorrecta."
+    c.execute(f"UPDATE users SET password = {ph} WHERE LOWER(username) = 'admin'", (p_new,))
+    conn.commit()
+    conn.close()
+    return True, "Contraseña del Administrador Principal (@admin) actualizada correctamente."
+
+
 def log_login(user):
     conn, db_type = get_connection()
     c = conn.cursor()
@@ -6001,24 +6023,26 @@ def save_equipos_plan(anio, mes, area, lista_equipos):
     update_prev_programados(anio, mes, area, len(lista_equipos))
 
 
-def get_all_users():
+def get_all_users(include_password=False):
     conn, db_type = get_connection()
     c = conn.cursor()
     _ensure_users_cols(conn, c, db_type)
-    c.execute("SELECT username, name, departamento, role, COALESCE(codigo_empleado, '') FROM users ORDER BY username ASC")
+    c.execute("SELECT username, name, departamento, role, COALESCE(codigo_empleado, ''), password FROM users ORDER BY username ASC")
     rows = c.fetchall()
     conn.close()
     orden_rol = {"superadmin": 0, "admin_interno": 1, "usuario": 2}
-    res = [
-        {
+    res = []
+    for r in rows:
+        item = {
             "username": r[0],
             "name": r[1],
             "departamento": r[2],
             "role": _normalizar_role(r[0], r[3]),
             "codigo_empleado": (r[4] or "").strip(),
         }
-        for r in rows
-    ]
+        if include_password:
+            item["password"] = r[5] or ""
+        res.append(item)
     res.sort(key=lambda u: (orden_rol.get(u["role"], 2), u["username"].lower()))
     return res
 
@@ -15229,7 +15253,7 @@ _READ_CACHE_TTL = {
 
 _WRITE_FUNCS_INVALIDATE = (
     "save_config", "register_user", "create_admin_interno", "update_user_role", "update_user_codigo_empleado",
-    "reset_user_password", "delete_user", "log_login",
+    "reset_user_password", "update_superadmin_password", "delete_user", "log_login",
     "create_ticket", "close_ticket", "update_ticket_asignacion", "update_prev_programados", "add_area_to_matriz", "set_meta_mttr",
     "save_perfil_config", "delete_perfil_config", "restaurar_perfiles_base",
     "save_baliza_config", "delete_baliza_config", "cargar_balizas_demo", "vaciar_balizas_demo", "limpiar_telemetria",

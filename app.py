@@ -2973,6 +2973,8 @@ def _cerrar_modal_accesos():
     st.session_state.pop("admin_confirm_limpiar_txt", None)
     st.session_state.pop("admin_modal_open_sec", None)
     st.session_state.pop("edit_user_cod_target", None)
+    st.session_state.pop("edit_admin_pwd_open", None)
+    st.session_state.pop("show_users_passwords", None)
     for k_mod in list(st.session_state.keys()):
         if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "mod_exp_", "mod_fine_", "mod_draft", "new_ai_")):
             st.session_state.pop(k_mod, None)
@@ -3852,7 +3854,7 @@ def modal_historial_accesos():
     st.divider()
 
     # --- C. USUARIOS REGISTRADOS ---
-    usuarios = db.get_all_users()
+    usuarios = db.get_all_users(include_password=es_superadmin)
     usr_cod_msg = st.session_state.pop("admin_usr_cod_msg", None)
     usr_cod_err = st.session_state.pop("admin_usr_cod_err", None)
     if usr_cod_msg or usr_cod_err:
@@ -3862,7 +3864,21 @@ def modal_historial_accesos():
             st.success(usr_cod_msg)
         if usr_cod_err:
             st.error(usr_cod_err)
-        st.caption(f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para asignar o editar el Código de Empleado de cualquier cuenta existente.")
+        if es_superadmin:
+            uh1, uh2 = st.columns([2.6, 1.15], vertical_alignment="center")
+            uh1.caption(
+                f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para Código de Empleado o **🔑** para cambiar la contraseña de Administrador Principal."
+            )
+            ver_pwds = uh2.checkbox(
+                "👁️ Mostrar contraseñas",
+                value=bool(st.session_state.get("show_users_passwords", False)),
+                key="show_users_passwords",
+                on_change=lambda: st.session_state.__setitem__("admin_modal_open_sec", "usuarios"),
+            )
+        else:
+            ver_pwds = False
+            st.caption(f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para asignar o editar el Código de Empleado de cualquier cuenta existente.")
+
         for u in usuarios:
             u_role = u.get("role", "usuario")
             if u_role == "superadmin":
@@ -3878,19 +3894,38 @@ def modal_historial_accesos():
             puede_editar_cod = es_superadmin or (u_role == "usuario") or (u["username"].lower() == (cur_u.get("username") or "").lower())
 
             if es_superadmin:
-                cu1, cu2, cu_cod, cu3, cu4, cu_ec, cu5, cu6 = st.columns([1.05, 1.35, 0.85, 1.0, 0.85, 0.5, 0.5, 0.5], vertical_alignment="center")
+                u_pwd_raw = str(u.get("password") or "")
+                u_pwd_safe = html.escape(u_pwd_raw)
+                cu1, cu2, cu_cod, cu_pwd, cu3, cu4, cu_ec, cu5, cu6 = st.columns(
+                    [0.95, 1.22, 0.70, 0.92, 0.96, 0.76, 0.44, 0.44, 0.44],
+                    vertical_alignment="center",
+                )
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
                 cu_cod.markdown(u_cod_lbl)
+                if ver_pwds:
+                    cu_pwd.markdown(
+                        f'<span style="font-family:monospace; font-size:12px; font-weight:700; '
+                        f'background:#fef3c7; color:#92400e; border:1px solid #fcd34d; '
+                        f'padding:2px 7px; border-radius:6px; white-space:nowrap;">🔑 {u_pwd_safe}</span>',
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    cu_pwd.caption("🔑 ••••")
                 cu3.caption(u_depto_lbl)
                 cu4.caption(rol_badge)
                 if cu_ec.button("🪪", key=f"ed_cod_u_{u['username']}", help=f"Asignar/editar Código de Empleado de {u['username']}"):
                     st.session_state["edit_user_cod_target"] = None if st.session_state.get("edit_user_cod_target") == u["username"] else u["username"]
+                    st.session_state["edit_admin_pwd_open"] = False
                     st.session_state["admin_modal_open_sec"] = "usuarios"
                     st.rerun()
                 if u_role == "superadmin":
-                    cu5.caption("🔒")
-                    cu6.write("")
+                    if cu5.button("🔑", key="btn_ed_pwd_superadmin", help="Actualizar contraseña del Administrador Principal (@admin)"):
+                        st.session_state["edit_admin_pwd_open"] = not bool(st.session_state.get("edit_admin_pwd_open", False))
+                        st.session_state["edit_user_cod_target"] = None
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
+                    cu6.caption("🔒")
                 else:
                     if u_role == "usuario":
                         if cu5.button("👔", key=f"prom_user_{u['username']}", help=f"Promover a {u['username']} como Administrador Interno"):
@@ -3955,6 +3990,33 @@ def modal_historial_accesos():
                         st.rerun()
                     if ec_u3.button("✖️", use_container_width=True, key=f"cn_cod_u_{u['username']}", help="Cancelar"):
                         st.session_state["edit_user_cod_target"] = None
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
+
+            if es_superadmin and u_role == "superadmin" and st.session_state.get("edit_admin_pwd_open"):
+                with st.container(border=True):
+                    st.markdown("**🔑 Actualizar Contraseña del Administrador Principal (`@admin`)**")
+                    ap1, ap2, ap3 = st.columns(3)
+                    pwd_cur_adm = ap1.text_input("Contraseña actual *", type="password", placeholder="••••", key="inp_adm_pwd_cur")
+                    pwd_new_adm = ap2.text_input("Nueva contraseña *", type="password", placeholder="Mínimo 4 caracteres", key="inp_adm_pwd_new")
+                    pwd_cnf_adm = ap3.text_input("Confirmar nueva *", type="password", placeholder="Repite la nueva", key="inp_adm_pwd_cnf")
+                    ab1, ab2 = st.columns([1.4, 0.8])
+                    if ab1.button("💾 Guardar Nueva Contraseña", type="primary", use_container_width=True, key="btn_sv_adm_pwd"):
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        if not pwd_cur_adm or not pwd_new_adm or not pwd_cnf_adm:
+                            st.session_state["admin_usr_cod_err"] = "⚠️ Completa la contraseña actual, la nueva contraseña y su confirmación."
+                        elif pwd_new_adm.strip() != pwd_cnf_adm.strip():
+                            st.session_state["admin_usr_cod_err"] = "⚠️ La nueva contraseña y la confirmación no coinciden."
+                        else:
+                            ok_ap, msg_ap = db.update_superadmin_password(pwd_new_adm, current_password=pwd_cur_adm)
+                            if ok_ap:
+                                st.session_state["edit_admin_pwd_open"] = False
+                                st.session_state["admin_usr_cod_msg"] = f"✅ {msg_ap}"
+                            else:
+                                st.session_state["admin_usr_cod_err"] = f"⚠️ {msg_ap}"
+                        st.rerun()
+                    if ab2.button("✖️ Cancelar", use_container_width=True, key="btn_cn_adm_pwd"):
+                        st.session_state["edit_admin_pwd_open"] = False
                         st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.rerun()
 
