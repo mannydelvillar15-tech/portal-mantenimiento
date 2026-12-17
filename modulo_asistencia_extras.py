@@ -31,21 +31,29 @@ import streamlit.components.v1 as components
 _RFID_GLOBAL_ENGINE_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.1") return;
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.3") return;
 
-    // Limpiar versión anterior (1.0) si existía en window.parent
-    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version !== "1.1") {
+    // Limpiar versión anterior si existía en window.parent
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version !== "1.3") {
         try {
             W.__ecRfidGlobalEngine.enabled = false;
             if (W.__ecRfidGlobalEngine.idleTimer) W.clearTimeout(W.__ecRfidGlobalEngine.idleTimer);
+            if (W.__ecRfidGlobalEngine._layoutTimer) W.clearInterval(W.__ecRfidGlobalEngine._layoutTimer);
             if (W.__ecRfidGlobalEngine._keyHandler) {
                 D.removeEventListener("keydown", W.__ecRfidGlobalEngine._keyHandler, true);
             }
+            if (W.__ecRfidGlobalEngine._resizeHandler) {
+                W.removeEventListener("resize", W.__ecRfidGlobalEngine._resizeHandler);
+            }
+            var oldPill = D.getElementById("ec-rfid-global-pill");
+            if (oldPill) oldPill.remove();
+            var oldPad = D.getElementById("ec-rfid-bottom-pad-css");
+            if (oldPad) oldPad.remove();
         } catch (eOldR) {}
     }
 
     var R = {
-        version: "1.1",
+        version: "1.3",
         enabled: false,
         awaitingToken: false,
         awaitingLabel: "",
@@ -59,7 +67,9 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         lastSentUid: "",
         lastSentAt: 0,
         listenersAttached: false,
-        _keyHandler: null
+        _keyHandler: null,
+        _resizeHandler: null,
+        _layoutTimer: null
     };
 
     function isEditableEl(el) {
@@ -132,33 +142,111 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         R.snapVal = "";
     }
 
+    function isSidebarVisibleDom() {
+        try {
+            var sb = D.querySelector('section[data-testid="stSidebar"]');
+            if (!sb) return false;
+            var cs = W.getComputedStyle ? W.getComputedStyle(sb) : null;
+            if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+            if (sb.getAttribute("aria-expanded") === "false") return false;
+            var r = sb.getBoundingClientRect();
+            return r.width > 40 && r.right > 20;
+        } catch (eSb) {
+            return false;
+        }
+    }
+
+    R.clearBottomPad = function() {
+        try {
+            var stEl = D.getElementById("ec-rfid-bottom-pad-css");
+            if (stEl) stEl.remove();
+        } catch (eCp) {}
+    };
+
+    R.layoutPill = function() {
+        try {
+            var el = D.getElementById("ec-rfid-global-pill");
+            if (!R.enabled || !el) {
+                R.clearBottomPad();
+                return;
+            }
+            var winW = W.innerWidth || 1280;
+            var sbOpen = isSidebarVisibleDom();
+            var rightPos, bottomPos, padLeft, padRight;
+            var pw = Math.min(250, Math.max(150, Math.ceil(el.getBoundingClientRect().width || 168)));
+
+            if (winW >= 920) {
+                // Escritorio: lado derecho, libre del botón flotante "< Manage app" (~150px)
+                rightPos = 166;
+                bottomPos = 14;
+                padRight = rightPos + pw + 14;
+                padLeft = sbOpen ? 16 : 178;
+            } else if (winW >= 540) {
+                // Vista compacta (ej. consola Manage app abierta a la derecha): lado derecho sin tapar ↑
+                rightPos = 12;
+                bottomPos = 12;
+                padRight = rightPos + pw + 12;
+                padLeft = 12;
+            } else {
+                // Móvil: encima de la barra inferior a la derecha
+                rightPos = 10;
+                bottomPos = 66;
+                padRight = 10;
+                padLeft = 10;
+            }
+
+            el.style.left = "auto";
+            el.style.right = rightPos + "px";
+            el.style.bottom = bottomPos + "px";
+
+            var stEl = D.getElementById("ec-rfid-bottom-pad-css");
+            if (!stEl) {
+                stEl = D.createElement("style");
+                stEl.id = "ec-rfid-bottom-pad-css";
+                (D.head || D.documentElement || D.body).appendChild(stEl);
+            }
+            var cssRule =
+                '[data-testid="stBottomBlockContainer"] {' +
+                '  padding-left: ' + padLeft + 'px !important;' +
+                '  padding-right: ' + padRight + 'px !important;' +
+                '}';
+            if (stEl.textContent !== cssRule) {
+                stEl.textContent = cssRule;
+            }
+        } catch (eLp) {}
+    };
+
     R.setBadge = function(mode, text) {
         try {
             var el = D.getElementById("ec-rfid-global-pill");
             if (!R.enabled || mode === "hide") {
                 if (el) el.remove();
+                R.clearBottomPad();
                 return;
             }
             if (!el) {
                 el = D.createElement("div");
                 el.id = "ec-rfid-global-pill";
                 el.style.cssText = [
-                    "position:fixed", "bottom:16px", "right:16px", "z-index:999998",
+                    "position:fixed", "bottom:14px", "right:166px", "z-index:999998",
                     "display:flex", "align-items:center", "gap:8px",
                     "padding:7px 13px", "border-radius:999px",
                     "font-family:Inter,system-ui,sans-serif", "font-size:11.5px", "font-weight:800",
                     "color:#f8fafc", "background:linear-gradient(135deg,#0f294a,#0369a1)",
                     "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.34)",
-                    "pointer-events:none", "user-select:none", "max-width:340px",
-                    "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"
+                    "pointer-events:none", "user-select:none", "max-width:300px",
+                    "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis",
+                    "transition:right 0.18s ease, bottom 0.18s ease"
                 ].join(";");
                 if (D.body) D.body.appendChild(el);
             }
             var dotCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
             var bdrCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
             el.style.borderColor = bdrCol;
-            el.style.opacity = (mode === "ready") ? "0.86" : "1.0";
+            el.style.opacity = (mode === "ready") ? "0.92" : "1.0";
             el.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+            R.layoutPill();
+            W.setTimeout(R.layoutPill, 80);
         } catch (eB) {}
     };
 
@@ -187,6 +275,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
             }
             try {
                 var prevActive = D.activeElement;
+                try { inp.focus({ preventScroll: true }); } catch (eF1) { try { inp.focus(); } catch (eF2) {} }
                 var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
                 if (inp._valueTracker) {
                     inp._valueTracker.setValue("__rfid_prev_" + String(now) + "_" + String(attempt));
@@ -339,11 +428,15 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         if (!R.listenersAttached) {
             R.listenersAttached = true;
             D.addEventListener("keydown", onKeyDown, true);
+            R._resizeHandler = function() { R.layoutPill(); };
+            W.addEventListener("resize", R._resizeHandler);
+            R._layoutTimer = W.setInterval(function() { if (R.enabled) R.layoutPill(); }, 900);
         }
 
         if (!R.enabled) {
             resetBuf();
             R.setBadge("hide", "");
+            R.clearBottomPad();
             return;
         }
 
@@ -374,7 +467,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.1'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.3'){"
         "var src=" + eng_lit + ";"
         "try{"
         "var old=D.getElementById('ec-rfid-global-engine-v1');"
@@ -384,7 +477,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "s.textContent=src;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eI){}"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.1'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.3'){"
         "try{(new W.Function(src))();}catch(eF){}"
         "}"
         "}"
@@ -482,6 +575,8 @@ def detectar_comando_fichaje_voz(texto: str, db_module=None) -> dict | None:
     norm = _norm_sin_tildes(raw)
     norm_clean = re.sub(r"[¿?¡!.,;:\"'()]", " ", norm)
     norm_clean = re.sub(r"\s+", " ", norm_clean).strip()
+    # Permitir comandos escritos o dictados con la palabra de activación al inicio ("beta entrada a Luis Felipe")
+    norm_clean = re.sub(r"^(?:(?:oye|hola|hey)\s+)?(?:beta|veta)\s+", "", norm_clean).strip()
 
     # 1. Cancelación si hay espera de token activa
     if st.session_state.get("beta_fichaje_espera_token"):
@@ -561,12 +656,26 @@ def iniciar_espera_token_beta(
     Inicia una ventana de espera activa para que el técnico nombrado por voz con BETA
     acerque su token RFID al lector USB y complete su Entrada o Salida automáticamente.
     """
-    if not db_module.sesion_autorizada_fichaje(user, cfg=cfg, modo_taller_on=modo_taller_on):
-        return (
-            False,
-            "Esta sesión no está autorizada como estación de fichaje de taller. Abre sesión en la PC autorizada del taller para fichar con token.",
-            {"error": "sesion_no_autorizada"},
-        )
+    eval_fn = getattr(db_module, "evaluar_autorizacion_fichaje", None)
+    auth_info = (
+        eval_fn(user, cfg=cfg, modo_taller_on=modo_taller_on)
+        if callable(eval_fn) else
+        {"autorizado": db_module.sesion_autorizada_fichaje(user, cfg=cfg, modo_taller_on=modo_taller_on), "motivo": "no_en_lista", "falta_modo_taller": False}
+    )
+    if not auth_info.get("autorizado"):
+        if auth_info.get("motivo") == "deshabilitado":
+            msg_den = "El fichaje RFID/PIN en taller está deshabilitado en el Panel Admin."
+        elif auth_info.get("falta_modo_taller"):
+            msg_den = (
+                "Esta cuenta está en la lista autorizada, pero tiene activa la opción «Exigir Modo Pantalla Taller». "
+                "Pulsa «✕ Ocultar Menú» para activar Modo Taller o desmarca esa casilla en Panel Admin → Control de Sesiones."
+            )
+        else:
+            msg_den = (
+                "Esta sesión no está autorizada como estación de fichaje de taller. "
+                "Añade esta cuenta en Panel Admin → Estación de Fichaje Autorizada y pulsa Guardar."
+            )
+        return False, msg_den, {"error": "sesion_no_autorizada", "motivo": auth_info.get("motivo")}
 
     acc = str(accion or "").strip().lower()
     if acc not in ("entrada", "salida"):
@@ -703,10 +812,13 @@ def procesar_lectura_rfid_taller(
         st.session_state.pop("beta_fichaje_espera_token", None)
         st.session_state.pop("fichaje_pendiente", None)
 
-        # Limpiar banner previo de BETA ("Acerca tu token...") para evitar mensajes obsoletos
+        # Limpiar banner y vista HUD previos de BETA ("Acerca tu token...") para evitar mensajes obsoletos
         g_resp = st.session_state.get("beta_global_response")
         if isinstance(g_resp, dict) and "solicitar_fichaje_con_token" in (g_resp.get("tools") or []):
             st.session_state.pop("beta_global_response", None)
+        hud_v = st.session_state.get("beta_hud_active_view")
+        if isinstance(hud_v, dict) and "solicitar_fichaje_con_token" in (hud_v.get("tools") or []):
+            st.session_state.pop("beta_hud_active_view", None)
 
         if ok_r:
             st.session_state["fichaje_msg_ok"] = f"✅ {msg_r}"
@@ -819,12 +931,11 @@ def render_rfid_global_listener(
             .st-key-rfid_global_bridge {
                 position: fixed !important;
                 left: -9999px !important;
-                top: -9999px !important;
-                width: 1px !important;
-                height: 1px !important;
-                opacity: 0 !important;
+                top: 0px !important;
+                width: 40px !important;
+                height: 24px !important;
+                opacity: 0.001 !important;
                 overflow: hidden !important;
-                pointer-events: none !important;
             }
         </style>
         """,
