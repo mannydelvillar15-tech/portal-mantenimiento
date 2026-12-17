@@ -31,10 +31,21 @@ import streamlit.components.v1 as components
 _RFID_GLOBAL_ENGINE_JS = r"""(function() {
     var W = window;
     var D = W.document;
-    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.0") return;
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version === "1.1") return;
+
+    // Limpiar versión anterior (1.0) si existía en window.parent
+    if (W.__ecRfidGlobalEngine && W.__ecRfidGlobalEngine.version !== "1.1") {
+        try {
+            W.__ecRfidGlobalEngine.enabled = false;
+            if (W.__ecRfidGlobalEngine.idleTimer) W.clearTimeout(W.__ecRfidGlobalEngine.idleTimer);
+            if (W.__ecRfidGlobalEngine._keyHandler) {
+                D.removeEventListener("keydown", W.__ecRfidGlobalEngine._keyHandler, true);
+            }
+        } catch (eOldR) {}
+    }
 
     var R = {
-        version: "1.0",
+        version: "1.1",
         enabled: false,
         awaitingToken: false,
         awaitingLabel: "",
@@ -47,7 +58,8 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         idleTimer: null,
         lastSentUid: "",
         lastSentAt: 0,
-        listenersAttached: false
+        listenersAttached: false,
+        _keyHandler: null
     };
 
     function isEditableEl(el) {
@@ -89,6 +101,20 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         return false;
     }
 
+    function extractRfidChar(e) {
+        var key = e.key || "";
+        if (key.length === 1 && /^[A-Za-z0-9:_-]$/.test(key)) {
+            return key;
+        }
+        // Respaldo para teclado numérico o lectores HID con distribución ES/US
+        var code = e.code || "";
+        var mDig = code.match(/^(?:Digit|Numpad)([0-9])$/);
+        if (mDig) return mDig[1];
+        var mKey = code.match(/^Key([A-Fa-f])$/);
+        if (mKey) return mKey[1];
+        return "";
+    }
+
     function clearIdle() {
         if (R.idleTimer) {
             W.clearTimeout(R.idleTimer);
@@ -117,21 +143,22 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                 el = D.createElement("div");
                 el.id = "ec-rfid-global-pill";
                 el.style.cssText = [
-                    "position:fixed", "bottom:54px", "right:16px", "z-index:999998",
+                    "position:fixed", "bottom:16px", "right:16px", "z-index:999998",
                     "display:flex", "align-items:center", "gap:8px",
-                    "padding:8px 14px", "border-radius:999px",
-                    "font-family:Inter,system-ui,sans-serif", "font-size:12px", "font-weight:800",
+                    "padding:7px 13px", "border-radius:999px",
+                    "font-family:Inter,system-ui,sans-serif", "font-size:11.5px", "font-weight:800",
                     "color:#f8fafc", "background:linear-gradient(135deg,#0f294a,#0369a1)",
-                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.38)",
+                    "border:1.5px solid #38bdf8", "box-shadow:0 6px 20px rgba(2,132,199,0.34)",
                     "pointer-events:none", "user-select:none", "max-width:340px",
                     "white-space:nowrap", "overflow:hidden", "text-overflow:ellipsis"
                 ].join(";");
                 if (D.body) D.body.appendChild(el);
             }
-            var dotCol = mode === "awaiting" ? "#22c55e" : "#38bdf8";
-            var bdrCol = mode === "awaiting" ? "#22c55e" : "#38bdf8";
+            var dotCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
+            var bdrCol = mode === "awaiting" ? "#22c55e" : (mode === "sending" ? "#f59e0b" : "#38bdf8");
             el.style.borderColor = bdrCol;
-            el.innerHTML = '<span style="width:9px;height:9px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
+            el.style.opacity = (mode === "ready") ? "0.86" : "1.0";
+            el.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:' + dotCol + ';box-shadow:0 0 8px ' + dotCol + ';display:inline-block;"></span><span>' + text + '</span>';
         } catch (eB) {}
     };
 
@@ -148,16 +175,18 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         var payload = String(now) + "||" + uid;
 
         function trySend(attempt) {
-            var inp = D.querySelector(".st-key-rfid_global_bridge input");
+            var inp = D.querySelector(".st-key-rfid_global_bridge input") || D.querySelector('input[aria-label="rfid_global_bridge"]');
             if (!inp) {
-                if (attempt < 4) {
+                if (attempt < 5) {
                     W.setTimeout(function() { trySend(attempt + 1); }, 250);
-                } else if (!R.awaitingToken) {
-                    R.setBadge("hide", "");
+                } else if (R.enabled) {
+                    R.setBadge(R.awaitingToken ? "awaiting" : "ready",
+                        R.awaitingToken ? (R.awaitingLabel || "💳 Esperando token RFID...") : "💳 RFID Taller Listo");
                 }
                 return;
             }
             try {
+                var prevActive = D.activeElement;
                 var nativeSetter = Object.getOwnPropertyDescriptor(W.HTMLInputElement.prototype, "value").set;
                 if (inp._valueTracker) {
                     inp._valueTracker.setValue("__rfid_prev_" + String(now) + "_" + String(attempt));
@@ -177,18 +206,22 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                         }));
                         inp.dispatchEvent(new W.Event("change", { bubbles: true }));
                         inp.dispatchEvent(new W.FocusEvent("blur", { bubbles: true }));
+                        if (prevActive && prevActive !== inp && typeof prevActive.focus === "function") {
+                            prevActive.focus({ preventScroll: true });
+                        }
                     } catch (eK) {}
-                }, 55);
+                }, 60);
             } catch (eD) {}
         }
 
         trySend(0);
 
         W.setTimeout(function() {
-            if (R.awaitingToken && R.enabled) {
+            if (!R.enabled) return;
+            if (R.awaitingToken) {
                 R.setBadge("awaiting", R.awaitingLabel || "💳 Esperando token RFID...");
             } else {
-                R.setBadge("hide", "");
+                R.setBadge("ready", "💳 RFID Taller Listo");
             }
         }, 3200);
     };
@@ -214,8 +247,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         if (!e || e.ctrlKey || e.altKey || e.metaKey) return;
 
         var key = e.key || "";
-        // Ignorar teclas modificadoras puras (ej. Shift antes de hex A-F)
-        if (key === "Shift" || key === "CapsLock" || key === "NumLock" || key === "Unidentified") return;
+        if (key === "Shift" || key === "CapsLock" || key === "NumLock") return;
 
         var active = D.activeElement;
         if (isWhitelistedInput(active)) {
@@ -225,13 +257,14 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
 
         var inEditable = isEditableEl(active);
         var now = Date.now();
-        var maxAllowedGap = inEditable ? 60 : (R.awaitingToken ? 140 : 115);
+        // Umbrales generosos para lectores RFID USB económicos/lentos (125 kHz y 13.56 MHz)
+        var maxAllowedGap = inEditable ? 95 : 240;
 
         // Terminador Enter o Tab
-        if (key === "Enter" || key === "Tab") {
+        if (key === "Enter" || key === "Tab" || e.keyCode === 13 || e.keyCode === 9) {
             var totalDur = R.firstKeyAt ? (now - R.firstKeyAt) : 9999;
             var minLen = inEditable ? 6 : 4;
-            var maxTotal = inEditable ? 520 : 1200;
+            var maxTotal = inEditable ? 950 : 2800;
             if (R.buf.length >= minLen && R.maxGapMs <= maxAllowedGap && totalDur <= maxTotal) {
                 var captured = R.buf;
                 try {
@@ -250,7 +283,8 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         }
 
         // Caracteres válidos de UID RFID (dígitos, letras, :, -, _)
-        if (key.length === 1 && /^[A-Za-z0-9:_-]$/.test(key)) {
+        var ch = extractRfidChar(e);
+        if (ch) {
             if (R.buf.length > 0) {
                 var gap = now - R.lastKeyAt;
                 if (gap > maxAllowedGap) {
@@ -270,29 +304,31 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
                     R.snapVal = "";
                 }
             }
-            R.buf += key;
+            R.buf += ch;
             R.lastKeyAt = now;
 
-            // Respaldo para lectores RFID configurados SIN Enter final (solo fuera de campos editables)
+            // Respaldo para lectores RFID configurados SIN Enter final (fuera de campos editables)
             clearIdle();
-            if (!inEditable && R.buf.length >= 8) {
+            if (!inEditable && R.buf.length >= 6) {
                 R.idleTimer = W.setTimeout(function() {
                     var cand = R.buf;
                     var durI = R.firstKeyAt ? (Date.now() - R.firstKeyAt) : 9999;
-                    if (cand.length >= 8 && R.maxGapMs <= 70 && durI <= 900 && !isEditableEl(D.activeElement)) {
+                    if (cand.length >= 6 && R.maxGapMs <= 180 && durI <= 2200 && !isEditableEl(D.activeElement)) {
                         resetBuf();
                         R.dispatchUid(cand);
                     } else {
                         resetBuf();
                     }
-                }, 170);
+                }, 230);
             }
             return;
         }
 
-        // Cualquier otra tecla (espacio, flechas, Backspace, Escape) reinicia el buffer
+        // Cualquier otra tecla reinicia el buffer
         resetBuf();
     }
+
+    R._keyHandler = onKeyDown;
 
     R.configure = function(cfg) {
         cfg = cfg || {};
@@ -314,7 +350,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
         if (R.awaitingToken) {
             R.setBadge("awaiting", R.awaitingLabel || "💳 Esperando token RFID...");
         } else {
-            R.setBadge("hide", "");
+            R.setBadge("ready", "💳 RFID Taller Listo");
         }
     };
 
@@ -323,7 +359,7 @@ _RFID_GLOBAL_ENGINE_JS = r"""(function() {
 
 
 def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, awaiting_label: str = "") -> None:
-    """Inyecta y configura el capturador global de lector RFID USB en window.parent (sin requerir foco en ningún campo)."""
+    """Inyecta y configura el capturador global de lector RFID USB v1.1 en window.parent (sin requerir foco en ningún campo)."""
     eng_lit = json.dumps(_RFID_GLOBAL_ENGINE_JS, ensure_ascii=False).replace("</", "<\\/")
     cfg_lit = json.dumps(
         {
@@ -338,7 +374,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "(function(){"
         "try{"
         "var W=window.parent||window;var D=W.document;"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.0'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.1'){"
         "var src=" + eng_lit + ";"
         "try{"
         "var old=D.getElementById('ec-rfid-global-engine-v1');"
@@ -348,7 +384,7 @@ def _inject_rfid_global_listener_js(activo: bool, awaiting_token: bool = False, 
         "s.textContent=src;"
         "(D.head||D.documentElement||D.body).appendChild(s);"
         "}catch(eI){}"
-        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.0'){"
+        "if(!W.__ecRfidGlobalEngine||W.__ecRfidGlobalEngine.version!=='1.1'){"
         "try{(new W.Function(src))();}catch(eF){}"
         "}"
         "}"
@@ -859,9 +895,8 @@ def render_rfid_global_listener(
                 st.session_state["fichaje_msg_info"] = "✖️ Espera de token RFID cancelada."
                 st.rerun()
 
-    # Fuera de Pantalla de Inicio: mostrar banners de confirmación y resultado de fichaje en la página actual
-    en_home = (seccion_activa == home_key)
-    if not en_home:
+    # Mostrar banners de confirmación y resultado de fichaje en la página actual únicamente cuando exista una lectura RFID activa
+    if True:
         if st.session_state.get("fichaje_msg_ok"):
             st.success(st.session_state.pop("fichaje_msg_ok"))
         if st.session_state.get("fichaje_msg_warn"):

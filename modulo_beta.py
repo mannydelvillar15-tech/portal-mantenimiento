@@ -1083,8 +1083,10 @@ def detener_voz_beta_js(nonce_id: str) -> None:
 RUTAS_NAVEGACION_PORTAL = {
     "inicio": "🧭 Empieza aquí",
     "pantalla de inicio": "🧭 Empieza aquí",
+    "pantalla principal": "🧭 Empieza aquí",
     "home": "🧭 Empieza aquí",
-    "beta": "💠 BETA",
+    "beta": "🧭 Empieza aquí",
+    "esfera": "🧭 Empieza aquí",
     "registro": "📝 Registro de Solicitudes",
     "solicitudes": "📝 Registro de Solicitudes",
     "tickets": "📝 Registro de Solicitudes",
@@ -3946,13 +3948,25 @@ def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = Fal
             "pending_actions": {"nav": {"accion": "abrir_excel"}},
             "error": "",
         }
-    if re.match(r"^(?:salir\s+de\s+beta|cerrar\s+beta|volver\s+al\s+inicio|regresar\s+al\s+inicio)$", norm):
+    if re.match(
+        r"^(?:por\s+favor\s+)?(?:"
+        r"salir\s+de\s+beta|cerrar\s+beta|"
+        r"(?:volver|vuelve|regresar|regresa|ir|ve|vete|llevame|llevarme|pasa|cambia)\s+"
+        r"(?:al\s+inicio|a\s+inicio|a\s+la\s+pantalla\s+de\s+inicio|a\s+pantalla\s+de\s+inicio|a\s+la\s+pantalla\s+principal|a\s+home)|"
+        r"pantalla\s+de\s+inicio|inicio"
+        r")$",
+        norm,
+    ):
         return {
             "ok": True,
             "texto": "Volviendo a la Pantalla de Inicio.",
+            "texto_voz_corto": "Volviendo a la pantalla de inicio.",
             "modelo": "navegacion-directa",
             "tools_usadas": ["navegar_o_controlar_portal"],
-            "pending_actions": {"nav": {"accion": "navegar", "destino": RUTAS_NAVEGACION_PORTAL["inicio"]}},
+            "pending_actions": {
+                "nav": {"accion": "navegar", "destino": RUTAS_NAVEGACION_PORTAL["inicio"]},
+                "hud_clear": True,
+            },
             "error": "",
         }
 
@@ -3974,15 +3988,19 @@ def _intentar_comando_navegacion_directo(prompt_texto: str, is_admin: bool = Fal
     if not sec_dest:
         return None
 
-    etq_limpia = re.sub(r"^[^\wÁÉÍÓÚáéíóúñÑ]+\s*", "", sec_dest).strip()
+    es_home_dest = (sec_dest == RUTAS_NAVEGACION_PORTAL["inicio"])
+    etq_limpia = "Pantalla de Inicio" if es_home_dest else re.sub(r"^[^\wÁÉÍÓÚáéíóúñÑ]+\s*", "", sec_dest).strip()
+    p_nav_res = {"nav": {"accion": "navegar", "destino": sec_dest}}
+    if es_home_dest:
+        p_nav_res["hud_clear"] = True
     return {
         "ok": True,
-        "texto": f"Cambiando a **{sec_dest}**.",
+        "texto": "Volviendo a la **Pantalla de Inicio**." if es_home_dest else f"Cambiando a **{sec_dest}**.",
         "modelo": "navegacion-directa",
         "tools_usadas": ["navegar_o_controlar_portal"],
-        "pending_actions": {"nav": {"accion": "navegar", "destino": sec_dest}},
+        "pending_actions": p_nav_res,
         "error": "",
-        "texto_voz_corto": f"Abriendo {etq_limpia}.",
+        "texto_voz_corto": "Volviendo a la pantalla de inicio." if es_home_dest else f"Abriendo {etq_limpia}.",
     }
 
 
@@ -4625,6 +4643,19 @@ def _inject_beta_css() -> None:
     """, unsafe_allow_html=True)
 
 
+def limpiar_estado_consultas_beta() -> None:
+    """Limpia automáticamente toda información generada por consultas previas de BETA."""
+    for _k_clr in (
+        "beta_hud_active_view",
+        "beta_hud_active_chart",
+        "beta_hud_active_relevo",
+        "beta_global_response",
+        "beta_show_panel",
+    ):
+        st.session_state.pop(_k_clr, None)
+    st.session_state["beta_messages"] = []
+
+
 def render_beta_hologram_hud(
     nombre_usuario: str,
     depto_usuario: str,
@@ -4639,12 +4670,11 @@ def render_beta_hologram_hud(
 ) -> None:
     """
     HUD Holográfico a ventana completa estilo T.O.R.V.I.S. / J.A.R.V.I.S. (60 FPS):
-      - Se ajusta automáticamente al 100% del alto de la ventana sin tener que pulsar Pantalla Completa.
-      - Incluye botón directo '☰ Menú' / '✕ Ocultar Menú' para recuperar siempre el menú lateral izquierdo.
-      - Incluye botón '⚙️ Panel' para mostrar/ocultar la configuración, comandos rápidos e historial.
-      - Proyección holográfica dinámica: cuando BETA responde una consulta, los detalles salen
-        directamente desde la esfera con líneas luminosas conectadas al núcleo, reemplazando cualquier
-        consulta anterior y limpiándose al pedir 'solo la esfera' o pulsar '✕ Solo Esfera'.
+      - Se ajusta exactamente al alto visible de la ventana para mostrar esfera, 4 tarjetas,
+        base y chat en una sola pantalla sin scroll vertical.
+      - Incluye botón directo '☰ Menú' / '✕ Ocultar Menú' para abrir o cerrar la barra lateral.
+      - Proyección holográfica dinámica: cada consulta reemplaza automáticamente la anterior
+        y puede limpiarse diciendo 'Beta, solo la esfera' o 'Beta, vuelve a la pantalla de inicio'.
     """
     hud_cfg = {
         "user": nombre_usuario,
@@ -4657,9 +4687,8 @@ def render_beta_hologram_hud(
         "metrics": metricas_4[:4],
         "hudView": hud_view if isinstance(hud_view, dict) and (hud_view.get("tarjetas") or hud_view.get("resumen")) else None,
         "menuOculto": bool(menu_oculto),
-        "panelAbierto": bool(panel_abierto),
     }
-    cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\\/")
+    cfg_json = json.dumps(hud_cfg, ensure_ascii=False).replace("</", "<\/")
 
     hud_html = f"""<!DOCTYPE html>
 <html>
@@ -4679,11 +4708,11 @@ def render_beta_hologram_hud(
     position: relative;
     width: 100%;
     height: 100%;
-    min-height: 520px;
-    border-radius: 16px;
+    min-height: 340px;
+    border-radius: 14px;
     background: radial-gradient(circle at 50% 50%, #0b254a 0%, #061329 54%, #020814 100%);
     border: 1.5px solid rgba(56, 189, 248, 0.42);
-    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65), inset 0 0 65px rgba(14, 165, 233, 0.14);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65), inset 0 0 60px rgba(14, 165, 233, 0.14);
     overflow: hidden;
     user-select: none;
   }}
@@ -4698,32 +4727,32 @@ def render_beta_hologram_hud(
     background-image:
       linear-gradient(rgba(56,189,248,0.055) 1px, transparent 1px),
       linear-gradient(90deg, rgba(56,189,248,0.055) 1px, transparent 1px);
-    background-size: 36px 36px;
+    background-size: 34px 34px;
   }}
-  .corner {{ position: absolute; width: 20px; height: 20px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.85; z-index: 8; }}
-  .c-tl {{ top: 8px; left: 8px; border-width: 2px 0 0 2px; border-radius: 5px 0 0 0; }}
-  .c-tr {{ top: 8px; right: 8px; border-width: 2px 2px 0 0; border-radius: 0 5px 0 0; }}
-  .c-bl {{ bottom: 8px; left: 8px; border-width: 0 0 2px 2px; border-radius: 0 0 0 5px; }}
-  .c-br {{ bottom: 8px; right: 8px; border-width: 0 2px 2px 0; border-radius: 0 0 5px 0; }}
+  .corner {{ position: absolute; width: 18px; height: 18px; border-color: #38bdf8; border-style: solid; pointer-events: none; opacity: 0.85; z-index: 8; }}
+  .c-tl {{ top: 7px; left: 7px; border-width: 2px 0 0 2px; border-radius: 5px 0 0 0; }}
+  .c-tr {{ top: 7px; right: 7px; border-width: 2px 2px 0 0; border-radius: 0 5px 0 0; }}
+  .c-bl {{ bottom: 7px; left: 7px; border-width: 0 0 2px 2px; border-radius: 0 0 0 5px; }}
+  .c-br {{ bottom: 7px; right: 7px; border-width: 0 2px 2px 0; border-radius: 0 0 5px 0; }}
 
   .hud-top {{
     position: relative; z-index: 9;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 18px;
+    padding: 7px 14px;
     border-bottom: 1px solid rgba(56, 189, 248, 0.22);
     background: linear-gradient(180deg, rgba(2, 10, 24, 0.94), rgba(2, 10, 24, 0.45));
   }}
-  .brand-row {{ display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }}
+  .brand-row {{ display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; min-width: 0; overflow: hidden; }}
   .brand-title {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 16px; font-weight: 900; letter-spacing: 4.5px; color: #ffffff;
+    font-size: 15px; font-weight: 900; letter-spacing: 4px; color: #ffffff;
     text-shadow: 0 0 14px rgba(56, 189, 248, 0.85);
     flex-shrink: 0;
   }}
   .pill {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10px; font-weight: 800; letter-spacing: 0.4px;
-    padding: 3.5px 9px; border-radius: 999px;
+    font-size: 9.5px; font-weight: 800; letter-spacing: 0.35px;
+    padding: 3px 8px; border-radius: 999px;
     background: rgba(15, 23, 42, 0.78);
     border: 1px solid rgba(56, 189, 248, 0.55);
     color: #bae6fd;
@@ -4734,12 +4763,12 @@ def render_beta_hologram_hud(
   .hud-btn {{
     cursor: pointer;
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10.5px; font-weight: 800; letter-spacing: 0.35px;
+    font-size: 10px; font-weight: 800; letter-spacing: 0.3px;
     color: #e0f2fe;
     background: linear-gradient(135deg, rgba(14, 116, 144, 0.42), rgba(2, 132, 199, 0.32));
     border: 1px solid rgba(56, 189, 248, 0.75);
     border-radius: 999px;
-    padding: 5px 11px;
+    padding: 4px 10px;
     transition: all 0.18s ease;
     box-shadow: 0 0 10px rgba(56, 189, 248, 0.22);
     white-space: nowrap;
@@ -4765,51 +4794,51 @@ def render_beta_hologram_hud(
   }}
   .clock-box {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 12px; font-weight: 800; color: #7dd3fc;
+    font-size: 11.5px; font-weight: 800; color: #7dd3fc;
     background: rgba(2, 12, 27, 0.78);
     border: 1px solid rgba(56, 189, 248, 0.32);
-    padding: 4px 10px; border-radius: 8px;
+    padding: 3.5px 9px; border-radius: 8px;
     white-space: nowrap;
   }}
 
   .mini-telemetry-bar {{
     position: relative; z-index: 8;
-    display: none; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px;
-    padding: 6px 18px;
+    display: none; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+    padding: 4px 14px;
     background: rgba(4, 15, 34, 0.78);
     border-bottom: 1px solid rgba(56, 189, 248, 0.18);
   }}
   .mini-chip {{
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; gap: 5px;
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10.5px; font-weight: 800; color: #cbd5e1;
+    font-size: 10px; font-weight: 800; color: #cbd5e1;
     background: rgba(9, 26, 54, 0.85);
     border: 1px solid rgba(56, 189, 248, 0.32);
-    padding: 3px 10px; border-radius: 999px;
+    padding: 2.5px 9px; border-radius: 999px;
   }}
 
   .proj-header {{
-    position: absolute; top: 96px; left: 50%; transform: translateX(-50%);
-    z-index: 7; width: min(680px, calc(100% - 48px));
+    position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
+    z-index: 7; width: min(640px, calc(100% - 40px));
     text-align: center; pointer-events: none;
     display: none;
     animation: hudFadeSlide 0.42s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }}
   .proj-banner {{
     display: inline-block; max-width: 100%;
-    padding: 8px 16px; border-radius: 12px;
-    background: rgba(5, 20, 44, 0.86);
+    padding: 6px 14px; border-radius: 10px;
+    background: rgba(5, 20, 44, 0.88);
     border: 1px solid rgba(56, 189, 248, 0.55);
-    box-shadow: 0 0 22px rgba(14, 165, 233, 0.28);
+    box-shadow: 0 0 20px rgba(14, 165, 233, 0.28);
     backdrop-filter: blur(8px);
   }}
   .proj-q {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10.5px; font-weight: 800; color: #7dd3fc; letter-spacing: 0.4px;
-    margin-bottom: 3px;
+    font-size: 10px; font-weight: 800; color: #7dd3fc; letter-spacing: 0.35px;
+    margin-bottom: 2px;
   }}
   .proj-sum {{
-    font-size: 12.5px; line-height: 1.38; color: #f0f9ff;
+    font-size: 11.5px; line-height: 1.32; color: #f0f9ff;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }}
 
@@ -4818,99 +4847,100 @@ def render_beta_hologram_hud(
   }}
 
   @keyframes hudEmergeLeft {{
-    0%   {{ opacity: 0; transform: translateX(70px) scale(0.76); filter: blur(4px); }}
+    0%   {{ opacity: 0; transform: translateX(60px) scale(0.78); filter: blur(4px); }}
     100% {{ opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }}
   }}
   @keyframes hudEmergeRight {{
-    0%   {{ opacity: 0; transform: translateX(-70px) scale(0.76); filter: blur(4px); }}
+    0%   {{ opacity: 0; transform: translateX(-60px) scale(0.78); filter: blur(4px); }}
     100% {{ opacity: 1; transform: translateX(0) scale(1); filter: blur(0); }}
   }}
   @keyframes hudFadeSlide {{
-    0%   {{ opacity: 0; transform: translate(-50%, -10px) scale(0.95); }}
+    0%   {{ opacity: 0; transform: translate(-50%, -8px) scale(0.95); }}
     100% {{ opacity: 1; transform: translate(-50%, 0) scale(1); }}
   }}
 
   .m-card {{
     position: absolute; z-index: 6;
-    width: 228px; padding: 12px 14px;
-    border-radius: 12px;
-    background: rgba(5, 18, 39, 0.80);
+    width: clamp(168px, 18vw, 224px);
+    padding: 9px 12px;
+    border-radius: 11px;
+    background: rgba(5, 18, 39, 0.82);
     border: 1px solid rgba(56, 189, 248, 0.44);
     backdrop-filter: blur(8px);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
     transition: opacity 0.28s ease, transform 0.28s ease;
   }}
-  .m-card.alert {{ border-color: rgba(239, 68, 68, 0.85); box-shadow: 0 0 20px rgba(239, 68, 68, 0.28); }}
+  .m-card.alert {{ border-color: rgba(239, 68, 68, 0.85); box-shadow: 0 0 18px rgba(239, 68, 68, 0.28); }}
   .m-card.ok    {{ border-color: rgba(34, 197, 94, 0.68); }}
-  .m-tl {{ top: 78px; left: 26px; }}
-  .m-tr {{ top: 78px; right: 26px; text-align: right; }}
-  .m-bl {{ bottom: 68px; left: 26px; }}
-  .m-br {{ bottom: 68px; right: 26px; text-align: right; }}
+  .m-tl {{ top: 56px; left: 20px; }}
+  .m-tr {{ top: 56px; right: 20px; text-align: right; }}
+  .m-bl {{ bottom: 42px; left: 20px; }}
+  .m-br {{ bottom: 42px; right: 20px; text-align: right; }}
 
   .m-label {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10.5px; font-weight: 800; letter-spacing: 1px;
+    font-size: 9.8px; font-weight: 800; letter-spacing: 0.9px;
     color: #7dd3fc; text-transform: uppercase;
   }}
   .m-val {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 27px; font-weight: 900; color: #ffffff;
-    margin: 3px 0; line-height: 1.1;
+    font-size: clamp(20px, 2.2vw, 26px); font-weight: 900; color: #ffffff;
+    margin: 2px 0; line-height: 1.08;
   }}
-  .m-sub {{ font-size: 11.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .m-sub {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .m-bar-wrap {{
-    margin-top: 8px; height: 4px; width: 100%; border-radius: 99px;
+    margin-top: 6px; height: 3.5px; width: 100%; border-radius: 99px;
     background: rgba(148, 163, 184, 0.22); overflow: hidden;
   }}
   .m-bar-fill {{ height: 100%; border-radius: 99px; }}
 
   .p-card {{
     position: absolute; z-index: 7;
-    width: min(335px, 31vw);
-    max-height: 192px;
-    padding: 12px 14px;
-    border-radius: 13px;
-    background: linear-gradient(145deg, rgba(6, 24, 52, 0.90), rgba(4, 14, 32, 0.88));
+    width: min(325px, 31vw);
+    max-height: calc(36% - 14px);
+    padding: 9px 12px;
+    border-radius: 11px;
+    background: linear-gradient(145deg, rgba(6, 24, 52, 0.92), rgba(4, 14, 32, 0.90));
     border: 1.4px solid rgba(56, 189, 248, 0.68);
     backdrop-filter: blur(10px);
-    box-shadow: 0 0 24px rgba(14, 165, 233, 0.22), 0 10px 26px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 0 22px rgba(14, 165, 233, 0.22), 0 8px 22px rgba(0, 0, 0, 0.45);
     overflow-y: auto;
     display: none;
     user-select: text;
   }}
-  .p-card::-webkit-scrollbar {{ width: 5px; }}
+  .p-card::-webkit-scrollbar {{ width: 4px; }}
   .p-card::-webkit-scrollbar-thumb {{ background: rgba(56, 189, 248, 0.45); border-radius: 99px; }}
-  .p-card.left-side  {{ animation: hudEmergeLeft 0.46s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
-  .p-card.right-side {{ animation: hudEmergeRight 0.46s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
-  .p-card.alert {{ border-color: rgba(239, 68, 68, 0.9); box-shadow: 0 0 24px rgba(239, 68, 68, 0.30); }}
-  .p-card.warn  {{ border-color: rgba(245, 158, 11, 0.88); box-shadow: 0 0 22px rgba(245, 158, 11, 0.26); }}
-  .p-card.ok    {{ border-color: rgba(34, 197, 94, 0.82); box-shadow: 0 0 22px rgba(34, 197, 94, 0.24); }}
+  .p-card.left-side  {{ animation: hudEmergeLeft 0.44s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
+  .p-card.right-side {{ animation: hudEmergeRight 0.44s cubic-bezier(0.16, 1, 0.3, 1) forwards; }}
+  .p-card.alert {{ border-color: rgba(239, 68, 68, 0.9); box-shadow: 0 0 22px rgba(239, 68, 68, 0.30); }}
+  .p-card.warn  {{ border-color: rgba(245, 158, 11, 0.88); box-shadow: 0 0 20px rgba(245, 158, 11, 0.26); }}
+  .p-card.ok    {{ border-color: rgba(34, 197, 94, 0.82); box-shadow: 0 0 20px rgba(34, 197, 94, 0.24); }}
 
-  .p-tl {{ top: 174px; left: 22px; }}
-  .p-tr {{ top: 174px; right: 22px; }}
-  .p-bl {{ bottom: 66px; left: 22px; }}
-  .p-br {{ bottom: 66px; right: 22px; }}
-  .p-ml {{ top: 53%; left: 22px; transform: translateY(-50%); max-height: 270px; }}
-  .p-mr {{ top: 53%; right: 22px; transform: translateY(-50%); max-height: 270px; }}
+  .p-tl {{ top: 132px; left: 18px; }}
+  .p-tr {{ top: 132px; right: 18px; }}
+  .p-bl {{ bottom: 42px; left: 18px; }}
+  .p-br {{ bottom: 42px; right: 18px; }}
+  .p-ml {{ top: 56%; left: 18px; transform: translateY(-50%); max-height: 54%; }}
+  .p-mr {{ top: 56%; right: 18px; transform: translateY(-50%); max-height: 54%; }}
 
   .p-head {{
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     border-bottom: 1px solid rgba(56, 189, 248, 0.22);
-    padding-bottom: 5px; margin-bottom: 6px;
+    padding-bottom: 4px; margin-bottom: 5px;
   }}
   .p-title {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 10.5px; font-weight: 900; letter-spacing: 0.85px;
+    font-size: 10px; font-weight: 900; letter-spacing: 0.8px;
     color: #7dd3fc; text-transform: uppercase;
   }}
   .p-val {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 12.5px; font-weight: 900; color: #ffffff;
+    font-size: 12px; font-weight: 900; color: #ffffff;
     white-space: nowrap;
   }}
-  .p-list {{ list-style: none; display: flex; flex-direction: column; gap: 5px; }}
+  .p-list {{ list-style: none; display: flex; flex-direction: column; gap: 4px; }}
   .p-list li {{
-    font-size: 12px; line-height: 1.38; color: #e2f1ff;
+    font-size: 11.5px; line-height: 1.32; color: #e2f1ff;
     padding-left: 10px; position: relative;
   }}
   .p-list li::before {{
@@ -4918,29 +4948,29 @@ def render_beta_hologram_hud(
   }}
 
   .hud-bottom {{
-    position: absolute; bottom: 10px; left: 20px; right: 20px; z-index: 8;
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    position: absolute; bottom: 6px; left: 16px; right: 16px; z-index: 8;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
     pointer-events: none;
     border-top: 1px solid rgba(56, 189, 248, 0.14);
-    padding-top: 7px;
+    padding-top: 5px;
   }}
   .hud-state-txt {{
     font-family: 'JetBrains Mono', 'Consolas', monospace;
-    font-size: 11px; font-weight: 800; letter-spacing: 1.1px; color: #38bdf8;
+    font-size: 10.5px; font-weight: 800; letter-spacing: 1px; color: #38bdf8;
     text-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
     white-space: nowrap;
   }}
-  .hud-hint {{ font-size: 11px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .hud-hint {{ font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 
   @media (max-width: 1020px) {{
     .pill.model-pill {{ display: none; }}
-    .m-card {{ width: 175px; padding: 9px 11px; }}
-    .m-val {{ font-size: 21px; }}
+    .m-card {{ width: 164px; padding: 8px 10px; }}
+    .m-val {{ font-size: 20px; }}
     .p-card {{ width: 42vw; }}
   }}
   @media (max-width: 720px) {{
-    .m-card {{ width: 144px; padding: 7px 9px; }}
-    .m-val {{ font-size: 17px; }}
+    .m-card {{ width: 138px; padding: 6px 8px; }}
+    .m-val {{ font-size: 16px; }}
     .hud-hint {{ display: none; }}
   }}
 </style>
@@ -4962,7 +4992,6 @@ def render_beta_hologram_hud(
     <div class="controls-row">
       <button class="hud-btn warn-btn" id="btnClearHud" style="display:none;" title="Quitar los paneles de consulta y dejar solo la esfera">✕ Solo Esfera</button>
       <button class="hud-btn" id="btnToggleMode" title="Alternar entre Esfera 3D (T.O.R.V.I.S.) y Reactor (J.A.R.V.I.S.)">⚛️ Reactor</button>
-      <button class="hud-btn" id="btnPanelToggle" title="Mostrar u ocultar configuración, comandos rápidos, cámara/manuales e historial">⚙️ Panel</button>
       <button class="hud-btn" id="btnFullscreen" title="Pantalla completa del monitor">⛶</button>
       <div class="clock-box" id="hudClock">--:--:--</div>
     </div>
@@ -5012,9 +5041,20 @@ def render_beta_hologram_hud(
   function syncIframeHeight() {{
     try {{
       if (window.frameElement) {{
-        var targetH = Math.max(540, (W.innerHeight || 760) - 96);
+        var bottomEl = D.querySelector('[data-testid="stBottom"]');
+        var bottomH = bottomEl ? Math.ceil(bottomEl.getBoundingClientRect().height) : 74;
+        bottomH = Math.max(58, Math.min(130, bottomH));
+        var feRect = window.frameElement.getBoundingClientRect();
+        var topY = Math.max(4, Math.min(64, Math.floor(feRect.top)));
+        var winH = W.innerHeight || 740;
+        var targetH = Math.max(360, Math.floor(winH - topY - bottomH - 8));
         window.frameElement.style.height = targetH + "px";
         window.frameElement.style.minHeight = targetH + "px";
+        window.frameElement.style.maxHeight = targetH + "px";
+        if (window.frameElement.parentElement) {{
+          window.frameElement.parentElement.style.height = targetH + "px";
+          window.frameElement.parentElement.style.minHeight = targetH + "px";
+        }}
       }}
     }} catch (eSz) {{}}
     resize();
@@ -5061,14 +5101,6 @@ def render_beta_hologram_hud(
   btnMenu.onclick = function(ev) {{
     ev.stopPropagation();
     sendHudAction("toggle_menu");
-  }};
-
-  var btnPanel = document.getElementById("btnPanelToggle");
-  btnPanel.textContent = CFG.panelAbierto ? "✕ Ocultar Panel" : "⚙️ Panel";
-  if (CFG.panelAbierto) btnPanel.classList.add("active");
-  btnPanel.onclick = function(ev) {{
-    ev.stopPropagation();
-    sendHudAction("toggle_panel");
   }};
 
   var btnClear = document.getElementById("btnClearHud");
@@ -5189,20 +5221,25 @@ def render_beta_hologram_hud(
   var canvas = document.getElementById("hudCanvas");
   var ctx = canvas.getContext("2d");
   var dpr = Math.min(window.devicePixelRatio || 1, 2);
-  var cw = 1200, ch = 680;
+  var cw = 1200, ch = 540;
 
   function resize() {{
     var rect = canvas.getBoundingClientRect();
     cw = rect.width || 1200;
-    ch = rect.height || 680;
+    ch = rect.height || 540;
     canvas.width = Math.floor(cw * dpr);
     canvas.height = Math.floor(ch * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }}
   syncIframeHeight();
-  setTimeout(syncIframeHeight, 220);
+  setTimeout(syncIframeHeight, 140);
+  setTimeout(syncIframeHeight, 480);
   window.addEventListener("resize", resize);
   try {{ W.addEventListener("resize", syncIframeHeight); }} catch (eR) {{}}
+  try {{
+    var mainSc = D.querySelector('[data-testid="stMain"]');
+    if (mainSc && !hasProjection) mainSc.scrollTop = 0;
+  }} catch (eSc) {{}}
 
   canvas.onclick = function() {{
     try {{
@@ -5247,7 +5284,7 @@ def render_beta_hologram_hud(
   var stateTxtEl = document.getElementById("hudStateTxt");
 
   function drawDynamicConnectors(cx, cy, scaleR, defaultRgb, tSec) {{
-    if (cw < 700) return;
+    if (cw < 680) return;
     var shellRect = shellEl.getBoundingClientRect();
     var pulse = 0.5 + 0.5 * Math.sin(tSec * 4.0);
 
@@ -5262,13 +5299,13 @@ def render_beta_hologram_hud(
       var cardY = (cr.top + cr.bottom) * 0.5 - shellRect.top;
 
       var ang = Math.atan2(cardY - cy, cardX - cx);
-      var coreR = scaleR * 1.18;
+      var coreR = scaleR * 1.15;
       var startX = cx + Math.cos(ang) * coreR;
       var startY = cy + Math.sin(ang) * coreR;
-      var midX = cardX + (item.side === "left" ? 26 : -26);
+      var midX = cardX + (item.side === "left" ? 22 : -22);
 
       ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (hasProjection ? (0.48 + pulse * 0.22) : 0.30).toFixed(2) + ")";
-      ctx.lineWidth = hasProjection ? 1.6 : 1.2;
+      ctx.lineWidth = hasProjection ? 1.5 : 1.15;
       ctx.beginPath();
       ctx.moveTo(cardX, cardY);
       ctx.lineTo(midX, cardY);
@@ -5277,55 +5314,55 @@ def render_beta_hologram_hud(
 
       ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.92)";
       ctx.beginPath();
-      ctx.arc(startX, startY, hasProjection ? 3.5 : 2.8, 0, Math.PI * 2);
+      ctx.arc(startX, startY, hasProjection ? 3.2 : 2.6, 0, Math.PI * 2);
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(cardX, cardY, 3.0, 0, Math.PI * 2);
+      ctx.arc(cardX, cardY, 2.8, 0, Math.PI * 2);
       ctx.fill();
     }}
   }}
 
   function drawBottomWave(cx, baseY, bands, rgb) {{
     var n = bands.length || 28;
-    var barW = 5, gap = 3.5;
+    var barW = 4.5, gap = 3.2;
     var totalW = n * (barW + gap);
     var startX = cx - totalW / 2;
     for (var i = 0; i < n; i++) {{
       var v = bands[i] || 0.05;
-      var bh = Math.max(4, v * 34);
+      var bh = Math.max(3, v * 24);
       ctx.fillStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.35 + v * 0.65).toFixed(2) + ")";
       ctx.fillRect(startX + i * (barW + gap), baseY - bh * 0.5, barW, bh);
     }}
   }}
 
   function drawSphereMode(cx, cy, st, rgb, tSec, scaleR) {{
-    var R = scaleR * 0.92 + smoothLevel * (scaleR * 0.24);
-    var baseY = cy + scaleR * 1.24;
+    var R = scaleR * 0.90 + smoothLevel * (scaleR * 0.22);
+    var baseY = Math.min(ch - 72, cy + scaleR * 1.18);
 
-    var coneGrad = ctx.createLinearGradient(cx, cy + 20, cx, baseY);
+    var coneGrad = ctx.createLinearGradient(cx, cy + 16, cx, baseY);
     coneGrad.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.02)");
     coneGrad.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.22 + smoothLevel * 0.20).toFixed(2) + ")");
     ctx.fillStyle = coneGrad;
     ctx.beginPath();
-    ctx.moveTo(cx - R * 0.92, cy + 16);
-    ctx.lineTo(cx + R * 0.92, cy + 16);
-    ctx.lineTo(cx + scaleR * 0.62, baseY);
-    ctx.lineTo(cx - scaleR * 0.62, baseY);
+    ctx.moveTo(cx - R * 0.90, cy + 14);
+    ctx.lineTo(cx + R * 0.90, cy + 14);
+    ctx.lineTo(cx + scaleR * 0.58, baseY);
+    ctx.lineTo(cx - scaleR * 0.58, baseY);
     ctx.closePath();
     ctx.fill();
 
     for (var e = 0; e < 3; e++) {{
       ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.58 - e * 0.16) + ")";
-      ctx.lineWidth = e === 0 ? 2.0 : 1.1;
+      ctx.lineWidth = e === 0 ? 1.9 : 1.05;
       ctx.beginPath();
-      ctx.ellipse(cx, baseY, scaleR * 0.64 + e * 22 + smoothLevel * 10, 11 + e * 4.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, baseY, scaleR * 0.60 + e * 18 + smoothLevel * 8, 9 + e * 3.8, 0, 0, Math.PI * 2);
       ctx.stroke();
     }}
 
     ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.46)";
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.ellipse(cx, cy, R * 1.38, R * 0.26, Math.sin(tSec * 0.4) * 0.08, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, R * 1.36, R * 0.25, Math.sin(tSec * 0.4) * 0.08, 0, Math.PI * 2);
     ctx.stroke();
 
     var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
@@ -5334,7 +5371,7 @@ def render_beta_hologram_hud(
     for (var i = 0; i < pts.length; i++) {{
       var pt = pts[i];
       var bVal = (st.bands && st.bands[pt.bandIdx % st.bands.length]) ? st.bands[pt.bandIdx % st.bands.length] : 0.05;
-      var radScale = R * (1 + bVal * 0.32);
+      var radScale = R * (1 + bVal * 0.30);
 
       var x1 = pt.x * cosY - pt.z * sinY;
       var z1 = pt.x * sinY + pt.z * cosY;
@@ -5346,18 +5383,18 @@ def render_beta_hologram_hud(
         sx: cx + x1 * radScale * depth,
         sy: cy + y2 * radScale * depth,
         z: z2,
-        r: pt.size * depth * (1 + bVal * 0.65),
+        r: pt.size * depth * (1 + bVal * 0.60),
         alpha: Math.max(0.18, Math.min(1.0, (z2 + 1.3) * 0.48 + bVal * 0.4))
       }});
     }}
     projected.sort(function(a, b) {{ return a.z - b.z; }});
 
-    var glow = ctx.createRadialGradient(cx, cy, 6, cx, cy, R * 1.28);
+    var glow = ctx.createRadialGradient(cx, cy, 6, cx, cy, R * 1.26);
     glow.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.30 + smoothLevel * 0.35).toFixed(2) + ")");
     glow.addColorStop(1, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.28, 0, Math.PI * 2);
+    ctx.arc(cx, cy, R * 1.26, 0, Math.PI * 2);
     ctx.fill();
 
     for (var j = 0; j < projected.length; j++) {{
@@ -5369,33 +5406,33 @@ def render_beta_hologram_hud(
     }}
 
     ctx.fillStyle = "rgba(224, 242, 254, 0.92)";
-    ctx.font = "900 14px 'JetBrains Mono', Consolas, monospace";
+    ctx.font = "900 13px 'JetBrains Mono', Consolas, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("B . E . T . A", cx, baseY + 30);
+    ctx.fillText("B . E . T . A", cx, baseY + 22);
   }}
 
   function drawReactorMode(cx, cy, st, rgb, tSec, scaleR) {{
     var colFull = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
-    var boost = smoothLevel * (scaleR * 0.22);
+    var boost = smoothLevel * (scaleR * 0.20);
 
-    var radG = ctx.createRadialGradient(cx, cy, 10, cx, cy, scaleR * 1.55 + boost);
+    var radG = ctx.createRadialGradient(cx, cy, 8, cx, cy, scaleR * 1.50 + boost);
     radG.addColorStop(0, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + "," + (0.44 + smoothLevel * 0.38).toFixed(2) + ")");
     radG.addColorStop(0.55, "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.10)");
     radG.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = radG;
     ctx.beginPath();
-    ctx.arc(cx, cy, scaleR * 1.55 + boost, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 1.50 + boost, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(tSec * (st.mode === "thinking" ? 1.8 : 0.35));
     ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.58)";
-    ctx.lineWidth = 2.8;
+    ctx.lineWidth = 2.6;
     for (var s = 0; s < 6; s++) {{
       var a0 = s * (Math.PI / 3) + 0.08;
       ctx.beginPath();
-      ctx.arc(0, 0, scaleR * 1.24 + boost * 0.5, a0, a0 + 0.72);
+      ctx.arc(0, 0, scaleR * 1.22 + boost * 0.5, a0, a0 + 0.72);
       ctx.stroke();
     }}
     ctx.restore();
@@ -5404,22 +5441,22 @@ def render_beta_hologram_hud(
     ctx.translate(cx, cy);
     ctx.rotate(-tSec * (st.mode === "speaking" ? 1.35 : 0.6));
     ctx.strokeStyle = "rgba(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ",0.88)";
-    ctx.lineWidth = 5.5;
-    ctx.setLineDash([22, 12, 8, 12]);
+    ctx.lineWidth = 5.0;
+    ctx.setLineDash([20, 11, 7, 11]);
     ctx.beginPath();
-    ctx.arc(0, 0, scaleR * 0.96 + boost * 0.4, 0, Math.PI * 2);
+    ctx.arc(0, 0, scaleR * 0.94 + boost * 0.4, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
 
     var nSp = 42;
-    var innerR = scaleR * 0.64 + boost * 0.25;
+    var innerR = scaleR * 0.62 + boost * 0.25;
     for (var b = 0; b < nSp; b++) {{
       var ang = (b / nSp) * Math.PI * 2 - Math.PI / 2;
       var val = (st.bands && st.bands[b % st.bands.length]) ? st.bands[b % st.bands.length] : 0.08;
-      var len = 8 + val * (scaleR * 0.42);
+      var len = 7 + val * (scaleR * 0.40);
       ctx.strokeStyle = "rgba(" + Math.min(255, rgb[0] + 60) + "," + Math.min(255, rgb[1] + 55) + "," + Math.min(255, rgb[2] + 40) + "," + (0.45 + val * 0.55).toFixed(2) + ")";
-      ctx.lineWidth = 3.0;
+      ctx.lineWidth = 2.8;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(ang) * innerR, cy + Math.sin(ang) * innerR);
       ctx.lineTo(cx + Math.cos(ang) * (innerR + len), cy + Math.sin(ang) * (innerR + len));
@@ -5427,22 +5464,22 @@ def render_beta_hologram_hud(
     }}
 
     ctx.strokeStyle = colFull;
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(cx, cy, scaleR * 0.54 + boost * 0.2, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 0.52 + boost * 0.2, 0, Math.PI * 2);
     ctx.stroke();
 
-    var coreG = ctx.createRadialGradient(cx, cy, 3, cx, cy, scaleR * 0.42 + boost * 0.25);
+    var coreG = ctx.createRadialGradient(cx, cy, 3, cx, cy, scaleR * 0.40 + boost * 0.25);
     coreG.addColorStop(0, "#ffffff");
     coreG.addColorStop(0.45, colFull);
     coreG.addColorStop(1, "rgba(3, 105, 161, 0.2)");
     ctx.fillStyle = coreG;
     ctx.beginPath();
-    ctx.arc(cx, cy, scaleR * 0.42 + boost * 0.25, 0, Math.PI * 2);
+    ctx.arc(cx, cy, scaleR * 0.40 + boost * 0.25, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = "#031124";
-    ctx.font = "900 14px 'JetBrains Mono', Consolas, monospace";
+    ctx.font = "900 13px 'JetBrains Mono', Consolas, monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("BETA", cx, cy);
@@ -5465,19 +5502,19 @@ def render_beta_hologram_hud(
 
     ctx.clearRect(0, 0, cw, ch);
     var cx = cw * 0.5;
-    var cy = hasProjection ? (ch * 0.56) : (ch * 0.48);
+    var cy = hasProjection ? (ch * 0.56) : (ch * 0.43);
     var scaleR = hasProjection
-      ? Math.max(66, Math.min(106, Math.min(cw * 0.11, ch * 0.19)))
-      : Math.max(88, Math.min(148, Math.min(cw * 0.16, ch * 0.25)));
+      ? Math.max(50, Math.min(94, Math.min(cw * 0.10, ch * 0.165)))
+      : Math.max(56, Math.min(130, Math.min(cw * 0.145, ch * 0.205)));
 
     drawDynamicConnectors(cx, cy, scaleR, rgb, tSec);
     if (visualMode === "sphere") {{
-      drawSphereMode(cx, cy - 10, st, rgb, tSec, scaleR);
+      drawSphereMode(cx, cy - 6, st, rgb, tSec, scaleR);
     }} else {{
-      drawReactorMode(cx, cy, st, rgb, tSec, scaleR);
+      drawReactorMode(cx, cy + 4, st, rgb, tSec, scaleR);
     }}
 
-    drawBottomWave(cx, ch - 52, st.bands || [], rgb);
+    drawBottomWave(cx, ch - 38, st.bands || [], rgb);
 
     stateTxtEl.style.color = activeHex;
     stateTxtEl.textContent = "● " + (st.statusText || "EN LÍNEA • STANDBY");
@@ -5490,7 +5527,7 @@ def render_beta_hologram_hud(
 </body>
 </html>"""
 
-    components.html(hud_html, height=700, scrolling=False)
+    components.html(hud_html, height=540, scrolling=False)
 
 
 def render_beta_home_strip(
@@ -5583,11 +5620,12 @@ def _aplicar_pending_actions(p_acts: dict) -> bool:
         if p_acts.get(k_b):
             st.session_state[ss_k] = p_acts[k_b]
     if p_acts.get("hud_clear"):
-        st.session_state.pop("beta_hud_active_view", None)
+        limpiar_estado_consultas_beta()
     nav = p_acts.get("nav")
     if isinstance(nav, dict):
         acc = nav.get("accion")
         if acc == "navegar" and nav.get("destino"):
+            limpiar_estado_consultas_beta()
             st.session_state.seccion_activa = nav["destino"]
             return True
         if acc == "activar_taller":
@@ -5603,15 +5641,8 @@ def _aplicar_pending_actions(p_acts: dict) -> bool:
 
 
 def _persistir_par_mensajes(db, user: dict, pregunta: str, respuesta: str, modelo: str, tools: list, origen: str = "chat"):
-    """Persiste el par pregunta/respuesta en beta_historial (con auto-purga estricta al límite configurado)."""
-    try:
-        u_name = (user or {}).get("username") or ""
-        n_usr = (user or {}).get("name") or ""
-        dep = (user or {}).get("departamento") or ""
-        db.add_beta_mensaje(u_name, n_usr, dep, "user", pregunta, modelo="", tools=[], origen=origen)
-        db.add_beta_mensaje(u_name, n_usr, dep, "assistant", respuesta, modelo=modelo, tools=tools, origen=origen)
-    except Exception:
-        pass
+    """Limpieza automática: las consultas de BETA no se almacenan en panel ni en historial persistente."""
+    return None
 
 
 def _render_tarjetas_confirmacion_extra(db, logic, user: dict, voz_activa: bool, jcfg: dict, key_prefix: str = "jt") -> None:
@@ -6051,32 +6082,56 @@ def render_beta_tab(
     w_perm: dict | None = None,
 ) -> None:
     """
-    Renderiza BETA como cockpit holográfico a ventana completa (estilo T.O.R.V.I.S. / J.A.R.V.I.S.):
-      - Ocupa automáticamente toda la ventana sin necesidad de pulsar Pantalla Completa.
-      - Proyecta los detalles de cada consulta saliendo de la esfera y se limpia a 'solo la esfera'
-        con una orden o clic.
-      - Mantiene configuración, comandos rápidos, cámara/manuales e historial ocultos bajo '⚙️ Panel'.
-      - Permite abrir o cerrar el menú desplegable izquierdo en 1 clic desde el botón '☰ Menú' del HUD.
+    Renderiza BETA como Pantalla de Inicio holográfica a ventana completa (sin scroll vertical):
+      - Ocupa exactamente una sola pantalla (esfera, 4 tarjetas, base y barra de consulta).
+      - Sin panel ni almacenamiento de historial: cada consulta reemplaza automáticamente la anterior.
+      - Permite abrir o cerrar el menú desplegable izquierdo en 1 clic desde '☰ Menú'.
     """
     _inject_beta_css()
     st.markdown("""
     <style>
         .stApp,
         [data-testid="stAppViewContainer"],
-        [data-testid="stHeader"],
+        [data-testid="stMain"],
         [data-testid="stBottom"],
         [data-testid="stBottom"] > div,
         [data-testid="stBottomBlockContainer"] {
             background-color: #020814 !important;
         }
+        [data-testid="stHeader"] {
+            height: 0px !important;
+            min-height: 0px !important;
+            background: transparent !important;
+            overflow: visible !important;
+        }
+        [data-testid="stDecoration"] {
+            display: none !important;
+        }
         .main .block-container,
+        [data-testid="stMainBlockContainer"],
         [data-testid="stAppViewBlockContainer"],
         section.main > div.block-container {
             max-width: 100% !important;
-            padding-top: 0.45rem !important;
-            padding-left: 0.55rem !important;
-            padding-right: 0.55rem !important;
-            padding-bottom: 0.35rem !important;
+            padding-top: 0.30rem !important;
+            padding-left: 0.45rem !important;
+            padding-right: 0.45rem !important;
+            padding-bottom: 0.10rem !important;
+        }
+        [data-testid="stMain"] [data-testid="stVerticalBlock"] {
+            gap: 0.16rem !important;
+        }
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_hud_cmd_bridge),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-beta_global_wake_bridge),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.st-key-rfid_global_bridge),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(iframe[height="0"]),
+        [data-testid="stMain"] [data-testid="stElementContainer"]:has(.stMarkdown style):not(:has(div, p, h1, h2, h3, span, button)) {
+            position: absolute !important;
+            height: 0px !important;
+            min-height: 0px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            pointer-events: none !important;
         }
         .st-key-beta_hud_cmd_bridge {
             position: fixed !important;
@@ -6088,10 +6143,16 @@ def render_beta_tab(
             overflow: hidden !important;
             pointer-events: none !important;
         }
+        [data-testid="stBottom"],
+        [data-testid="stBottom"] > div,
+        [data-testid="stBottomBlockContainer"] {
+            padding-top: 0.10rem !important;
+            padding-bottom: 0.25rem !important;
+        }
         [data-testid="stChatInput"] {
             background: transparent !important;
-            padding-top: 4px !important;
-            padding-bottom: 6px !important;
+            padding-top: 2px !important;
+            padding-bottom: 2px !important;
         }
         [data-testid="stChatInput"] > div {
             background: rgba(6, 20, 42, 0.94) !important;
@@ -6130,9 +6191,18 @@ def render_beta_tab(
     st.session_state.setdefault("beta_voz_out", True)
     st.session_state.setdefault("beta_messages", [])
     st.session_state.setdefault("beta_last_audio_sig", None)
-    st.session_state.setdefault("beta_show_panel", False)
+    st.session_state.pop("beta_show_panel", None)
 
-    # Puente oculto para los botones internos del HUD (☰ Menú, ⚙️ Panel, ✕ Solo Esfera)
+    # Limpieza automática de cualquier historial previo acumulado en BD
+    if not st.session_state.get("_beta_hist_autopurged"):
+        st.session_state["_beta_hist_autopurged"] = True
+        st.session_state["beta_messages"] = []
+        try:
+            db.purgar_beta_historial(conservar_ultimos=0)
+        except Exception:
+            pass
+
+    # Puente oculto para los botones internos del HUD (☰ Menú, ✕ Solo Esfera)
     raw_hud_cmd = st.text_input("beta_hud_cmd_bridge", key="beta_hud_cmd_bridge", label_visibility="collapsed")
     if raw_hud_cmd and "||" in raw_hud_cmd:
         sig_h, act_h = raw_hud_cmd.split("||", 1)
@@ -6142,33 +6212,13 @@ def render_beta_tab(
             if act_h == "toggle_menu":
                 st.session_state["modo_pantalla_taller"] = not bool(st.session_state.get("modo_pantalla_taller", False))
                 st.rerun()
-            elif act_h == "toggle_panel":
-                st.session_state["beta_show_panel"] = not bool(st.session_state.get("beta_show_panel", False))
-                st.rerun()
             elif act_h == "clear_hud":
-                st.session_state.pop("beta_hud_active_view", None)
-                st.session_state.pop("beta_hud_active_chart", None)
-                st.session_state.pop("beta_hud_active_relevo", None)
+                limpiar_estado_consultas_beta()
                 st.rerun()
 
     api_key = _get_gemini_api_key()
     api_conectada = bool(api_key)
     models_chain = _get_gemini_model_chain(jcfg)
-
-    u_key_hist = (user.get("username") or "").strip().lower()
-    if jcfg.get("historial_activo", True) and st.session_state.get("beta_hist_loaded_user") != u_key_hist:
-        st.session_state["beta_hist_loaded_user"] = u_key_hist
-        prev_db = db.get_beta_historial(username=u_key_hist, limite=30)
-        if prev_db and not st.session_state.get("beta_messages"):
-            st.session_state["beta_messages"] = [
-                {
-                    "role": r.get("role", "assistant"),
-                    "content": r.get("content", ""),
-                    "tools": r.get("tools") or [],
-                    "modelo": r.get("modelo", ""),
-                }
-                for r in prev_db
-            ]
 
     abiertos_j = [t for t in db.get_tickets("Abierto") if areas_filtro is None or t.get("area") in areas_filtro]
     alertas_j = db.get_alertas_automaticas_live(solo_activas=True, limite=100)
@@ -6256,7 +6306,6 @@ def render_beta_tab(
 
     hud_view_cur = st.session_state.get("beta_hud_active_view")
     menu_oculto_cur = bool(st.session_state.get("modo_pantalla_taller", False))
-    panel_abierto_cur = bool(st.session_state.get("beta_show_panel", False))
 
     render_beta_hologram_hud(
         nombre_usuario=str(user.get("name") or u_first),
@@ -6268,7 +6317,6 @@ def render_beta_tab(
         metricas_4=metricas_4_hud,
         hud_view=hud_view_cur,
         menu_oculto=menu_oculto_cur,
-        panel_abierto=panel_abierto_cur,
     )
 
     voz_activa = bool(st.session_state.get("beta_voz_out", True))
@@ -6445,13 +6493,7 @@ def render_beta_tab(
             st.code('GEMINI_API_KEY = "AIzaSyTU_CLAVE_DE_GEMINI_AQUI"', language="toml")
             if st.button("⚡ Probar Briefing Operativo Local ahora (sin API Key)", type="primary", use_container_width=True, key="btn_beta_local_no_key"):
                 txt_loc = generar_briefing_local_sin_api(db, logic, cfg, user, areas_filtro)
-                st.session_state["beta_messages"].append({"role": "user", "content": "⚡ Briefing Operativo de Turno (Modo Local)"})
-                st.session_state["beta_messages"].append({
-                    "role": "assistant",
-                    "content": txt_loc,
-                    "tools": ["obtener_resumen_planta (local)"],
-                    "modelo": "Motor Local BD",
-                })
+                limpiar_estado_consultas_beta()
                 st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta("Briefing de Turno", txt_loc, ["obtener_resumen_planta (local)"])
                 if voz_activa:
                     st.session_state["beta_speak_pending"] = {
@@ -6460,226 +6502,8 @@ def render_beta_tab(
                     }
                 st.rerun()
 
-    # --- PANEL SECUNDARIO (OCULTO POR DEFECTO — SE ABRE CON EL BOTÓN '⚙️ Panel' DEL HUD) ---
-    audio_file = None
-    if panel_abierto_cur:
-        st.markdown('<div style="height:8px;"></div>', unsafe_allow_html=True)
-        with st.container(border=True):
-            ph1, ph2 = st.columns([3.4, 0.9], vertical_alignment="center")
-            ph1.markdown("### ⚙️ Panel de Control, Configuración e Historial de BETA")
-            if ph2.button("✕ Cerrar Panel", use_container_width=True, key="btn_beta_close_panel_inner"):
-                st.session_state["beta_show_panel"] = False
-                st.rerun()
-
-            if is_admin:
-                _cur_glb_tab = bool(jcfg.get("siempre_activo_global", True))
-                _w_lbl_tab = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
-                st.session_state.setdefault("beta_global_toggle_tab", _cur_glb_tab)
-                with st.container(border=True):
-                    at1, at2 = st.columns([2.4, 1.2], vertical_alignment="center")
-                    at1.markdown(
-                        f"**🎙️ BETA Siempre Activo (Global — Solo Administrador)**  \n"
-                        f"<span style='font-size:12px; color:#475569;'>"
-                        f"{'🟢 Encendido para todos los departamentos autorizados (di «' + html.escape(_w_lbl_tab) + ', ...» en cualquier pestaña).' if _cur_glb_tab else '🔇 Apagado globalmente. Enciéndelo para que todos los usuarios autorizados puedan hablar con BETA sin tocar nada.'}"
-                        f"</span>",
-                        unsafe_allow_html=True,
-                    )
-                    at2.toggle(
-                        "BETA Siempre Activo",
-                        key="beta_global_toggle_tab",
-                        on_change=_on_toggle_beta_siempre_activo,
-                        args=(db, "beta_global_toggle_tab"),
-                    )
-                _render_beta_admin_config_panel(db, cfg, jcfg)
-
-            vc1, vc2, vc3, vc4 = st.columns([1.4, 1.0, 1.0, 1.0], vertical_alignment="center")
-            voz_activa = vc1.checkbox(
-                "🔊 Respuesta hablada de BETA",
-                key="beta_voz_out",
-                help="BETA leerá en voz alta un resumen claro de cada respuesta en tu navegador.",
-            )
-            if vc2.button("⚡ Briefing de Turno", type="primary", use_container_width=True, key="btn_beta_briefing_top"):
-                st.session_state["beta_show_panel"] = False
-                st.session_state["beta_queued_prompt"] = (
-                    "Dame el briefing operativo completo de turno en este momento: estado general de planta, "
-                    "tickets urgentes o vencidos MTTR, alarmas o sensores IoT críticos, próximos mantenimientos y repuestos en stock bajo."
-                )
-                st.rerun()
-            if vc3.button("⏹️ Silenciar Voz", use_container_width=True, key="btn_beta_mute"):
-                st.session_state["beta_stop_voice_nonce"] = f"stop_{datetime.now().strftime('%H%M%S%f')}"
-                st.rerun()
-            if vc4.button("🧹 Nueva Conversación", use_container_width=True, key="btn_beta_clear"):
-                st.session_state["beta_messages"] = []
-                st.session_state.pop("beta_hud_active_view", None)
-                st.session_state.pop("beta_hud_active_chart", None)
-                st.session_state.pop("beta_hud_active_relevo", None)
-                st.session_state["beta_stop_voice_nonce"] = f"clr_{datetime.now().strftime('%H%M%S%f')}"
-                st.rerun()
-
-            if ver_beta_cmds:
-                with st.expander("⚡ Comandos Rápidos para BETA (1 clic)", expanded=False):
-                    comandos = [
-                        ("🔬 Diagnóstico Predictivo IoT", "Ejecuta un diagnóstico predictivo automático de todas las alarmas y advertencias IoT activas, cruzando telemetría con historial de fallas, RCAs y repuestos."),
-                        ("📋 Inspecciones Diarias Hoy", "Revisa las inspecciones diarias de hoy: dime qué equipos ya fueron revisados, por quién y cuáles faltan por inspeccionar."),
-                        ("💧 Agua: Ósmosis BWT y Químico", "Analiza el estado de Ósmosis BWT (EC-Diff/ΔP/CIP) y Control Químico (EC-Hydro/EC-Dose: pH, ORP, conductividad, LSI y LPR)."),
-                        ("📊 Graficar KPIs del Año", "Genera una gráfica interactiva de la evolución mensual de cumplimiento PMP y MTTR de este año y resume la tendencia."),
-                        ("👷 Graficar Carga Técnicos", "Genera la gráfica de carga activa por técnico (OTs y PMs pendientes) y dime quién tiene más disponibilidad hoy."),
-                        ("🕵️ Generar 5 Porqués (RCA)", "Revisa los equipos con fallas recientes o reincidentes y prepara un borrador de Análisis 5 Porqués (RCA) para el caso más crítico."),
-                        ("🚨 Alarmas y Críticos", "¿Qué alarmas activas, equipos críticos en alerta o tickets vencidos MTTR tenemos ahora mismo?"),
-                        ("🎫 Tickets Urgentes", "Muéstrame los tickets abiertos más urgentes, su prioridad, tiempo abierto y técnico asignado."),
-                        ("📅 PMs Próx. 7 Días", "¿Qué mantenimientos preventivos tenemos agendados en los próximos 7 días y cuál es el porcentaje del plan vencido este mes?"),
-                        ("📦 Stock Bajo + Gráfica", "Muéstrame los repuestos en stock bajo y genera la gráfica comparativa de stock actual vs mínimo."),
-                        ("🧰 Herramientas y Pañol", "¿Qué herramientas están en uso actualmente y cuáles tienen calibración vencida o próxima a vencer?"),
-                        ("📚 Manuales y SOPs", "Consulta los manuales técnicos y procedimientos registrados en la Hoja de Vida de los equipos y dime qué documentación tenemos disponible."),
-                    ]
-                    if puede_ver_costos:
-                        comandos.append(("💰 Costos por Área (Gráfica)", "Resume el presupuesto vs gasto real acumulado del año y genera la gráfica de costos por área."))
-
-                    cols_cmd = st.columns(3)
-                    for idx_c, (lbl_c, q_c) in enumerate(comandos):
-                        if cols_cmd[idx_c % 3].button(lbl_c, disabled=not api_conectada, use_container_width=True, key=f"j_qcmd_{idx_c}"):
-                            st.session_state["beta_show_panel"] = False
-                            st.session_state["beta_queued_prompt"] = q_c
-                            st.rerun()
-
-                    if st.button("📋 Generar Acta de Relevo / Entrega de Turno (WhatsApp + PDF en 1 clic)", type="primary", use_container_width=True, key="btn_beta_relevo_1clic"):
-                        rel_direct = _compilar_datos_relevo_turno(
-                            db=db, logic=logic, cfg=cfg, user=user, areas_filtro=areas_filtro,
-                            sede_activa=sede_activa, multi_sede_activo=multi_sede_activo,
-                        )
-                        st.session_state["beta_messages"].append({"role": "user", "content": "📋 Generar Acta de Relevo de Turno (WhatsApp + PDF)"})
-                        txt_rel_msg = (
-                            f"Listo, {user.get('name') or 'compañero'}. He preparado el **Acta de Relevo del {rel_direct['turno']}** con los datos en vivo de planta:\n"
-                            f"* **OTs Abiertas:** {rel_direct['tickets_abiertos_total']} ({rel_direct['escalamientos_mttr']} vencidas MTTR)\n"
-                            f"* **Equipos Críticos:** {rel_direct['equipos_criticos_cnt']} en alerta\n"
-                            f"* **Rondas Diarias:** {rel_direct['inspecciones_hoy_done']}/{rel_direct['inspecciones_hoy_total']} completadas\n"
-                            f"* **Stock Bajo:** {len(rel_direct.get('repuestos_bajos') or [])} repuesto(s)"
-                        )
-                        st.session_state["beta_messages"].append({
-                            "role": "assistant",
-                            "content": txt_rel_msg,
-                            "tools": ["generar_acta_relevo_turno"],
-                            "modelo": "Motor Local BD",
-                            "relevo": rel_direct,
-                        })
-                        st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(
-                            "Acta de Relevo de Turno", txt_rel_msg, ["generar_acta_relevo_turno"], tiene_extra_debajo=True
-                        )
-                        st.session_state["beta_hud_active_relevo"] = rel_direct
-                        st.session_state.pop("beta_hud_active_chart", None)
-                        st.session_state["beta_show_panel"] = False
-                        if voz_activa:
-                            st.session_state["beta_speak_pending"] = {
-                                "texto": txt_rel_msg,
-                                "nonce": f"jrel_{datetime.now().strftime('%H%M%S%f')}",
-                            }
-                        st.rerun()
-
-            if api_conectada and hasattr(st, "audio_input"):
-                with st.container(border=True):
-                    ac1, ac2 = st.columns([1.8, 1.2], vertical_alignment="center")
-                    ac1.markdown("**🎙️ Grabación Manual por Micrófono**")
-                    ac1.caption("Alternativa al modo manos libres 'Beta, ...'.")
-                    audio_file = ac2.audio_input("Hablar con BETA", label_visibility="collapsed", key="beta_mic_input")
-
-            if api_conectada and ver_beta_vis:
-                with st.expander("📷 Visión Artificial (Placa / VFD / Manómetro / Falla) y 📚 Manual Técnico (PDF/TXT)", expanded=False):
-                    vt_img, vt_doc = st.tabs(["📷 Analizar Foto o Cámara", "📚 Consultar Manual PDF / TXT"])
-                    with vt_img:
-                        usar_cam = st.checkbox("📸 Activar cámara en vivo", value=False, key="beta_usar_camara")
-                        img_file = st.camera_input("Tomar foto para BETA", key="beta_cam_input") if (usar_cam and hasattr(st, "camera_input")) else st.file_uploader(
-                            "Subir imagen técnica (JPG, PNG, WEBP)", type=["jpg", "jpeg", "png", "webp"], key="beta_img_upload"
-                        )
-                        if img_file is not None:
-                            img_raw = img_file.getvalue()
-                            img_mime = getattr(img_file, "type", None) or "image/jpeg"
-                            st.session_state["beta_active_img"] = {
-                                "bytes": img_raw, "mime": img_mime, "name": getattr(img_file, "name", "captura_camara.jpg")
-                            }
-                            ic_p1, ic_p2 = st.columns([1.0, 2.0], vertical_alignment="center")
-                            ic_p1.image(img_raw, caption=st.session_state["beta_active_img"]["name"], use_container_width=True)
-                            with ic_p2:
-                                vb1, vb2 = st.columns(2)
-                                if vb1.button("🏷️ Leer Placa de Equipo", use_container_width=True, key="j_vis_placa"):
-                                    st.session_state["beta_show_panel"] = False
-                                    st.session_state["beta_queued_prompt"] = "Lee todos los datos técnicos de esta placa de equipo (marca, modelo, N° de serie, potencia, voltaje, corriente nominal, RPM, Hz, factor de servicio, grado IP) y organízalos."
-                                    st.session_state["beta_send_with_img"] = True
-                                    st.rerun()
-                                if vb2.button("🎛️ Error VFD / Pantalla", use_container_width=True, key="j_vis_vfd"):
-                                    st.session_state["beta_show_panel"] = False
-                                    st.session_state["beta_queued_prompt"] = "Lee el código de error o parámetros mostrados en esta pantalla/VFD, explica la causa técnica más probable y pasos seguros de verificación."
-                                    st.session_state["beta_send_with_img"] = True
-                                    st.rerun()
-                                vb3, vb4 = st.columns(2)
-                                if vb3.button("🌡️ Leer Manómetro / Medidor", use_container_width=True, key="j_vis_mano"):
-                                    st.session_state["beta_show_panel"] = False
-                                    st.session_state["beta_queued_prompt"] = "Lee la medición exacta de este manómetro o instrumento (valor y unidad) y evalúa si está en zona normal o de riesgo."
-                                    st.session_state["beta_send_with_img"] = True
-                                    st.rerun()
-                                if vb4.button("🔧 Inspeccionar Falla Visual", use_container_width=True, key="j_vis_falla"):
-                                    st.session_state["beta_show_panel"] = False
-                                    st.session_state["beta_queued_prompt"] = "Inspecciona esta fotografía de campo, identifica anomalías, estima la severidad y prepara un borrador de ticket si requiere intervención."
-                                    st.session_state["beta_send_with_img"] = True
-                                    st.rerun()
-                        else:
-                            st.session_state.pop("beta_active_img", None)
-
-                    with vt_doc:
-                        doc_file = st.file_uploader("Adjuntar manual técnico (PDF, TXT, MD)", type=["pdf", "txt", "md"], key="beta_doc_upload")
-                        if doc_file is not None:
-                            doc_raw = doc_file.getvalue()
-                            if len(doc_raw) > 15 * 1024 * 1024:
-                                st.error("El archivo supera los 15 MB.")
-                            else:
-                                d_mime = getattr(doc_file, "type", None) or ("application/pdf" if doc_file.name.lower().endswith(".pdf") else "text/plain")
-                                st.session_state["beta_active_doc"] = {"bytes": doc_raw, "mime": d_mime, "name": doc_file.name}
-                                st.success(f"📚 Manual cargado: **{doc_file.name}** ({len(doc_raw)/1024:.0f} KB).")
-                                if st.button("📋 Extraer Plan Preventivo y Repuestos del Manual", use_container_width=True, key="j_doc_resumen"):
-                                    st.session_state["beta_show_panel"] = False
-                                    st.session_state["beta_queued_prompt"] = f"Analiza el manual adjunto ({doc_file.name}) y extrae tareas preventivas, lubricantes/torques y repuestos críticos."
-                                    st.rerun()
-                        else:
-                            st.session_state.pop("beta_active_doc", None)
-
-            with st.expander(f"💬 Historial de Conversación ({len(st.session_state['beta_messages'])} mensajes)", expanded=False):
-                mensajes = st.session_state["beta_messages"]
-                if not mensajes:
-                    st.info("Sin mensajes en esta sesión todavía.")
-                else:
-                    for idx_m, m in enumerate(mensajes):
-                        rol = m.get("role", "assistant")
-                        av = "💠" if rol == "assistant" else "👤"
-                        with st.chat_message(rol, avatar=av):
-                            st.markdown(m.get("content", ""))
-                            if rol == "assistant" and m.get("chart"):
-                                _render_plotly_chart_beta(m["chart"], key_str=f"beta_chart_msg_{idx_m}")
-                            if rol == "assistant" and m.get("relevo"):
-                                _render_tarjeta_relevo_turno(m["relevo"], key_prefix=f"beta_rel_msg_{idx_m}", allow_export_pdf=ver_beta_pdf)
-                            if rol == "assistant":
-                                f_col1, f_col2 = st.columns([3.8, 0.9], vertical_alignment="center")
-                                tools_m = m.get("tools") or []
-                                mod_m = m.get("modelo") or ""
-                                if tools_m:
-                                    f_col1.caption(f"🔍 Fuentes en vivo: `{'`, `'.join(dict.fromkeys(tools_m))}` • Motor: `{mod_m}`")
-                                if is_admin and m.get("error_tecnico"):
-                                    with st.expander("🔧 Diagnóstico técnico de conexión IA (solo Admin)", expanded=False):
-                                        st.code(str(m["error_tecnico"]), language="text")
-                                if f_col2.button("🔊 Escuchar", key=f"j_replay_{idx_m}", use_container_width=True):
-                                    st.session_state["beta_speak_pending"] = {
-                                        "texto": m.get("content", ""),
-                                        "nonce": f"rep_{idx_m}_{datetime.now().strftime('%H%M%S%f')}",
-                                    }
-                                    st.rerun()
-
     audio_bytes_nuevo = None
     audio_mime_nuevo = "audio/wav"
-    if audio_file is not None:
-        raw_ab = audio_file.getvalue()
-        sig_ab = f"{len(raw_ab)}_{hash(raw_ab[:256])}"
-        if raw_ab and sig_ab != st.session_state.get("beta_last_audio_sig"):
-            st.session_state["beta_last_audio_sig"] = sig_ab
-            audio_bytes_nuevo = raw_ab
-            audio_mime_nuevo = getattr(audio_file, "type", None) or "audio/wav"
 
     queued_prompt = st.session_state.pop("beta_queued_prompt", None)
     typed_prompt = st.chat_input(
@@ -6691,16 +6515,13 @@ def render_beta_tab(
     prompt_final = queued_prompt or typed_prompt
     if (prompt_final or audio_bytes_nuevo) and api_conectada:
         etq_usuario = prompt_final if prompt_final else "🎙️ [Consulta por voz enviada a BETA]"
-        hist_previo = list(st.session_state["beta_messages"])
-        st.session_state["beta_messages"].append({"role": "user", "content": etq_usuario})
+        # Limpieza automática de la consulta anterior antes de ejecutar la nueva
+        limpiar_estado_consultas_beta()
+        hist_previo = []
 
         img_ctx = st.session_state.get("beta_active_img")
         doc_ctx = st.session_state.get("beta_active_doc")
         st.session_state.pop("beta_send_with_img", None)
-        if img_ctx:
-            st.session_state["beta_messages"][-1]["content"] = f"{etq_usuario}  \n📷 *Imagen adjunta: {img_ctx['name']}*"
-        elif doc_ctx:
-            st.session_state["beta_messages"][-1]["content"] = f"{etq_usuario}  \n📚 *Manual en contexto: {doc_ctx['name']}*"
 
         with st.spinner("💠 BETA analizando datos en vivo de la planta..."):
             res_j = ejecutar_turno_beta(
@@ -6731,20 +6552,10 @@ def render_beta_tab(
                 st.session_state["beta_last_model"] = res_j["modelo"]
             p_acts = res_j.get("pending_actions") or {}
             nav_trig_tab = _aplicar_pending_actions(p_acts)
-            st.session_state["beta_messages"].append({
-                "role": "assistant",
-                "content": res_j["texto"],
-                "tools": res_j["tools_usadas"],
-                "modelo": res_j["modelo"],
-                "chart": p_acts.get("chart"),
-                "relevo": p_acts.get("relevo"),
-            })
-            _persistir_par_mensajes(db, user, etq_usuario, res_j["texto"], res_j["modelo"], res_j["tools_usadas"], origen="chat")
+            st.session_state["beta_messages"] = []
 
             if p_acts.get("hud_clear") or nav_trig_tab:
-                st.session_state.pop("beta_hud_active_view", None)
-                st.session_state.pop("beta_hud_active_chart", None)
-                st.session_state.pop("beta_hud_active_relevo", None)
+                limpiar_estado_consultas_beta()
             else:
                 tiene_extra = bool(
                     p_acts.get("chart") or p_acts.get("relevo") or any(
@@ -6775,13 +6586,7 @@ def render_beta_tab(
                 prompt_final, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
             )
             st.session_state["beta_last_api_error"] = str(res_j.get("error") or "")
-            st.session_state["beta_messages"].append({
-                "role": "assistant",
-                "content": loc_ans,
-                "tools": loc_tools,
-                "modelo": "Motor Local BD",
-                "error_tecnico": str(res_j.get("error") or ""),
-            })
+            st.session_state["beta_messages"] = []
             st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(etq_usuario, loc_ans, loc_tools)
             st.session_state.pop("beta_hud_active_chart", None)
             st.session_state.pop("beta_hud_active_relevo", None)
@@ -7111,7 +6916,7 @@ def render_beta_global_overlay(
     is_admin: bool = False,
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
-    tab_beta_key: str = "💠 BETA",
+    tab_beta_key: str = "🧭 Empieza aquí",
     allow_export_pdf: bool = True,
 ) -> None:
     """
@@ -7174,11 +6979,11 @@ def render_beta_global_overlay(
         cmd_txt = cmd_txt.strip()
         if sig_w and cmd_txt and sig_w != st.session_state.get("beta_last_wake_sig"):
             st.session_state["beta_last_wake_sig"] = sig_w
-            st.session_state.setdefault("beta_messages", [])
-            hist_prev = list(st.session_state["beta_messages"])
-            st.session_state["beta_messages"].append({"role": "user", "content": f"🎙️ BETA: {cmd_txt}"})
+            limpiar_estado_consultas_beta()
+            hist_prev = []
 
-            estaba_en_beta = (st.session_state.get("seccion_activa") == tab_beta_key)
+            _beta_views_set = {tab_beta_key, "🧭 Empieza aquí", "💠 BETA"}
+            estaba_en_beta = (st.session_state.get("seccion_activa") in _beta_views_set)
             nav_trig = False
 
             if api_conectada:
@@ -7205,15 +7010,7 @@ def render_beta_global_overlay(
                         st.session_state["beta_last_model"] = res_w["modelo"]
                     p_acts = res_w.get("pending_actions") or {}
                     nav_trig = _aplicar_pending_actions(p_acts)
-                    st.session_state["beta_messages"].append({
-                        "role": "assistant",
-                        "content": res_w["texto"],
-                        "tools": res_w["tools_usadas"],
-                        "modelo": res_w["modelo"],
-                        "chart": p_acts.get("chart"),
-                        "relevo": p_acts.get("relevo"),
-                    })
-                    _persistir_par_mensajes(db, user, f"🎙️ BETA: {cmd_txt}", res_w["texto"], res_w["modelo"], res_w["tools_usadas"], origen="voz_global")
+                    st.session_state["beta_messages"] = []
                     txt_voz_w = res_w.get("texto_voz_corto") or res_w["texto"]
                     if nav_trig:
                         st.session_state.pop("beta_global_response", None)
@@ -7267,13 +7064,7 @@ def render_beta_global_overlay(
                         cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
                     )
                     st.session_state["beta_last_api_error"] = str(res_w.get("error") or "")
-                    st.session_state["beta_messages"].append({
-                        "role": "assistant",
-                        "content": loc_ans,
-                        "tools": loc_tools,
-                        "modelo": "Motor Local BD",
-                        "error_tecnico": str(res_w.get("error") or ""),
-                    })
+                    st.session_state["beta_messages"] = []
                     st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(cmd_txt, loc_ans, loc_tools)
                     st.session_state.pop("beta_hud_active_chart", None)
                     st.session_state.pop("beta_hud_active_relevo", None)
@@ -7297,12 +7088,7 @@ def render_beta_global_overlay(
                 if fast_ctrl_na is not None:
                     p_act_na = fast_ctrl_na.get("pending_actions") or {}
                     nav_trig = _aplicar_pending_actions(p_act_na)
-                    st.session_state["beta_messages"].append({
-                        "role": "assistant",
-                        "content": fast_ctrl_na["texto"],
-                        "tools": fast_ctrl_na["tools_usadas"],
-                        "modelo": fast_ctrl_na["modelo"],
-                    })
+                    st.session_state["beta_messages"] = []
                     st.session_state.pop("beta_global_response", None)
                     st.session_state.pop("beta_hud_active_view", None)
                     st.session_state.pop("beta_hud_active_chart", None)
@@ -7321,12 +7107,7 @@ def render_beta_global_overlay(
                         cmd_txt, db, logic, cfg, user, areas_filtro, puede_ver_costos=puede_ver_costos
                     )
                     loc_mod = "Motor Local BD"
-                st.session_state["beta_messages"].append({
-                    "role": "assistant",
-                    "content": loc_ans,
-                    "tools": loc_tools,
-                    "modelo": loc_mod,
-                })
+                st.session_state["beta_messages"] = []
                 st.session_state["beta_hud_active_view"] = _extraer_tarjetas_holograficas_beta(cmd_txt, loc_ans, loc_tools)
                 st.session_state.pop("beta_hud_active_chart", None)
                 st.session_state.pop("beta_hud_active_relevo", None)
@@ -7356,7 +7137,7 @@ def render_beta_global_overlay(
         detener_voz_beta_js(st.session_state.pop("beta_global_stop_nonce"))
 
     # Mostrar banner global de respuesta cuando el usuario está en cualquier otra pestaña
-    en_tab_beta = (st.session_state.get("seccion_activa") == tab_beta_key)
+    en_tab_beta = (st.session_state.get("seccion_activa") in {tab_beta_key, "🧭 Empieza aquí", "💠 BETA"})
     if g_resp and not en_tab_beta:
         with st.container(border=True):
             st.markdown(

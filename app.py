@@ -964,7 +964,7 @@ if "authenticated" not in st.session_state:
 if "current_user" not in st.session_state:
     st.session_state.current_user = None
 if "seccion_activa" not in st.session_state or st.session_state.seccion_activa not in SECCIONES_MENU:
-    st.session_state.seccion_activa = "💠 BETA"
+    st.session_state.seccion_activa = "🧭 Empieza aquí"
 
 # Restaurar sesión persistente de Pantalla de Taller (?kiosk=<token>) si el navegador se recargó
 if not st.session_state.authenticated:
@@ -977,7 +977,7 @@ if not st.session_state.authenticated:
                 if _pol_k["timeout_min"] == 0 or _pol_k["accion_expiracion"] == "inicio":
                     st.session_state.current_user = _u_kiosk
                     st.session_state.authenticated = True
-                    st.session_state.seccion_activa = "💠 BETA"
+                    st.session_state.seccion_activa = "🧭 Empieza aquí"
                     st.session_state["last_human_activity_ts"] = time.time()
                     st.session_state["beta_login_greeting_pending"] = True
                     st.session_state.pop("beta_login_greeting_done_sig", None)
@@ -1077,7 +1077,7 @@ def render_auth_screen():
                             db.log_login(user_match)
                             st.session_state.current_user = user_match
                             st.session_state.authenticated = True
-                            st.session_state.seccion_activa = "💠 BETA"
+                            st.session_state.seccion_activa = "🧭 Empieza aquí"
                             st.session_state["last_human_activity_ts"] = time.time()
                             st.session_state["beta_login_greeting_pending"] = True
                             st.session_state.pop("beta_login_greeting_done_sig", None)
@@ -7390,9 +7390,9 @@ def render_dashboard():
     resumen_lbl = "📈 Resumen de KPIs y Telemetría Industrial" if iot_visible else "📈 Resumen Operativo y KPIs de Mantenimiento"
 
     # En Modo Pantalla Taller el lateral está oculto; mostramos la franja superior compacta como respaldo
-    # (excepto en 💠 BETA, donde el HUD holográfico ocupa toda la ventana e incluye su propio botón ☰ Menú)
+    # (excepto en Pantalla de Inicio / BETA, donde el HUD holográfico ocupa toda la ventana e incluye su propio botón ☰ Menú)
     _sec_actual_top = st.session_state.get("seccion_activa")
-    if st.session_state.get("modo_pantalla_taller", False) and _sec_actual_top != SECCIONES_MENU[19]:
+    if st.session_state.get("modo_pantalla_taller", False) and _sec_actual_top not in (SECCIONES_MENU[14], SECCIONES_MENU[19]):
         st.markdown(_html_compact(f"""
         <div class="ec-topbar">
             <div class="ec-topbar-brand">{brand_top_html}</div>
@@ -7410,15 +7410,15 @@ def render_dashboard():
             </div>
         </div>
         """), unsafe_allow_html=True)
-        # Botón de respaldo para volver a mostrar el menú desplegable izquierdo desde cualquier pestaña
-        if _sec_actual_top != SECCIONES_MENU[14]:
-            _tb_sp, _tb_m1, _tb_m2 = st.columns([3.8, 1.0, 1.0])
-            if _tb_m1.button("☰ Mostrar Menú", use_container_width=True, key="btn_global_show_menu_taller"):
-                st.session_state["modo_pantalla_taller"] = False
-                st.rerun()
-            if _beta_ok_usr and _tb_m2.button("💠 Volver a BETA", type="primary", use_container_width=True, key="btn_global_back_beta_taller"):
-                st.session_state.seccion_activa = SECCIONES_MENU[19]
-                st.rerun()
+        # Botón de respaldo para volver a mostrar el menú lateral o regresar a la Pantalla de Inicio (BETA)
+        _tb_sp, _tb_m1, _tb_m2 = st.columns([3.8, 1.0, 1.0])
+        if _tb_m1.button("☰ Mostrar Menú", use_container_width=True, key="btn_global_show_menu_taller"):
+            st.session_state["modo_pantalla_taller"] = False
+            st.rerun()
+        if _tb_m2.button("🏠 Pantalla de Inicio", type="primary", use_container_width=True, key="btn_global_back_beta_taller"):
+            modulo_beta.limpiar_estado_consultas_beta()
+            st.session_state.seccion_activa = SECCIONES_MENU[14]
+            st.rerun()
 
     # --- MENÚ LATERAL IZQUIERDO (LOGO + RESUMEN ARRIBA DE NAVEGACIÓN + PERFIL AL PIE) ---
     sede_activa_sb = "Todas las Sedes"
@@ -7475,6 +7475,7 @@ def render_dashboard():
                         type="primary" if es_activa else "secondary",
                         use_container_width=True
                     ):
+                        modulo_beta.limpiar_estado_consultas_beta()
                         st.session_state.seccion_activa = sec
                         st.rerun()
         # Bloque desplegable ⚙️ Configuración (debajo de Telemetría IoT y Agua): reúne BETA y Alertas por Voz
@@ -7494,30 +7495,9 @@ def render_dashboard():
         if mostrar_beta_sb or mostrar_bloque_voz_sb:
             exp_cfg_sb = st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb)
             with st.expander("⚙️ Configuración", expanded=exp_cfg_sb):
-                # 1. Todo lo relacionado a BETA (botón de acceso + escucha continua)
-                if mostrar_beta_sb:
-                    disp_beta = ETIQUETAS_MENU.get(sec_beta_sb, sec_beta_sb)
-                    if not beta_hab_sb:
-                        lbl_bloq_b = f"🔒 {disp_beta.split(' ', 1)[1] if ' ' in disp_beta else disp_beta}"
-                        st.button(
-                            lbl_bloq_b,
-                            key=f"nav_{sec_beta_sb}",
-                            type="secondary",
-                            disabled=True,
-                            help="Módulo deshabilitado por el Administrador",
-                            use_container_width=True
-                        )
-                    else:
-                        es_act_b = (st.session_state.seccion_activa == sec_beta_sb)
-                        if st.button(
-                            disp_beta,
-                            key=f"nav_{sec_beta_sb}",
-                            type="primary" if es_act_b else "secondary",
-                            use_container_width=True
-                        ):
-                            st.session_state.seccion_activa = sec_beta_sb
-                            st.rerun()
-                        modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=is_admin, mostrar_divider=False)
+                # 1. Control de escucha continua de BETA (BETA ya es la 🏠 Pantalla de Inicio)
+                if mostrar_beta_sb and beta_hab_sb:
+                    modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=is_admin, mostrar_divider=False)
 
                 if mostrar_beta_sb and mostrar_bloque_voz_sb:
                     st.divider()
@@ -7608,7 +7588,7 @@ def render_dashboard():
             st.session_state.authenticated = False
             st.session_state.current_user = None
             st.session_state["modo_pantalla_taller"] = False
-            st.session_state.seccion_activa = "💠 BETA"
+            st.session_state.seccion_activa = "🧭 Empieza aquí"
             for _bk in (
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
@@ -7669,9 +7649,10 @@ def render_dashboard():
                 (pol_ses["retorno_inicio_min"] * 60 if pol_ses["retorno_inicio_min"] > 0 else 0)
             )
             if limit_ini_sec > 0 and idle_sec >= limit_ini_sec:
-                _dest_ini_idle = SECCIONES_MENU[19] if _beta_ok_usr else "🧭 Empieza aquí"
-                en_otra_vista = (st.session_state.get("seccion_activa") != _dest_ini_idle) or modal_abierto_global
+                _dest_ini_idle = "🧭 Empieza aquí"
+                en_otra_vista = (st.session_state.get("seccion_activa") != _dest_ini_idle) or modal_abierto_global or bool(st.session_state.get("beta_hud_active_view"))
                 if en_otra_vista:
+                    modulo_beta.limpiar_estado_consultas_beta()
                     st.session_state.seccion_activa = _dest_ini_idle
                     st.session_state["modal_activos_abierto"] = False
                     st.session_state["modal_accesos_abierto"] = False
@@ -7964,11 +7945,11 @@ def render_dashboard():
                     st.rerun()
 
     _monitor_global_ot_y_alertas()
-    if tabs_perm.get(SECCIONES_MENU[19], True):
+    if tabs_perm.get(SECCIONES_MENU[19], True) or tabs_perm.get(SECCIONES_MENU[14], True):
         modulo_beta.render_beta_global_overlay(
             db, logic, cfg=cfg, user=user, is_admin=is_admin,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-            tab_beta_key=SECCIONES_MENU[19],
+            tab_beta_key=SECCIONES_MENU[14],
             allow_export_pdf=bool(w_perm.get("beta_exportar_pdf", True) and allow_export_global),
         )
     else:
@@ -11566,199 +11547,14 @@ def render_dashboard():
         )
 
     # ==========================================================
-    # PESTAÑA 15: PANTALLA DE INICIO OPERATIVA (TABLERO DE TALLER Y SUPERVISIÓN)
+    # PESTAÑA 15: PANTALLA DE INICIO (BETA — HUD HOLOGRÁFICO A PANTALLA COMPLETA)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[14]:
-        now_home = datetime.now()
-        matriz_home = db.get_matriz_solicitudes()
-        anios_home = db.get_anios_disponibles(matriz_home)
-        mes_cur_home = logic.NOMBRES_MESES[now_home.month - 1]
-        modo_taller_on = bool(st.session_state.get("modo_pantalla_taller", False))
-
-        # Barra superior de Pantalla de Inicio (título en una sola línea + barra de filtros y Modo Taller)
-        st.markdown(
-            '<h2 class="ec-home-title" style="margin:2px 0 4px 0; font-size:clamp(1.22rem, 1.9vw, 1.62rem); '
-            'font-weight:800; color:#0f172a; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">'
-            '🏠 Pantalla de Inicio — Panel Operativo del Taller</h2>',
-            unsafe_allow_html=True,
+        modulo_beta.render_beta_tab(
+            db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
+            user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            w_perm=w_perm,
         )
-        h_top1, h_top2, h_top3, h_top4 = st.columns([2.35, 0.75, 0.9, 1.1], vertical_alignment="bottom")
-        with h_top1:
-            st.caption(
-                f"Estado en tiempo real de planta • Actualizado: **{now_home.strftime('%d/%m/%Y %I:%M %p')}** "
-                + ("• 📺 **Modo Pantalla Taller activo**" if modo_taller_on else "")
-            )
-        anio_home = h_top2.selectbox("Año", anios_home, index=_idx_anio_actual(anios_home), key="home_anio_sel")
-        mes_home = h_top3.selectbox(
-            "Mes KPIs",
-            logic.NOMBRES_MESES,
-            index=logic.NOMBRES_MESES.index(mes_cur_home) if mes_cur_home in logic.NOMBRES_MESES else 0,
-            key="home_mes_sel",
-        )
-        lbl_btn_taller = "☰ Mostrar Menú" if modo_taller_on else "📺 Modo Taller"
-        hlp_btn_taller = (
-            "Mostrar nuevamente la barra lateral de navegación"
-            if modo_taller_on else
-            "Ocultar barra lateral y ampliar indicadores para pantalla del taller"
-        )
-        if h_top4.button(lbl_btn_taller, type="primary" if not modo_taller_on else "secondary", use_container_width=True, key="btn_toggle_modo_taller", help=hlp_btn_taller):
-            st.session_state["modo_pantalla_taller"] = not modo_taller_on
-            st.rerun()
-
-        mes_corto_h = mes_home[:3]
-        areas_sede_home = set(db.get_areas_de_sede(sede_activa_sb, cfg)) if multi_sede_activo else None
-
-        ver_h_beta = w_perm.get("home_beta_strip", True)
-        ver_h_fich = w_perm.get("home_fichaje", True)
-        ver_h_kv = w_perm.get("home_kpis_vivo", True)
-        ver_h_kp = w_perm.get("home_kpis_pmp", True)
-        ver_h_urg = w_perm.get("home_urgentes", True)
-        ver_h_ots = w_perm.get("home_ots_tecnico", True)
-        ver_h_esc = w_perm.get("home_escalamiento", True)
-        ver_h_p7 = w_perm.get("home_prox_7d", True)
-        ver_h_guia = w_perm.get("home_guia", True)
-
-        if not any([ver_h_beta, ver_h_fich, ver_h_kv, ver_h_kp, ver_h_urg, ver_h_ots, ver_h_esc, ver_h_p7, ver_h_guia]):
-            st.info("🔒 Todas las secciones de esta pestaña fueron ocultadas por el Administrador.")
-
-        # Franja interactiva rápida de BETA en Pantalla de Inicio (si está habilitada para este departamento)
-        if ver_h_beta and tabs_perm.get(SECCIONES_MENU[19], True):
-            modulo_beta.render_beta_home_strip(
-                db, logic, cfg=cfg, user=user,
-                areas_filtro=areas_sede_home,
-                tab_beta_key=SECCIONES_MENU[19],
-            )
-
-        # Cuadro compacto de Fichaje de Taller (RFID USB + PIN) — visible únicamente en sesiones autorizadas
-        if ver_h_fich:
-            modulo_asistencia_extras.render_widget_fichaje_taller(
-                db_module=db,
-                user=user,
-                cfg=cfg,
-                is_admin=is_admin,
-                modo_taller_on=modo_taller_on,
-            )
-
-        # --- FILA 1A: 4 TARJETAS OPERATIVAS EN VIVO ---
-        if ver_h_kv:
-            abiertos_home = db.get_tickets("Abierto")
-            if areas_sede_home is not None:
-                abiertos_home = [t for t in abiertos_home if t.get("area") in areas_sede_home]
-
-            alertas_act_home = db.get_alertas_automaticas_live(solo_activas=True, limite=150)
-            prox_7d_home = db.get_proximos_mantenimientos_semana(dias=7)
-            if areas_sede_home is not None:
-                prox_7d_home = [p for p in prox_7d_home if p.get("Área") in areas_sede_home]
-
-            reps_inv_home = db.get_repuestos_inventario()
-            reps_bajos_home = [r for r in reps_inv_home if r["stock_actual"] <= r["stock_minimo"]]
-            try:
-                herr_inv_home = db.get_herramientas_inventario()
-                herr_uso_home = sum(1 for h in herr_inv_home if h.get("estado") == "En Uso")
-            except Exception:
-                herr_uso_home = 0
-
-            hk1, hk2, hk3, hk4 = st.columns(4)
-            hk1.metric("🎫 OTs Abiertas", len(abiertos_home), "Pendientes de cierre")
-            hk2.metric("🚨 Alarmas Activas", len(alertas_act_home), "En Centro de Alarmas")
-            hk3.metric("📅 PMs Próx. 7 Días", len(prox_7d_home), f"Agenda {mes_corto_h} {anio_home}")
-            hk4.metric("📦 Stock Bajo / Taller", f"{len(reps_bajos_home)} rep.", f"{herr_uso_home} herramienta(s) en uso")
-
-        # --- FILA 1B: 4 TARJETAS DE CUMPLIMIENTO PREVENTIVO DEL MES ---
-        if ver_h_kp:
-            items_plan_h = db.get_plan_items(anio_home, mes=mes_home)
-            if areas_sede_home is not None:
-                items_plan_h = [it for it in items_plan_h if it.get("area") in areas_sede_home]
-            items_mat_h = matriz_home.get(anio_home, {}).get(mes_home, [])
-            if areas_sede_home is not None:
-                items_mat_h = [x for x in items_mat_h if x.get("area") in areas_sede_home]
-
-            tot_pp_h = len(items_plan_h)
-            tot_pr_h = sum(x.get("prevRealizados", 0) for x in items_mat_h)
-            tot_cr_h = sum(x.get("corrRealizados", 0) for x in items_mat_h)
-            pct_mes_h = round((tot_pr_h / tot_pp_h) * 100, 1) if tot_pp_h > 0 else 0.0
-
-            pk1, pk2, pk3, pk4 = st.columns(4)
-            pk1.metric("Prev. Programados", tot_pp_h, f"{mes_corto_h} {anio_home}")
-            pk2.metric("Preventivos Realizados", tot_pr_h, f"{mes_corto_h} {anio_home}")
-            pk3.metric("Correctivos Realizados", tot_cr_h, f"{mes_corto_h} {anio_home}")
-            pk4.metric("Cumplimiento del Mes", f"{pct_mes_h}%", "PMP Mensual")
-
-        # --- FILA 2: SOLICITUDES MÁS URGENTES + OTs SIN CERRAR POR TÉCNICO (ANCHO COMPLETO, UNO DEBAJO DEL OTRO) ---
-        if ver_h_urg:
-            _render_bloque_solicitudes_urgentes(
-                anio=anio_home, mes="Todos", can_reassign=False, key_prefix="home_urg"
-            )
-        if ver_h_ots:
-            with st.container(border=True):
-                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                ots_home_data = db.get_ots_abiertas_por_tecnico(anio=anio_home, mes="Todos")
-                df_ots_home = pd.DataFrame(ots_home_data) if ots_home_data else pd.DataFrame()
-                if not df_ots_home.empty and df_ots_home["Total Sin Cerrar"].sum() > 0:
-                    fig_ots_home = charts.plot_ots_abiertas_por_tecnico(
-                        df_ots_home,
-                        titulo=f"📌 OTs sin Cerrar por Técnico (Todos {anio_home})"
-                    )
-                    if fig_ots_home is not None:
-                        fig_ots_home.update_layout(
-                            title=dict(y=0.96, yanchor="top"),
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0),
-                            margin=dict(t=64, b=36, l=20, r=95),
-                        )
-                        st.plotly_chart(fig_ots_home, use_container_width=True)
-                else:
-                    st.markdown(f"**📌 OTs sin Cerrar por Técnico (Todos {anio_home})**")
-                    st.success(f"🎉 Sin OTs abiertas ni PMs pendientes en **{anio_home}**.")
-
-        # --- FILA 3: ESCALAMIENTO AUTOMÁTICO MTTR ---
-        if ver_h_esc:
-            meta_g_home = db.get_meta_mttr("GLOBAL")
-            escalados_home = db.detectar_escalamientos_mttr(horas_limite=meta_g_home)
-            if areas_sede_home is not None:
-                escalados_home = [e for e in escalados_home if e.get("area") in areas_sede_home]
-
-            with st.container(border=True):
-                st.markdown('<div class="ec-card-marker"></div>', unsafe_allow_html=True)
-                st.markdown(f"### ⏱️ Escalamiento Automático MTTR (Tickets Abiertos > {meta_g_home} hrs)")
-                if escalados_home:
-                    st.error(f"⚠️ **{len(escalados_home)} ticket(s) abierto(s)** superan la Meta MTTR global de **{meta_g_home} hrs**:")
-                    df_esc_home = pd.DataFrame(escalados_home)
-                    df_esc_home.columns = ["Código", "Área", "Equipo", "Tipo", "Horas Abierto", "Límite (h)", "Solicitante"]
-                    _render_tabla_industrial(df_esc_home, center_cols=["Código", "Tipo", "Horas Abierto", "Límite (h)"], max_height=240)
-                    if is_admin:
-                        notif_cfg_h = cfg.get("notificaciones_cfg") or {}
-                        txt_esc_h = "🚨 ESCALAMIENTO MTTR — Tickets vencidos:\n" + "\n".join(
-                            f"• {e['codigo']} ({e['area']} - {e['equipo']}): {e['horas_abierto']}h abierto (meta {e['limite_hrs']}h)"
-                            for e in escalados_home
-                        )
-                        eh1, eh2 = st.columns(2)
-                        eh1.link_button("💬 Escalar por WhatsApp", f"https://wa.me/?text={urllib.parse.quote(txt_esc_h)}", use_container_width=True)
-                        if eh2.button("📧 Escalar a Supervisión (SMTP)", use_container_width=True, key="btn_esc_smtp_home_tab"):
-                            ok_eh, msg_eh = db.enviar_correo_smtp(
-                                notif_cfg_h, notif_cfg_h.get("correo_supervision", ""),
-                                f"ESCALAMIENTO MTTR ({len(escalados_home)} tickets vencidos)", txt_esc_h
-                            )
-                            if ok_eh:
-                                st.success(msg_eh)
-                            else:
-                                st.error(msg_eh)
-                else:
-                    st.success(f"✅ Ningún ticket abierto supera actualmente la Meta MTTR de **{meta_g_home} hrs**.")
-
-        # --- FILA 4: PRÓXIMOS MANTENIMIENTOS — SIGUIENTES 7 DÍAS ---
-        if ver_h_p7:
-            _render_bloque_proximos_7_dias()
-
-        # --- FILA 5: GUÍA RÁPIDA COLAPSADA AL FINAL ---
-        if ver_h_guia:
-            with st.expander("📖 Guía rápida del portal por rol", expanded=False):
-                try:
-                    modulo_guia_herramientas.render_empieza_aqui_tab(
-                        db, logic, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
-                        tabs_perm=tabs_perm, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-                    )
-                except Exception:
-                    st.caption("Usa el menú lateral para registrar solicitudes, ejecutar inspecciones digitales, consultar el plan preventivo o revisar alarmas activas.")
 
     # ==========================================================
     # PESTAÑA 16: CONTROL DE HERRAMIENTAS E INSTRUMENTOS
