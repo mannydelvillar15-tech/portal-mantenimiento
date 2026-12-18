@@ -7481,7 +7481,7 @@ def _render_bloque_salud_plan_vencimiento(items, titulo_scope):
         """), unsafe_allow_html=True)
 
 
-def _render_bloque_proximos_7_dias():
+def _render_bloque_proximos_7_dias(max_height=310):
     """Bloque 4: Próximos mantenimientos de la siguiente semana (7 días)."""
     prox = db.get_proximos_mantenimientos_semana(dias=7)
     with st.container(border=True):
@@ -7489,12 +7489,12 @@ def _render_bloque_proximos_7_dias():
         st.markdown(f"**📆 Próximos Mantenimientos — Siguientes 7 Días ({len(prox)} programados)**")
         if prox:
             df_px = pd.DataFrame(prox)[["Fecha", "Horario", "Equipo", "Área", "Actividad", "Técnico", "Estado"]]
-            _render_tabla_industrial(df_px, center_cols=["Fecha", "Horario", "Actividad", "Estado"], max_height=310)
+            _render_tabla_industrial(df_px, center_cols=["Fecha", "Horario", "Actividad", "Estado"], max_height=max_height)
         else:
             st.info("No hay mantenimientos preventivos agendados para los próximos 7 días. Puedes agendar fechas desde el Autoprogramador.")
 
 
-def _render_bloque_solicitudes_urgentes(anio=None, mes=None, can_reassign=False, key_prefix="urg"):
+def _render_bloque_solicitudes_urgentes(anio=None, mes=None, can_reassign=False, key_prefix="urg", max_height=310):
     """Bloque 1: Solicitudes más urgentes (activo, técnico, prioridad, estado) + reasignación 1 clic."""
     urgs = db.get_solicitudes_urgentes(limite=12, anio=anio, mes=mes)
     prio_icon = {"Crítica": "🔴 Crítica", "Alta": "🟠 Alta", "Media": "🟡 Media", "Baja": "🟢 Baja"}
@@ -7513,7 +7513,7 @@ def _render_bloque_solicitudes_urgentes(anio=None, mes=None, can_reassign=False,
                 }
                 for u in urgs
             ])
-            _render_tabla_industrial(df_u, center_cols=["Código", "Prioridad", "Estado", "Abierto (h)"], max_height=310)
+            _render_tabla_industrial(df_u, center_cols=["Código", "Prioridad", "Estado", "Abierto (h)"], max_height=max_height)
 
             if can_reassign:
                 tecs_act_u = [t["nombre"] for t in db.get_tecnicos_planta(solo_activos=True)]
@@ -10814,20 +10814,13 @@ def render_dashboard():
 
         if ver_r_urg or ver_r_p7:
             st.divider()
-            if ver_r_urg and ver_r_p7:
-                res_b1, res_b2 = st.columns([1.05, 1.15])
-                with res_b1:
-                    _render_bloque_solicitudes_urgentes(
-                        anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
-                    )
-                with res_b2:
-                    _render_bloque_proximos_7_dias()
-            elif ver_r_urg:
+            # Ancho completo, uno debajo del otro, para visualizar todos los campos y la tabla completa
+            if ver_r_urg:
                 _render_bloque_solicitudes_urgentes(
-                    anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg"
+                    anio=anio_res, mes=mes_res, can_reassign=False, key_prefix="res_urg", max_height=560
                 )
-            else:
-                _render_bloque_proximos_7_dias()
+            if ver_r_p7:
+                _render_bloque_proximos_7_dias(max_height=560)
 
     # ==========================================================
     # PESTAÑA 7: MONITORIZACIÓN EN TIEMPO REAL (BALIZA UNIVERSAL REV. 2.1 — DINÁMICA)
