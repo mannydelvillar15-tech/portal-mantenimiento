@@ -13514,20 +13514,35 @@ def usuario_autorizado_login_beta(user_or_username, cfg=None, jcfg=None):
     if role_u == "superadmin":
         return True
 
-    # Validar permiso de BETA en Control de Módulos (permisos_portal)
+    # Validar permiso efectivo de BETA en Control de Módulos (override individual > gerencial/admin_interno > depto.)
     perm_raw = cfg.get("permisos_portal") if isinstance(cfg, dict) else {}
     tabs_raw = (perm_raw or {}).get("tabs") if isinstance(perm_raw, dict) else {}
-    grp_u = "mantenimiento" if str(u_obj.get("departamento") or "").strip().lower() == "mantenimiento" else "otros"
+    overrides = (perm_raw or {}).get("usuarios_override") if isinstance(perm_raw, dict) else {}
+    ov_u = overrides.get(uname_l) if isinstance(overrides, dict) else None
+
+    if isinstance(ov_u, dict) and ov_u.get("modo") == "custom":
+        ov_tabs = ov_u.get("tabs") if isinstance(ov_u.get("tabs"), dict) else {}
+        return bool(ov_tabs.get("💠 BETA", True))
+
+    if isinstance(ov_u, dict) and ov_u.get("modo") == "gerencial":
+        perfil_u = "gerencial"
+    elif role_u == "admin_interno":
+        perfil_u = "admin_interno"
+    else:
+        perfil_u = "mantenimiento" if str(u_obj.get("departamento") or "").strip().lower() == "mantenimiento" else "otros"
+
     if isinstance(tabs_raw, dict) and "💠 BETA" in tabs_raw:
         tab_beta = tabs_raw.get("💠 BETA")
         if isinstance(tab_beta, dict):
-            if not bool(tab_beta.get(grp_u, True)):
-                return False
-        elif tab_beta is False:
-            return False
+            if perfil_u in tab_beta:
+                return bool(tab_beta.get(perfil_u, True))
+            if perfil_u in ("admin_interno", "gerencial"):
+                return True
+            return bool(tab_beta.get(perfil_u, True))
+        return bool(tab_beta)
 
-    # Validar permiso de departamento dentro de beta_cfg
-    if role_u == "admin_interno":
+    # Respaldo retrocompatible si aún no existe configuración de tabs
+    if perfil_u in ("admin_interno", "gerencial"):
         return True
     deptos_hab = jc.get("deptos_habilitados") or ["TODOS"]
     if "TODOS" in deptos_hab:

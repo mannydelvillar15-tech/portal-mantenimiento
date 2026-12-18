@@ -806,33 +806,113 @@ def get_user_role(user):
     return r if r in ("superadmin", "admin_interno", "usuario") else "usuario"
 
 
+PERFILES_ACCESO_KEYS = ("mantenimiento", "otros", "admin_interno", "gerencial")
+PERFILES_ACCESO_SHORT = {
+    "mantenimiento": "🔧 Mant.",
+    "otros": "🏢 Demás",
+    "admin_interno": "👔 Admin Int.",
+    "gerencial": "🏛️ Gerencial",
+}
+PERFILES_ACCESO_LONG = {
+    "mantenimiento": "🔧 Mantenimiento (Operativo)",
+    "otros": "🏢 Demás deptos. (Operativo)",
+    "admin_interno": "👔 Admin Interno",
+    "gerencial": "🏛️ Nivel Gerencial",
+}
+
+
 def get_grupo_departamento(user):
-    """Clasifica al usuario en las dos condiciones de visibilidad: 'mantenimiento' o 'otros'."""
+    """Clasifica al usuario operativo por departamento: 'mantenimiento' o 'otros'."""
     dept = (user.get("departamento") or "").strip().lower() if user else ""
     return "mantenimiento" if dept == "mantenimiento" else "otros"
 
 
-def _norm_par_dept(val, default=True, default_otros=None):
-    """Normaliza un permiso (booleano heredado o dict) a {'mantenimiento': bool, 'otros': bool}."""
-    def_o = default if default_otros is None else bool(default_otros)
+def _norm_par_dept(
+    val,
+    default=True,
+    default_otros=None,
+    default_admin_interno=None,
+    default_gerencial=None,
+):
+    """Normaliza un permiso (booleano heredado o dict) a los 4 perfiles base de acceso."""
+    def_m = bool(default)
+    def_o = def_m if default_otros is None else bool(default_otros)
+    def_ai = def_m if default_admin_interno is None else bool(default_admin_interno)
+    def_g = def_m if default_gerencial is None else bool(default_gerencial)
     if isinstance(val, dict):
         return {
-            "mantenimiento": bool(val.get("mantenimiento", default)),
+            "mantenimiento": bool(val.get("mantenimiento", def_m)),
             "otros": bool(val.get("otros", def_o)),
+            "admin_interno": bool(val.get("admin_interno", def_ai)),
+            "gerencial": bool(val.get("gerencial", def_g)),
         }
     if val is None:
-        return {"mantenimiento": bool(default), "otros": bool(def_o)}
+        return {
+            "mantenimiento": def_m,
+            "otros": def_o,
+            "admin_interno": def_ai,
+            "gerencial": def_g,
+        }
     b = bool(val)
-    return {"mantenimiento": b, "otros": b}
+    return {
+        "mantenimiento": b,
+        "otros": b,
+        "admin_interno": b,
+        "gerencial": b,
+    }
+
+
+def _normalizar_usuarios_override(raw_ov, tabs_base, widgets_base, exp_base):
+    """Normaliza excepciones individuales de acceso por usuario (gerencial o custom)."""
+    out = {}
+    if not isinstance(raw_ov, dict):
+        return out
+    for u_k, entry in raw_ov.items():
+        u_clean = str(u_k or "").strip().lower()
+        if not u_clean or u_clean == "admin" or not isinstance(entry, dict):
+            continue
+        modo_u = str(entry.get("modo") or "auto").strip().lower()
+        if modo_u == "gerencial":
+            out[u_clean] = {"modo": "gerencial"}
+        elif modo_u == "custom":
+            raw_t = entry.get("tabs") if isinstance(entry.get("tabs"), dict) else {}
+            raw_w = entry.get("widgets") if isinstance(entry.get("widgets"), dict) else {}
+            allow_e = bool(entry.get("permitir_exportaciones", exp_base.get("gerencial", True)))
+            t_map = {}
+            for sec in SECCIONES_MENU:
+                if sec == "🔊 Alertas por Voz":
+                    t_map[sec] = False
+                else:
+                    t_map[sec] = bool(raw_t.get(sec, tabs_base[sec]["gerencial"]))
+            if not any(t_map.values()):
+                t_map[SECCIONES_MENU[0]] = True
+            w_map = {}
+            for _, items_w in WIDGETS_POR_PESTANA:
+                for wk, _ in items_w:
+                    val_w = bool(raw_w.get(wk, widgets_base[wk]["gerencial"]))
+                    if wk in EXPORT_WIDGET_KEYS and not allow_e:
+                        val_w = False
+                    w_map[wk] = val_w
+            out[u_clean] = {
+                "modo": "custom",
+                "permitir_exportaciones": allow_e,
+                "tabs": t_map,
+                "widgets": w_map,
+            }
+    return out
 
 
 def get_permisos_portal(cfg=None):
     """
     Retorna los permisos normalizados de pestañas, secciones y exportaciones configurados por el Administrador Principal,
-    diferenciando las 2 condiciones de audiencia:
-      - 'mantenimiento': usuarios del departamento Mantenimiento
-      - 'otros': usuarios de los demás departamentos (Producción, Calidad, Almacén, etc.)
-    Compatible con configuraciones previas. Las exportaciones vienen desactivadas por defecto para 'otros'.
+    diferenciando 4 perfiles base + excepciones individuales por usuario:
+      - 'mantenimiento': personal operativo de Mantenimiento (técnicos)
+      - 'otros': personal operativo de los demás departamentos (Producción, Calidad, Almacén, etc.)
+      - 'admin_interno': Administradores Internos de planta (independientes de técnicos/operarios)
+      - 'gerencial': usuarios con Nivel Gerencial de cualquier departamento (sin rol de administrador)
+      - 'usuarios_override': asignación a Nivel Gerencial o permisos a la medida por cuenta individual
+    Nota: ⚙️ Configuración (Alertas por Voz, parámetros globales de BETA, Balizas, Perfiles, Logo, Limpieza y
+    Control de Módulos) permanecen siempre exclusivos del 👑 Administrador Principal (@admin).
     """
     if cfg is None:
         cfg = db.get_config()
@@ -840,24 +920,49 @@ def get_permisos_portal(cfg=None):
     raw_tabs = raw.get("tabs") or {}
     raw_widgets = raw.get("widgets") or {}
 
-    tabs = {sec: _norm_par_dept(raw_tabs.get(sec, True), True) for sec in SECCIONES_MENU}
-    for grp in ("mantenimiento", "otros"):
+    tabs = {}
+    for sec in SECCIONES_MENU:
+        if sec == "🔊 Alertas por Voz":
+            tabs[sec] = {k: False for k in PERFILES_ACCESO_KEYS}
+        else:
+            tabs[sec] = _norm_par_dept(
+                raw_tabs.get(sec, True),
+                default=True,
+                default_otros=True,
+                default_admin_interno=True,
+                default_gerencial=True,
+            )
+    for grp in PERFILES_ACCESO_KEYS:
         if not any(tabs[sec][grp] for sec in SECCIONES_MENU):
             tabs[SECCIONES_MENU[0]][grp] = True
 
     permitir_exportaciones = _norm_par_dept(
-        raw.get("permitir_exportaciones"), default=True, default_otros=False
+        raw.get("permitir_exportaciones"),
+        default=True,
+        default_otros=False,
+        default_admin_interno=True,
+        default_gerencial=True,
     )
 
     widgets = {}
     for _, items_w in WIDGETS_POR_PESTANA:
         for wk, _ in items_w:
             def_o = False if wk in EXPORT_WIDGET_KEYS else True
-            widgets[wk] = _norm_par_dept(raw_widgets.get(wk), default=True, default_otros=def_o)
+            widgets[wk] = _norm_par_dept(
+                raw_widgets.get(wk),
+                default=True,
+                default_otros=def_o,
+                default_admin_interno=True,
+                default_gerencial=True,
+            )
 
     modo = raw.get("modo_bloqueo", "ocultar")
     if modo not in ("ocultar", "bloquear"):
         modo = "ocultar"
+
+    usuarios_override = _normalizar_usuarios_override(
+        raw.get("usuarios_override"), tabs, widgets, permitir_exportaciones
+    )
 
     return {
         "modo_bloqueo": modo,
@@ -870,32 +975,61 @@ def get_permisos_portal(cfg=None):
         "permitir_exportaciones": permitir_exportaciones,
         "tabs": tabs,
         "widgets": widgets,
+        "usuarios_override": usuarios_override,
     }
 
 
 def resolver_permisos_usuario(permisos, user):
     """
     Resuelve los mapas planos de pestañas y widgets aplicables al usuario actual.
-    El Administrador Principal (superadmin) no pertenece a ningún departamento y
-    siempre dispone de todos los permisos sin bloqueos; las restricciones aplican a
-    Mantenimiento, Demás departamentos y Administradores Internos de planta.
+    Orden de prioridad:
+      1. 👑 Administrador Principal ('superadmin'): acceso total sin bloqueos.
+      2. 🎛️ Permiso personalizado individual ('custom') o 🏛️ Nivel Gerencial asignado al usuario.
+      3. 👔 Rol Administrador Interno ('admin_interno'): usa su propio perfil independiente de los técnicos.
+      4. Perfil operativo por departamento: 'mantenimiento' u 'otros'.
+    En todos los perfiles distintos de superadmin, ⚙️ Configuración / Alertas por Voz permanece bloqueado.
     """
-    if get_user_role(user) == "superadmin":
+    role_u = get_user_role(user)
+    if role_u == "superadmin":
         tabs_u = {sec: True for sec in SECCIONES_MENU}
         widgets_u = {wk: True for wk in permisos["widgets"]}
         widgets_u["_allow_export_global"] = True
         return "superadmin", tabs_u, widgets_u
 
-    grp = get_grupo_departamento(user)
-    tabs_u = {sec: bool(permisos["tabs"][sec][grp]) for sec in SECCIONES_MENU}
+    uname_l = str((user or {}).get("username") or "").strip().lower()
+    ov_u = (permisos.get("usuarios_override") or {}).get(uname_l)
+
+    if isinstance(ov_u, dict) and ov_u.get("modo") == "custom":
+        tabs_u = {sec: bool(ov_u["tabs"].get(sec, False)) for sec in SECCIONES_MENU}
+        tabs_u["🔊 Alertas por Voz"] = False
+        if not any(tabs_u.values()):
+            tabs_u[SECCIONES_MENU[0]] = True
+        allow_exp_global = bool(ov_u.get("permitir_exportaciones", False))
+        widgets_u = {}
+        for wk in permisos["widgets"]:
+            val_w = bool(ov_u["widgets"].get(wk, True))
+            if wk in EXPORT_WIDGET_KEYS and not allow_exp_global:
+                val_w = False
+            widgets_u[wk] = val_w
+        widgets_u["_allow_export_global"] = allow_exp_global
+        return "custom", tabs_u, widgets_u
+
+    if isinstance(ov_u, dict) and ov_u.get("modo") == "gerencial":
+        grp = "gerencial"
+    elif role_u == "admin_interno":
+        grp = "admin_interno"
+    else:
+        grp = get_grupo_departamento(user)
+
+    tabs_u = {sec: bool(permisos["tabs"][sec].get(grp, True)) for sec in SECCIONES_MENU}
     # ⚙️ Configuración (Alertas por Voz y controles globales de BETA) es exclusiva del Administrador Principal
     tabs_u["🔊 Alertas por Voz"] = False
     if not any(tabs_u.values()):
         tabs_u[SECCIONES_MENU[0]] = True
-    allow_exp_global = bool((permisos.get("permitir_exportaciones") or {}).get(grp, grp == "mantenimiento"))
+    allow_exp_global = bool((permisos.get("permitir_exportaciones") or {}).get(grp, grp != "otros"))
     widgets_u = {}
     for wk, par_w in permisos["widgets"].items():
-        val_w = bool(par_w[grp])
+        val_w = bool(par_w.get(grp, True))
         if wk in EXPORT_WIDGET_KEYS and not allow_exp_global:
             val_w = False
         widgets_u[wk] = val_w
@@ -941,9 +1075,15 @@ def _bloquear_download_buttons_si(bloquear: bool):
 
 
 def _iot_habilitado_global(permisos):
-    """True si Monitorización en Vivo está habilitada para al menos un grupo de departamentos."""
-    mon_cfg = permisos["tabs"].get(SECCIONES_MENU[6], {"mantenimiento": True, "otros": True})
-    return bool(mon_cfg.get("mantenimiento", True) or mon_cfg.get("otros", True))
+    """True si Monitorización en Vivo está habilitada para al menos un perfil o usuario."""
+    mon_cfg = permisos["tabs"].get(SECCIONES_MENU[6], {})
+    if any(bool(mon_cfg.get(k, True)) for k in PERFILES_ACCESO_KEYS):
+        return True
+    for ov in (permisos.get("usuarios_override") or {}).values():
+        if isinstance(ov, dict) and ov.get("modo") == "custom":
+            if bool((ov.get("tabs") or {}).get(SECCIONES_MENU[6], False)):
+                return True
+    return False
 
 
 def _iot_visible_en_portal(permisos, user=None):
@@ -951,9 +1091,8 @@ def _iot_visible_en_portal(permisos, user=None):
     if user is not None:
         if get_user_role(user) == "superadmin":
             return True
-        grp = get_grupo_departamento(user)
-        mon_user = bool(permisos["tabs"].get(SECCIONES_MENU[6], {}).get(grp, True))
-        if mon_user:
+        _, tabs_u, _ = resolver_permisos_usuario(permisos, user)
+        if bool(tabs_u.get(SECCIONES_MENU[6], True)):
             return True
         return not permisos.get("ocultar_iot_en_maestros", True)
     if _iot_habilitado_global(permisos):
@@ -2901,7 +3040,7 @@ def modal_gestion_activos():
 
 
 def _ensure_mod_draft(cfg=None):
-    """Garantiza que st.session_state['mod_draft'] exista y contenga todas las claves válidas."""
+    """Garantiza que st.session_state['mod_draft'] exista con los 4 perfiles base completos."""
     draft = st.session_state.get("mod_draft")
     if not isinstance(draft, dict):
         perm_cur = get_permisos_portal(cfg)
@@ -2914,20 +3053,20 @@ def _ensure_mod_draft(cfg=None):
             "habilitar_ec_diff": bool(perm_cur["habilitar_ec_diff"]),
             "habilitar_control_sede": bool(perm_cur["habilitar_control_sede"]),
             "permitir_exportaciones": {
-                "mantenimiento": bool(perm_cur["permitir_exportaciones"]["mantenimiento"]),
-                "otros": bool(perm_cur["permitir_exportaciones"]["otros"]),
+                k: bool(perm_cur["permitir_exportaciones"].get(k, k != "otros"))
+                for k in PERFILES_ACCESO_KEYS
             },
             "tabs": {
                 sec_n: {
-                    "mantenimiento": bool(perm_cur["tabs"][sec_n]["mantenimiento"]),
-                    "otros": bool(perm_cur["tabs"][sec_n]["otros"]),
+                    k: (False if sec_n == "🔊 Alertas por Voz" else bool(perm_cur["tabs"][sec_n].get(k, True)))
+                    for k in PERFILES_ACCESO_KEYS
                 }
                 for sec_n in SECCIONES_MENU
             },
             "widgets": {
                 wk: {
-                    "mantenimiento": bool(perm_cur["widgets"][wk]["mantenimiento"]),
-                    "otros": bool(perm_cur["widgets"][wk]["otros"]),
+                    k: bool(perm_cur["widgets"][wk].get(k, False if (wk in EXPORT_WIDGET_KEYS and k == "otros") else True))
+                    for k in PERFILES_ACCESO_KEYS
                 }
                 for _, items_w in WIDGETS_POR_PESTANA
                 for wk, _ in items_w
@@ -2943,17 +3082,26 @@ def _ensure_mod_draft(cfg=None):
     draft.setdefault("habilitar_ec_diff", True)
     draft.setdefault("habilitar_control_sede", False)
     if not isinstance(draft.get("permitir_exportaciones"), dict):
-        draft["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+        draft["permitir_exportaciones"] = {k: (k != "otros") for k in PERFILES_ACCESO_KEYS}
+    else:
+        for k in PERFILES_ACCESO_KEYS:
+            draft["permitir_exportaciones"].setdefault(k, k != "otros")
     if not isinstance(draft.get("tabs"), dict):
         draft["tabs"] = {}
     if not isinstance(draft.get("widgets"), dict):
         draft["widgets"] = {}
     for sec_n in SECCIONES_MENU:
-        draft["tabs"].setdefault(sec_n, {"mantenimiento": True, "otros": True})
+        cur_t = draft["tabs"].setdefault(sec_n, {})
+        for k in PERFILES_ACCESO_KEYS:
+            if sec_n == "🔊 Alertas por Voz":
+                cur_t[k] = False
+            else:
+                cur_t.setdefault(k, True)
     for _, items_w in WIDGETS_POR_PESTANA:
         for wk, _ in items_w:
-            def_o_w = False if wk in EXPORT_WIDGET_KEYS else True
-            draft["widgets"].setdefault(wk, {"mantenimiento": True, "otros": def_o_w})
+            cur_w = draft["widgets"].setdefault(wk, {})
+            for k in PERFILES_ACCESO_KEYS:
+                cur_w.setdefault(k, False if (wk in EXPORT_WIDGET_KEYS and k == "otros") else True)
     return draft
 
 
@@ -2977,8 +3125,10 @@ def _cb_mod_tab(sec_key, grp_key, wkey):
         return
     if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
         return
+    if sec_key == "🔊 Alertas por Voz":
+        return
     draft = _ensure_mod_draft()
-    draft["tabs"].setdefault(sec_key, {"mantenimiento": True, "otros": True})
+    draft["tabs"].setdefault(sec_key, {k: True for k in PERFILES_ACCESO_KEYS})
     draft["tabs"][sec_key][grp_key] = bool(st.session_state.get(wkey, True))
     st.session_state["admin_modal_open_sec"] = "modulos"
 
@@ -2993,7 +3143,7 @@ def _cb_mod_exp_glb(grp_key, wkey):
     draft["permitir_exportaciones"][grp_key] = val_e
     if not val_e:
         for ek in EXPORT_WIDGET_KEYS:
-            draft["widgets"].setdefault(ek, {"mantenimiento": True, "otros": False})
+            draft["widgets"].setdefault(ek, {k: (k != "otros") for k in PERFILES_ACCESO_KEYS})
             draft["widgets"][ek][grp_key] = False
     st.session_state["mod_draft_rev"] = int(st.session_state.get("mod_draft_rev", 0)) + 1
     st.session_state["admin_modal_open_sec"] = "modulos"
@@ -3005,8 +3155,7 @@ def _cb_mod_widget(wk_key, grp_key, wkey):
     if not st.session_state.get("modal_accesos_abierto", False) and "mod_draft" not in st.session_state:
         return
     draft = _ensure_mod_draft()
-    def_o_w = False if wk_key in EXPORT_WIDGET_KEYS else True
-    draft["widgets"].setdefault(wk_key, {"mantenimiento": True, "otros": def_o_w})
+    draft["widgets"].setdefault(wk_key, {k: (False if (wk_key in EXPORT_WIDGET_KEYS and k == "otros") else True) for k in PERFILES_ACCESO_KEYS})
     draft["widgets"][wk_key][grp_key] = bool(st.session_state.get(wkey, False))
     st.session_state["admin_modal_open_sec"] = "modulos"
 
@@ -3021,15 +3170,82 @@ def _cb_mod_fine_sel(wkey):
     st.session_state["admin_modal_open_sec"] = "modulos"
 
 
+def _ensure_user_ov_draft(u_obj, permisos_cur):
+    """Inicializa o retorna el borrador de permisos personalizados para un usuario específico."""
+    uname_l = str(u_obj["username"]).strip().lower()
+    st_key = f"uov_draft_{uname_l}"
+    draft = st.session_state.get(st_key)
+    if not isinstance(draft, dict):
+        ov_exist = (permisos_cur.get("usuarios_override") or {}).get(uname_l)
+        role_u = get_user_role(u_obj)
+        base_grp = "admin_interno" if role_u == "admin_interno" else get_grupo_departamento(u_obj)
+        if isinstance(ov_exist, dict) and ov_exist.get("modo") == "custom":
+            draft = {
+                "modo": "custom",
+                "permitir_exportaciones": bool(ov_exist.get("permitir_exportaciones", False)),
+                "tabs": {s: (False if s == "🔊 Alertas por Voz" else bool(ov_exist["tabs"].get(s, False))) for s in SECCIONES_MENU},
+                "widgets": {wk: bool(ov_exist["widgets"].get(wk, True)) for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+            }
+        else:
+            modo_ini = "gerencial" if (isinstance(ov_exist, dict) and ov_exist.get("modo") == "gerencial") else "auto"
+            src_grp = "gerencial" if modo_ini == "gerencial" else base_grp
+            draft = {
+                "modo": modo_ini,
+                "permitir_exportaciones": bool(permisos_cur["permitir_exportaciones"].get(src_grp, src_grp != "otros")),
+                "tabs": {s: (False if s == "🔊 Alertas por Voz" else bool(permisos_cur["tabs"][s].get(src_grp, True))) for s in SECCIONES_MENU},
+                "widgets": {wk: bool(permisos_cur["widgets"][wk].get(src_grp, True)) for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw},
+            }
+        st.session_state[st_key] = draft
+    return draft
+
+
+def _cb_uov_field(uname_l, field_name, wkey):
+    if wkey not in st.session_state:
+        return
+    st_key = f"uov_draft_{uname_l}"
+    draft = st.session_state.get(st_key)
+    if not isinstance(draft, dict):
+        return
+    if field_name == "modo":
+        draft["modo"] = str(st.session_state.get(wkey, "auto"))
+    elif field_name == "permitir_exportaciones":
+        val_e = bool(st.session_state.get(wkey, False))
+        draft["permitir_exportaciones"] = val_e
+        if not val_e:
+            for ek in EXPORT_WIDGET_KEYS:
+                draft["widgets"][ek] = False
+        st.session_state[f"uov_rev_{uname_l}"] = int(st.session_state.get(f"uov_rev_{uname_l}", 0)) + 1
+    st.session_state["admin_modal_open_sec"] = "usuarios"
+
+
+def _cb_uov_tab(uname_l, sec_key, wkey):
+    if wkey not in st.session_state or sec_key == "🔊 Alertas por Voz":
+        return
+    draft = st.session_state.get(f"uov_draft_{uname_l}")
+    if isinstance(draft, dict):
+        draft["tabs"][sec_key] = bool(st.session_state.get(wkey, False))
+    st.session_state["admin_modal_open_sec"] = "usuarios"
+
+
+def _cb_uov_widget(uname_l, wk_key, wkey):
+    if wkey not in st.session_state:
+        return
+    draft = st.session_state.get(f"uov_draft_{uname_l}")
+    if isinstance(draft, dict):
+        draft["widgets"][wk_key] = bool(st.session_state.get(wkey, False))
+    st.session_state["admin_modal_open_sec"] = "usuarios"
+
+
 def _cerrar_modal_accesos():
     st.session_state["modal_accesos_abierto"] = False
     st.session_state.pop("admin_confirm_limpiar_txt", None)
     st.session_state.pop("admin_modal_open_sec", None)
     st.session_state.pop("edit_user_cod_target", None)
+    st.session_state.pop("edit_user_perm_target", None)
     st.session_state.pop("edit_admin_pwd_open", None)
     st.session_state.pop("show_users_passwords", None)
     for k_mod in list(st.session_state.keys()):
-        if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "mod_exp_", "mod_fine_", "mod_draft", "new_ai_")):
+        if k_mod.startswith(("mod_tab_", "mod_w_", "mod_cfg_", "mod_exp_", "mod_fine_", "mod_draft", "new_ai_", "uov_")):
             st.session_state.pop(k_mod, None)
 
 
@@ -3657,7 +3873,7 @@ def modal_historial_accesos():
 
         st.divider()
 
-        # --- B. CONTROL DE MÓDULOS, PESTAÑAS Y GRÁFICOS POR CONDICIÓN DE DEPARTAMENTO ---
+        # --- B. CONTROL DE MÓDULOS, PESTAÑAS, GRÁFICOS Y EXPORTACIONES (4 PERFILES BASE) ---
         mod_msg = st.session_state.pop("admin_modulos_msg", None)
         if mod_msg:
             st.session_state["admin_modal_open_sec"] = "modulos"
@@ -3667,10 +3883,12 @@ def modal_historial_accesos():
         st.session_state.setdefault("mod_fine_tab_idx", 0)
         draft_rev = int(st.session_state.get("mod_draft_rev", 0))
 
-        n_tabs_m = sum(1 for v in draft_mod["tabs"].values() if v["mantenimiento"])
-        n_tabs_o = sum(1 for v in draft_mod["tabs"].values() if v["otros"])
+        n_tabs_m = sum(1 for s, v in draft_mod["tabs"].items() if s != "🔊 Alertas por Voz" and v["mantenimiento"])
+        n_tabs_o = sum(1 for s, v in draft_mod["tabs"].items() if s != "🔊 Alertas por Voz" and v["otros"])
+        n_tabs_ai = sum(1 for s, v in draft_mod["tabs"].items() if s != "🔊 Alertas por Voz" and v["admin_interno"])
+        n_tabs_g = sum(1 for s, v in draft_mod["tabs"].items() if s != "🔊 Alertas por Voz" and v["gerencial"])
+        tot_tabs_cfg = len(SECCIONES_MENU) - 1  # Excluye Alertas por Voz (exclusivo superadmin)
 
-        # Etiqueta ESTÁTICA del expander para evitar que Streamlit lo colapse al cambiar contadores
         with st.expander(
             "🎛️ Control de Módulos, Pestañas, Gráficos y Exportaciones",
             expanded=(st.session_state.get("admin_modal_open_sec") == "modulos")
@@ -3679,54 +3897,116 @@ def modal_historial_accesos():
                 st.success(mod_msg)
 
             st.caption(
-                f"📌 **Resumen actual en edición:** 🔧 Mantenimiento `{n_tabs_m}/{len(SECCIONES_MENU)}` pestañas • "
-                f"🏢 Demás deptos. `{n_tabs_o}/{len(SECCIONES_MENU)}` pestañas • "
-                f"📥 Exportaciones Demás deptos.: `{'Permitidas' if draft_mod['permitir_exportaciones']['otros'] else 'Bloqueadas'}`"
+                f"📌 **Resumen en edición (de {tot_tabs_cfg} módulos configurables):** "
+                f"🔧 Mant. `{n_tabs_m}` • 🏢 Demás `{n_tabs_o}` • "
+                f"👔 Admin Int. `{n_tabs_ai}` • 🏛️ Gerencial `{n_tabs_g}`"
             )
             st.caption(
-                "Activa o bloquea pestañas completas, gráficos y exportaciones diferenciando entre **🔧 Mantenimiento** "
-                "y **🏢 Demás departamentos** (Producción, Calidad, Almacén, etc.), incluyendo a quienes tengan rol de **👔 Administrador Interno**. "
-                "El **👑 Administrador Principal** mantiene siempre acceso total sin bloqueos."
+                "Configura de forma independiente los **4 perfiles base**: **🔧 Mantenimiento** (técnicos), **🏢 Demás deptos.** "
+                "(Producción, Calidad, Almacén), **👔 Admin Interno** (no hereda las restricciones de los técnicos) y **🏛️ Nivel Gerencial** "
+                "(para jefaturas/gerentes de cualquier departamento, asignable con el botón **🎛️** en **Usuarios Registrados**). "
+                "La **⚙️ Configuración global** (Alertas por Voz, parámetros de BETA, Balizas, Perfiles, Logo, Limpieza y Módulos) "
+                "es siempre exclusiva del **👑 Administrador Principal**."
             )
 
-            # Plantillas rápidas de Plan Comercial
             st.markdown("**⚡ Plantillas Rápidas de Plan Comercial:**")
             pr1, pr2, pr3, pr4 = st.columns(4)
-            if pr1.button("🚀 Completo (Todos)", use_container_width=True, key="btn_preset_full", help="Todo activo para Mantenimiento y Demás departamentos"):
+            if pr1.button("🚀 Completo (Todos)", use_container_width=True, key="btn_preset_full", help="Todo activo para los 4 perfiles base (excepto ⚙️ Configuración exclusiva de Admin Principal)"):
                 draft_mod["ocultar_iot_en_maestros"] = True
-                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": True}
-                draft_mod["tabs"] = {s: {"mantenimiento": True, "otros": True} for s in SECCIONES_MENU}
-                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": True} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                draft_mod["permitir_exportaciones"] = {k: True for k in PERFILES_ACCESO_KEYS}
+                draft_mod["tabs"] = {
+                    s: {k: (False if s == "🔊 Alertas por Voz" else True) for k in PERFILES_ACCESO_KEYS}
+                    for s in SECCIONES_MENU
+                }
+                draft_mod["widgets"] = {
+                    wk: {k: True for k in PERFILES_ACCESO_KEYS}
+                    for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                }
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
-            if pr2.button("💼 Solo Portal (Sin IoT)", use_container_width=True, key="btn_preset_cmms", help="Desactiva Monitorización en Vivo y Balizas para toda la planta"):
+            if pr2.button("💼 Solo Portal (Sin IoT)", use_container_width=True, key="btn_preset_cmms", help="Desactiva Monitorización en Vivo y Balizas para todos los perfiles"):
                 draft_mod["modo_bloqueo"] = "ocultar"
                 draft_mod["ocultar_iot_en_maestros"] = True
-                draft_mod["tabs"] = {s: {"mantenimiento": (s != SECCIONES_MENU[6]), "otros": (s != SECCIONES_MENU[6])} for s in SECCIONES_MENU}
-                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
-                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
+                draft_mod["tabs"] = {
+                    s: {
+                        k: (False if s in (SECCIONES_MENU[6], "🔊 Alertas por Voz") else True)
+                        for k in PERFILES_ACCESO_KEYS
+                    }
+                    for s in SECCIONES_MENU
+                }
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False, "admin_interno": True, "gerencial": True}
+                draft_mod["widgets"] = {
+                    wk: {
+                        "mantenimiento": True,
+                        "otros": (wk not in EXPORT_WIDGET_KEYS),
+                        "admin_interno": True,
+                        "gerencial": True,
+                    }
+                    for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                }
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
-            if pr3.button("🔧 Técnico Mant.", use_container_width=True, key="btn_preset_mant_only", help="Mantenimiento ve todo; Demás deptos. ven solo Registro, Visor de Solicitudes, Plan y Máquinas SIN exportaciones"):
-                tabs_otros_ok = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[13]}
+            if pr3.button("🏭 Planta por Niveles", use_container_width=True, key="btn_preset_mant_only", help="Técnicos: operación sin costos; Demás: solicitudes/plan sin exportaciones; Admin Int. y Gerencial: vista ejecutiva + BETA + exportaciones"):
+                tabs_otros_ok = {SECCIONES_MENU[14], SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3], SECCIONES_MENU[13]}
+                tabs_mant_off = {SECCIONES_MENU[12], "🔊 Alertas por Voz"}
+                tabs_ger_ok = {
+                    SECCIONES_MENU[14], SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[2],
+                    SECCIONES_MENU[3], SECCIONES_MENU[4], SECCIONES_MENU[5], SECCIONES_MENU[6],
+                    SECCIONES_MENU[7], SECCIONES_MENU[11], SECCIONES_MENU[12], SECCIONES_MENU[13],
+                    SECCIONES_MENU[16], SECCIONES_MENU[19],
+                }
                 w_otros_off = {"reg_cierre", "reg_reasignar", "auto_repuestos", "auto_notifs"} | EXPORT_WIDGET_KEYS
+                w_mant_off = {"af_horas_extras", "af_regimen_turnos", "cc_presupuesto", "cc_gastos_form"}
                 draft_mod["modo_bloqueo"] = "ocultar"
                 draft_mod["ocultar_iot_en_maestros"] = True
-                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
-                draft_mod["tabs"] = {s: {"mantenimiento": True, "otros": (s in tabs_otros_ok)} for s in SECCIONES_MENU}
-                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in w_otros_off)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False, "admin_interno": True, "gerencial": True}
+                draft_mod["tabs"] = {
+                    s: {
+                        "mantenimiento": (s not in tabs_mant_off),
+                        "otros": (s in tabs_otros_ok),
+                        "admin_interno": (s != "🔊 Alertas por Voz"),
+                        "gerencial": (s in tabs_ger_ok),
+                    }
+                    for s in SECCIONES_MENU
+                }
+                draft_mod["widgets"] = {
+                    wk: {
+                        "mantenimiento": (wk not in w_mant_off),
+                        "otros": (wk not in w_otros_off),
+                        "admin_interno": True,
+                        "gerencial": True,
+                    }
+                    for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                }
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
-            if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento (exportaciones bloqueadas a Demás deptos.)"):
-                esenciales = {SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3]}
+            if pr4.button("📋 Esencial", use_container_width=True, key="btn_preset_basic", help="Solo Tickets, Visor de Solicitudes y Plan de Mantenimiento (Admin Int. y Gerencial ven también Resultados)"):
+                esenciales = {SECCIONES_MENU[14], SECCIONES_MENU[0], SECCIONES_MENU[1], SECCIONES_MENU[3]}
+                esenciales_alto = esenciales | {SECCIONES_MENU[4], SECCIONES_MENU[5]}
                 draft_mod["modo_bloqueo"] = "ocultar"
                 draft_mod["ocultar_iot_en_maestros"] = True
-                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False}
-                draft_mod["tabs"] = {s: {"mantenimiento": (s in esenciales), "otros": (s in esenciales)} for s in SECCIONES_MENU}
-                draft_mod["widgets"] = {wk: {"mantenimiento": True, "otros": (wk not in EXPORT_WIDGET_KEYS)} for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw}
+                draft_mod["permitir_exportaciones"] = {"mantenimiento": True, "otros": False, "admin_interno": True, "gerencial": True}
+                draft_mod["tabs"] = {
+                    s: {
+                        "mantenimiento": (s in esenciales),
+                        "otros": (s in esenciales),
+                        "admin_interno": (s in esenciales_alto),
+                        "gerencial": (s in esenciales_alto),
+                    }
+                    for s in SECCIONES_MENU
+                }
+                draft_mod["widgets"] = {
+                    wk: {
+                        "mantenimiento": True,
+                        "otros": (wk not in EXPORT_WIDGET_KEYS),
+                        "admin_interno": True,
+                        "gerencial": True,
+                    }
+                    for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                }
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
@@ -3802,54 +4082,55 @@ def modal_historial_accesos():
                 help="Mantén desmarcado si operas en una sola planta; actívalo en cualquier momento cuando la empresa crezca a varias sedes."
             )
 
-            st.markdown("**1. Pestañas del Menú Lateral por Departamento**")
-            th1, th2, th3 = st.columns([2.4, 1.0, 1.1])
-            th1.caption("**Pestaña / Módulo**")
-            th2.caption("**🔧 Mantenimiento**")
-            th3.caption("**🏢 Demás deptos.**")
+            st.markdown("**1. Pestañas del Menú Lateral por Perfil de Acceso**")
+            col_spec_4 = [2.15, 0.72, 0.72, 0.78, 0.78]
+            th_cols = st.columns(col_spec_4)
+            th_cols[0].caption("**Pestaña / Módulo**")
+            th_cols[1].caption("**🔧 Mant.**")
+            th_cols[2].caption("**🏢 Demás**")
+            th_cols[3].caption("**👔 Admin Int.**")
+            th_cols[4].caption("**🏛️ Gerencial**")
 
             for idx_s, sec_n in enumerate(SECCIONES_MENU):
-                tr1, tr2, tr3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
+                tr_cols = st.columns(col_spec_4, vertical_alignment="center")
                 if sec_n == "🔊 Alertas por Voz":
-                    tr1.markdown("<span style='font-size:13px; font-weight:600; color:#0f172a;'>⚙️ Configuración / 🔊 Alertas por Voz</span>", unsafe_allow_html=True)
-                    tr2.caption("👑 Solo Admin Princ.")
-                    tr3.caption("👑 Solo Admin Princ.")
+                    tr_cols[0].markdown("<span style='font-size:13px; font-weight:600; color:#0f172a;'>⚙️ Configuración / 🔊 Alertas por Voz</span>", unsafe_allow_html=True)
+                    for c_lock in tr_cols[1:]:
+                        c_lock.caption("👑 Solo Princ.")
                     continue
-                lbl_sec_mod = "💠 BETA (Uso del asistente)" if sec_n == "💠 BETA" else ETIQUETAS_MENU.get(sec_n, sec_n)
-                tr1.markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{lbl_sec_mod}</span>", unsafe_allow_html=True)
-                kt_m = f"mod_tab_{idx_s}_m_v{draft_rev}"
-                kt_o = f"mod_tab_{idx_s}_o_v{draft_rev}"
-                tr2.checkbox(
-                    "Mantenimiento",
-                    value=bool(draft_mod["tabs"][sec_n]["mantenimiento"]),
-                    label_visibility="collapsed",
-                    key=kt_m,
-                    on_change=_cb_mod_tab,
-                    args=(sec_n, "mantenimiento", kt_m),
-                )
-                tr3.checkbox(
-                    "Demás deptos.",
-                    value=bool(draft_mod["tabs"][sec_n]["otros"]),
-                    label_visibility="collapsed",
-                    key=kt_o,
-                    on_change=_cb_mod_tab,
-                    args=(sec_n, "otros", kt_o),
-                )
+                lbl_sec_mod = "💠 BETA (Solo uso — sin config.)" if sec_n == "💠 BETA" else ETIQUETAS_MENU.get(sec_n, sec_n)
+                tr_cols[0].markdown(f"<span style='font-size:13px; font-weight:600; color:#0f172a;'>{lbl_sec_mod}</span>", unsafe_allow_html=True)
+                for p_i, p_key in enumerate(PERFILES_ACCESO_KEYS, start=1):
+                    kt_p = f"mod_tab_{idx_s}_{p_key}_v{draft_rev}"
+                    tr_cols[p_i].checkbox(
+                        PERFILES_ACCESO_SHORT[p_key],
+                        value=bool(draft_mod["tabs"][sec_n][p_key]),
+                        label_visibility="collapsed",
+                        key=kt_p,
+                        on_change=_cb_mod_tab,
+                        args=(sec_n, p_key, kt_p),
+                    )
 
             st.markdown("---")
             st.markdown("**🔒 Control Maestro de Exportación de Datos (PDF / Excel / PNG / CSV)**")
             st.caption(
-                "Si desmarcas **🏢 Demás deptos.**, ningún usuario fuera de Mantenimiento podrá descargar reportes PDF, Excel, "
-                "etiquetas QR, hojas de vida, comprobantes de inspección ni CSV/PNG de tablas y gráficas en todo el portal."
+                "Controla por perfil quién puede descargar reportes PDF, Excel, etiquetas QR, hojas de vida, comprobantes de inspección "
+                "y CSV/PNG de tablas y gráficas en todo el portal."
             )
-            exp_glb_m = bool(draft_mod["permitir_exportaciones"]["mantenimiento"])
-            exp_glb_o = bool(draft_mod["permitir_exportaciones"]["otros"])
-            exh1, exh2, exh3 = st.columns([2.4, 1.0, 1.1], vertical_alignment="center")
-            exh1.markdown("<span style='font-size:13px; font-weight:700; color:#0f294a;'>📥 Permitir Exportaciones (PDF / Excel / PNG / CSV)</span>", unsafe_allow_html=True)
-            k_exm = f"mod_exp_glb_m_v{draft_rev}"
-            k_exo = f"mod_exp_glb_o_v{draft_rev}"
-            exh2.checkbox("Mant.", value=exp_glb_m, label_visibility="collapsed", key=k_exm, on_change=_cb_mod_exp_glb, args=("mantenimiento", k_exm))
-            exh3.checkbox("Otros", value=exp_glb_o, label_visibility="collapsed", key=k_exo, on_change=_cb_mod_exp_glb, args=("otros", k_exo))
+            exp_glb = {k: bool(draft_mod["permitir_exportaciones"][k]) for k in PERFILES_ACCESO_KEYS}
+            ex_cols = st.columns(col_spec_4, vertical_alignment="center")
+            ex_cols[0].markdown("<span style='font-size:13px; font-weight:700; color:#0f294a;'>📥 Permitir Exportaciones (PDF / Excel / PNG / CSV)</span>", unsafe_allow_html=True)
+            for p_i, p_key in enumerate(PERFILES_ACCESO_KEYS, start=1):
+                k_ex = f"mod_exp_glb_{p_key}_v{draft_rev}"
+                ex_cols[p_i].checkbox(
+                    PERFILES_ACCESO_SHORT[p_key],
+                    value=exp_glb[p_key],
+                    label_visibility="collapsed",
+                    key=k_ex,
+                    on_change=_cb_mod_exp_glb,
+                    args=(p_key, k_ex),
+                )
+
             if st.button(
                 "🚫 Bloquear TODAS las exportaciones (PDF / Excel / PNG) a Demás deptos. (1 clic)",
                 use_container_width=True,
@@ -3865,11 +4146,10 @@ def modal_historial_accesos():
             st.markdown("---")
             st.markdown("**2. Gráficos, Tablas, Secciones y Exportaciones por Pestaña** *(control fino completo — 17 pestañas)*")
             st.caption(
-                "Selecciona cualquier pestaña del desplegable para activar o desactivar cada bloque interno y sus descargas. "
-                "Tus cambios en cada pestaña se conservan en memoria aunque cambies a otra pestaña hasta pulsar **Guardar**."
+                "Selecciona cualquier pestaña del desplegable para activar o desactivar cada bloque interno por perfil. "
+                "Tus cambios se conservan en memoria aunque cambies de pestaña hasta pulsar **Guardar**."
             )
 
-            # format_func 100% ESTÁTICO (sin contadores dinámicos) para que el selectbox jamás se reinicie al marcar/desmarcar
             cur_fine_idx = int(st.session_state.get("mod_fine_tab_idx", 0))
             if cur_fine_idx < 0 or cur_fine_idx >= len(WIDGETS_POR_PESTANA):
                 cur_fine_idx = 0
@@ -3886,105 +4166,96 @@ def modal_historial_accesos():
                 args=(k_fine_sel,),
             )
             tab_title_sel, items_w_sel = WIDGETS_POR_PESTANA[sel_wt_idx]
-            tab_on_m = bool(draft_mod["tabs"][tab_title_sel]["mantenimiento"])
-            tab_on_o = bool(draft_mod["tabs"][tab_title_sel]["otros"])
+            tab_on = {k: bool(draft_mod["tabs"][tab_title_sel][k]) for k in PERFILES_ACCESO_KEYS}
 
-            nm_sel = sum(
-                1 for wk, _ in items_w_sel
-                if bool(draft_mod["widgets"][wk]["mantenimiento"]) and not (wk in EXPORT_WIDGET_KEYS and not exp_glb_m)
-            )
-            no_sel = sum(
-                1 for wk, _ in items_w_sel
-                if bool(draft_mod["widgets"][wk]["otros"]) and not (wk in EXPORT_WIDGET_KEYS and not exp_glb_o)
-            )
+            cnt_sel = {
+                k: sum(
+                    1 for wk, _ in items_w_sel
+                    if bool(draft_mod["widgets"][wk][k]) and not (wk in EXPORT_WIDGET_KEYS and not exp_glb[k])
+                )
+                for k in PERFILES_ACCESO_KEYS
+            }
             st.markdown(
-                f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 12px; margin-bottom:8px; font-size:12.5px; color:#0f294a;'>"
+                f"<div style='background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 12px; margin-bottom:8px; font-size:12px; color:#0f294a;'>"
                 f"<b>{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}</b> — "
-                f"🔧 Mantenimiento activos: <b>{nm_sel}/{len(items_w_sel)}</b> &nbsp;•&nbsp; "
-                f"🏢 Demás deptos. activos: <b>{no_sel}/{len(items_w_sel)}</b></div>",
+                f"🔧 Mant.: <b>{cnt_sel['mantenimiento']}/{len(items_w_sel)}</b> &nbsp;•&nbsp; "
+                f"🏢 Demás: <b>{cnt_sel['otros']}/{len(items_w_sel)}</b> &nbsp;•&nbsp; "
+                f"👔 Admin Int.: <b>{cnt_sel['admin_interno']}/{len(items_w_sel)}</b> &nbsp;•&nbsp; "
+                f"🏛️ Gerencial: <b>{cnt_sel['gerencial']}/{len(items_w_sel)}</b></div>",
                 unsafe_allow_html=True,
             )
 
-            if not tab_on_m and not tab_on_o:
-                st.caption(f"🔒 La pestaña **{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}** está bloqueada para ambos grupos arriba.")
+            if not any(tab_on.values()):
+                st.caption(f"🔒 La pestaña **{ETIQUETAS_MENU.get(tab_title_sel, tab_title_sel)}** está bloqueada para los 4 perfiles arriba.")
 
-            qb1, qb2, qb3 = st.columns([1.2, 1.2, 1.2])
-            if qb1.button("✅ Todo ON (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_on_o_{sel_wt_idx}"):
+            qb1, qb2, qb3 = st.columns([1.5, 1.0, 1.0], vertical_alignment="bottom")
+            prof_quick = qb1.selectbox(
+                "Acción rápida sobre perfil",
+                list(PERFILES_ACCESO_KEYS),
+                format_func=lambda k: PERFILES_ACCESO_LONG[k],
+                key="mod_fine_quick_prof",
+            )
+            if qb2.button("✅ Todo ON", use_container_width=True, disabled=not tab_on[prof_quick], key=f"btn_wt_all_on_{sel_wt_idx}_{prof_quick}"):
                 for wk, _ in items_w_sel:
-                    draft_mod["widgets"][wk]["otros"] = False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_o) else True
+                    draft_mod["widgets"][wk][prof_quick] = False if (wk in EXPORT_WIDGET_KEYS and not exp_glb[prof_quick]) else True
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
-            if qb2.button("🙈 Todo OFF (Demás)", use_container_width=True, disabled=not tab_on_o, key=f"btn_wt_all_off_o_{sel_wt_idx}"):
+            if qb3.button("🙈 Todo OFF", use_container_width=True, disabled=not tab_on[prof_quick], key=f"btn_wt_all_off_{sel_wt_idx}_{prof_quick}"):
                 for wk, _ in items_w_sel:
-                    draft_mod["widgets"][wk]["otros"] = False
-                st.session_state["mod_draft_rev"] = draft_rev + 1
-                st.session_state["admin_modal_open_sec"] = "modulos"
-                st.rerun()
-            if qb3.button("✅ Todo ON (Mant.)", use_container_width=True, disabled=not tab_on_m, key=f"btn_wt_all_on_m_{sel_wt_idx}"):
-                for wk, _ in items_w_sel:
-                    draft_mod["widgets"][wk]["mantenimiento"] = False if (wk in EXPORT_WIDGET_KEYS and not exp_glb_m) else True
+                    draft_mod["widgets"][wk][prof_quick] = False
                 st.session_state["mod_draft_rev"] = draft_rev + 1
                 st.session_state["admin_modal_open_sec"] = "modulos"
                 st.rerun()
 
-            wh1, wh2, wh3 = st.columns([2.5, 1.0, 1.1])
-            wh1.caption("**Sección / Gráfico / Exportación**")
-            wh2.caption("**🔧 Mantenimiento**")
-            wh3.caption("**🏢 Demás deptos.**")
+            wh_cols = st.columns(col_spec_4)
+            wh_cols[0].caption("**Sección / Gráfico / Exportación**")
+            wh_cols[1].caption("**🔧 Mant.**")
+            wh_cols[2].caption("**🏢 Demás**")
+            wh_cols[3].caption("**👔 Admin Int.**")
+            wh_cols[4].caption("**🏛️ Gerencial**")
             for wk, wlbl in items_w_sel:
                 es_exp_k = wk in EXPORT_WIDGET_KEYS
-                wr1, wr2, wr3 = st.columns([2.5, 1.0, 1.1], vertical_alignment="center")
+                wr_cols = st.columns(col_spec_4, vertical_alignment="center")
                 tag_exp = " <span style='background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; border-radius:999px; padding:1px 6px; font-size:10px; font-weight:700;'>EXPORT</span>" if es_exp_k else ""
-                wr1.markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>{tag_exp}", unsafe_allow_html=True)
+                wr_cols[0].markdown(f"<span style='font-size:12.5px; color:#1e293b;'>{wlbl}</span>{tag_exp}", unsafe_allow_html=True)
 
-                val_m_show = False if (es_exp_k and not exp_glb_m) else bool(draft_mod["widgets"][wk]["mantenimiento"])
-                val_o_show = False if (es_exp_k and not exp_glb_o) else bool(draft_mod["widgets"][wk]["otros"])
-                kw_m = f"mod_w_{wk}_m_v{draft_rev}"
-                kw_o = f"mod_w_{wk}_o_v{draft_rev}"
-
-                wr2.checkbox(
-                    "Mant.",
-                    value=val_m_show,
-                    disabled=(not tab_on_m) or (es_exp_k and not exp_glb_m),
-                    label_visibility="collapsed",
-                    key=kw_m,
-                    on_change=_cb_mod_widget,
-                    args=(wk, "mantenimiento", kw_m),
-                )
-                wr3.checkbox(
-                    "Otros",
-                    value=val_o_show,
-                    disabled=(not tab_on_o) or (es_exp_k and not exp_glb_o),
-                    label_visibility="collapsed",
-                    key=kw_o,
-                    on_change=_cb_mod_widget,
-                    args=(wk, "otros", kw_o),
-                )
+                for p_i, p_key in enumerate(PERFILES_ACCESO_KEYS, start=1):
+                    val_show = False if (es_exp_k and not exp_glb[p_key]) else bool(draft_mod["widgets"][wk][p_key])
+                    kw_p = f"mod_w_{wk}_{p_key}_v{draft_rev}"
+                    wr_cols[p_i].checkbox(
+                        PERFILES_ACCESO_SHORT[p_key],
+                        value=val_show,
+                        disabled=(not tab_on[p_key]) or (es_exp_k and not exp_glb[p_key]),
+                        label_visibility="collapsed",
+                        key=kw_p,
+                        on_change=_cb_mod_widget,
+                        args=(wk, p_key, kw_p),
+                    )
 
             if st.button("💾 Guardar Configuración de Módulos y Gráficos", type="primary", use_container_width=True, key="btn_save_modulos_portal"):
                 nuevos_tabs = {
                     sec_n: {
-                        "mantenimiento": bool(draft_mod["tabs"][sec_n]["mantenimiento"]),
-                        "otros": bool(draft_mod["tabs"][sec_n]["otros"]),
+                        k: (False if sec_n == "🔊 Alertas por Voz" else bool(draft_mod["tabs"][sec_n][k]))
+                        for k in PERFILES_ACCESO_KEYS
                     }
                     for sec_n in SECCIONES_MENU
                 }
-                if not any(v["mantenimiento"] for v in nuevos_tabs.values()):
-                    st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Mantenimiento**.")
-                elif not any(v["otros"] for v in nuevos_tabs.values()):
-                    st.error("⚠️ Debes mantener al menos una pestaña habilitada para **Demás departamentos**.")
+                vacio_grp = next((k for k in PERFILES_ACCESO_KEYS if not any(v[k] for v in nuevos_tabs.values())), None)
+                if vacio_grp is not None:
+                    st.error(f"⚠️ Debes mantener al menos una pestaña habilitada para **{PERFILES_ACCESO_LONG[vacio_grp]}**.")
                 else:
-                    exp_m_save = bool(draft_mod["permitir_exportaciones"]["mantenimiento"])
-                    exp_o_save = bool(draft_mod["permitir_exportaciones"]["otros"])
+                    exp_save = {k: bool(draft_mod["permitir_exportaciones"][k]) for k in PERFILES_ACCESO_KEYS}
                     nuevos_widgets = {}
                     for _, items_w_all in WIDGETS_POR_PESTANA:
                         for wk, _ in items_w_all:
                             es_exp_k = wk in EXPORT_WIDGET_KEYS
-                            wm_v = False if (es_exp_k and not exp_m_save) else bool(draft_mod["widgets"][wk]["mantenimiento"])
-                            wo_v = False if (es_exp_k and not exp_o_save) else bool(draft_mod["widgets"][wk]["otros"])
-                            nuevos_widgets[wk] = {"mantenimiento": wm_v, "otros": wo_v}
+                            nuevos_widgets[wk] = {
+                                k: (False if (es_exp_k and not exp_save[k]) else bool(draft_mod["widgets"][wk][k]))
+                                for k in PERFILES_ACCESO_KEYS
+                            }
 
+                    ov_existentes = (cfg.get("permisos_portal") or {}).get("usuarios_override") or {}
                     cfg["permisos_portal"] = {
                         "modo_bloqueo": draft_mod["modo_bloqueo"],
                         "ocultar_iot_en_maestros": bool(draft_mod["ocultar_iot_en_maestros"]),
@@ -3993,25 +4264,21 @@ def modal_historial_accesos():
                         "habilitar_ec_dose": bool(draft_mod["habilitar_ec_dose"]),
                         "habilitar_ec_diff": bool(draft_mod["habilitar_ec_diff"]),
                         "habilitar_control_sede": bool(draft_mod["habilitar_control_sede"]),
-                        "permitir_exportaciones": {"mantenimiento": exp_m_save, "otros": exp_o_save},
+                        "permitir_exportaciones": exp_save,
                         "tabs": nuevos_tabs,
                         "widgets": nuevos_widgets,
+                        "usuarios_override": ov_existentes,
                     }
                     db.save_config(cfg)
-                    # Actualizar el borrador con los valores finales guardados
                     draft_mod["tabs"] = nuevos_tabs
                     draft_mod["widgets"] = nuevos_widgets
-                    if not es_superadmin:
-                        grp_cur = get_grupo_departamento(cur_u)
-                        if not nuevos_tabs.get(st.session_state.get("seccion_activa"), {}).get(grp_cur, True):
-                            primera_on = next((s for s in SECCIONES_MENU if nuevos_tabs[s][grp_cur]), SECCIONES_MENU[0])
-                            st.session_state.seccion_activa = primera_on
-                    nm = sum(1 for v in nuevos_tabs.values() if v["mantenimiento"])
-                    no = sum(1 for v in nuevos_tabs.values() if v["otros"])
+                    c_res = {k: sum(1 for s, v in nuevos_tabs.items() if s != "🔊 Alertas por Voz" and v[k]) for k in PERFILES_ACCESO_KEYS}
                     st.session_state["admin_modal_open_sec"] = "modulos"
                     st.session_state["admin_modulos_msg"] = (
-                        f"✅ Configuración guardada — **Mantenimiento:** {nm}/{len(SECCIONES_MENU)} pestañas • "
-                        f"**Demás deptos.:** {no}/{len(SECCIONES_MENU)} pestañas."
+                        f"✅ Configuración guardada — 🔧 Mant.: **{c_res['mantenimiento']}/{tot_tabs_cfg}** • "
+                        f"🏢 Demás: **{c_res['otros']}/{tot_tabs_cfg}** • "
+                        f"👔 Admin Int.: **{c_res['admin_interno']}/{tot_tabs_cfg}** • "
+                        f"🏛️ Gerencial: **{c_res['gerencial']}/{tot_tabs_cfg}**."
                     )
                     st.rerun()
 
@@ -4019,6 +4286,8 @@ def modal_historial_accesos():
 
     # --- C. USUARIOS REGISTRADOS ---
     usuarios = db.get_all_users(include_password=es_superadmin)
+    permisos_u_panel = get_permisos_portal(cfg)
+    usuarios_ov_map = permisos_u_panel.get("usuarios_override") or {}
     usr_cod_msg = st.session_state.pop("admin_usr_cod_msg", None)
     usr_cod_err = st.session_state.pop("admin_usr_cod_err", None)
     if usr_cod_msg or usr_cod_err:
@@ -4031,7 +4300,8 @@ def modal_historial_accesos():
         if es_superadmin:
             uh1, uh2 = st.columns([2.6, 1.15], vertical_alignment="center")
             uh1.caption(
-                f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para Código de Empleado o **🔑** para cambiar la contraseña de Administrador Principal."
+                f"📌 **Total registrados:** `{len(usuarios)}` usuario(s) — Pulsa **🪪** para Código de Empleado, "
+                f"**🎛️** para asignar **Nivel Gerencial / Permisos a la medida** (incluido uso de BETA) o **🔑** para contraseña de `@admin`."
             )
             ver_pwds = uh2.checkbox(
                 "👁️ Mostrar contraseñas",
@@ -4045,23 +4315,32 @@ def modal_historial_accesos():
 
         for u in usuarios:
             u_role = u.get("role", "usuario")
+            u_l = str(u.get("username") or "").strip().lower()
+            ov_entry = usuarios_ov_map.get(u_l)
+            ov_modo = ov_entry.get("modo") if isinstance(ov_entry, dict) else "auto"
+
             if u_role == "superadmin":
                 rol_badge = "👑 Principal"
             elif u_role == "admin_interno":
-                rol_badge = "👔 Admin Int."
+                rol_badge = "👔 Admin Int." + (" • 🎛️" if ov_modo == "custom" else (" • 🏛️" if ov_modo == "gerencial" else ""))
             else:
-                rol_badge = "👤 Usuario"
+                if ov_modo == "gerencial":
+                    rol_badge = "🏛️ Gerencial"
+                elif ov_modo == "custom":
+                    rol_badge = "🎛️ Custom"
+                else:
+                    rol_badge = "👤 Usuario"
 
             u_depto_lbl = "Acceso Global (Sin depto.)" if u_role == "superadmin" else (u.get("departamento") or "-")
             u_cod_val = (u.get("codigo_empleado") or "").strip()
             u_cod_lbl = f"`{u_cod_val}`" if u_cod_val else "_Sin cód._"
-            puede_editar_cod = es_superadmin or (u_role == "usuario") or (u["username"].lower() == (cur_u.get("username") or "").lower())
+            puede_editar_cod = es_superadmin or (u_role == "usuario") or (u_l == (cur_u.get("username") or "").lower())
 
             if es_superadmin:
                 u_pwd_raw = str(u.get("password") or "")
                 u_pwd_safe = html.escape(u_pwd_raw)
-                cu1, cu2, cu_cod, cu_pwd, cu3, cu4, cu_ec, cu5, cu6 = st.columns(
-                    [0.95, 1.22, 0.70, 0.92, 0.96, 0.76, 0.44, 0.44, 0.44],
+                cu1, cu2, cu_cod, cu_pwd, cu3, cu4, cu_ec, cu_pm, cu5, cu6 = st.columns(
+                    [0.92, 1.15, 0.65, 0.86, 0.90, 0.82, 0.40, 0.40, 0.40, 0.40],
                     vertical_alignment="center",
                 )
                 cu1.markdown(f"**`{u['username']}`**")
@@ -4080,17 +4359,28 @@ def modal_historial_accesos():
                 cu4.caption(rol_badge)
                 if cu_ec.button("🪪", key=f"ed_cod_u_{u['username']}", help=f"Asignar/editar Código de Empleado de {u['username']}"):
                     st.session_state["edit_user_cod_target"] = None if st.session_state.get("edit_user_cod_target") == u["username"] else u["username"]
+                    st.session_state["edit_user_perm_target"] = None
                     st.session_state["edit_admin_pwd_open"] = False
                     st.session_state["admin_modal_open_sec"] = "usuarios"
                     st.rerun()
                 if u_role == "superadmin":
+                    cu_pm.caption("👑")
                     if cu5.button("🔑", key="btn_ed_pwd_superadmin", help="Actualizar contraseña del Administrador Principal (@admin)"):
                         st.session_state["edit_admin_pwd_open"] = not bool(st.session_state.get("edit_admin_pwd_open", False))
                         st.session_state["edit_user_cod_target"] = None
+                        st.session_state["edit_user_perm_target"] = None
                         st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.rerun()
                     cu6.caption("🔒")
                 else:
+                    if cu_pm.button("🎛️", key=f"ed_perm_u_{u['username']}", help=f"Configurar Nivel Gerencial o permisos individuales de {u['username']}"):
+                        cur_pt = st.session_state.get("edit_user_perm_target")
+                        st.session_state["edit_user_perm_target"] = None if cur_pt == u["username"] else u["username"]
+                        st.session_state.pop(f"uov_draft_{u_l}", None)
+                        st.session_state["edit_user_cod_target"] = None
+                        st.session_state["edit_admin_pwd_open"] = False
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
                     if u_role == "usuario":
                         if cu5.button("👔", key=f"prom_user_{u['username']}", help=f"Promover a {u['username']} como Administrador Interno"):
                             ok_pr, msg_pr = db.update_user_role(u["username"], "admin_interno")
@@ -4104,11 +4394,16 @@ def modal_historial_accesos():
 
                     if cu6.button("🗑️", key=f"del_user_{u['username']}", help=f"Eliminar a {u['username']}"):
                         db.delete_user(u["username"], requester_role="superadmin")
+                        if u_l in usuarios_ov_map:
+                            pp_del = cfg.setdefault("permisos_portal", {})
+                            ov_del = dict(pp_del.get("usuarios_override") or {})
+                            ov_del.pop(u_l, None)
+                            pp_del["usuarios_override"] = ov_del
+                            db.save_config(cfg)
                         st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.success(f"Usuario '{u['username']}' eliminado.")
                         st.rerun()
             else:
-                # Administrador Interno solo puede eliminar usuarios estándar y editar su código o el de usuarios estándar
                 cu1, cu2, cu_cod, cu3, cu4, cu_ec, cu5 = st.columns([1.05, 1.4, 0.9, 1.05, 0.9, 0.55, 0.55], vertical_alignment="center")
                 cu1.markdown(f"**`{u['username']}`**")
                 cu2.write(u["name"])
@@ -4144,7 +4439,7 @@ def modal_historial_accesos():
                         ok_cu, msg_cu = db.update_user_codigo_empleado(u["username"], nuevo_cod_u)
                         st.session_state["admin_modal_open_sec"] = "usuarios"
                         if ok_cu:
-                            if (cur_u.get("username") or "").lower() == u["username"].lower():
+                            if (cur_u.get("username") or "").lower() == u_l:
                                 st.session_state.current_user["codigo_empleado"] = nuevo_cod_u.strip().upper()
                                 st.session_state.pop("reg_prefill_sig", None)
                             st.session_state["edit_user_cod_target"] = None
@@ -4154,6 +4449,155 @@ def modal_historial_accesos():
                         st.rerun()
                     if ec_u3.button("✖️", use_container_width=True, key=f"cn_cod_u_{u['username']}", help="Cancelar"):
                         st.session_state["edit_user_cod_target"] = None
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
+
+            if es_superadmin and u_role != "superadmin" and st.session_state.get("edit_user_perm_target") == u["username"]:
+                with st.container(border=True):
+                    u_draft = _ensure_user_ov_draft(u, permisos_u_panel)
+                    u_rev = int(st.session_state.get(f"uov_rev_{u_l}", 0))
+                    auto_lbl_u = "👔 Admin Interno" if u_role == "admin_interno" else PERFILES_ACCESO_LONG[get_grupo_departamento(u)]
+                    st.markdown(f"**🎛️ Nivel de Acceso y Permisos para `@{u['username']}` ({u['name']} — {u_depto_lbl})**")
+                    st.caption(
+                        f"El perfil automático actual por su rol/depto. es **{auto_lbl_u}**. "
+                        "Ningún ajuste aquí otorga acceso a **⚙️ Configuración** (Alertas por Voz, configuración de BETA, Balizas, Perfiles, Logo ni Limpieza), "
+                        "que permanecen exclusivos del **👑 Administrador Principal**."
+                    )
+
+                    modos_u_opts = ["auto", "gerencial", "custom"]
+                    modos_u_lbls = {
+                        "auto": f"🔄 Automático ({auto_lbl_u})",
+                        "gerencial": "🏛️ Nivel Gerencial (aplica el perfil Gerencial sin darle rol de Admin)",
+                        "custom": "🎛️ Permisos Personalizados (solo para esta cuenta)",
+                    }
+                    k_umodo = f"uov_modo_{u_l}_v{u_rev}"
+                    st.radio(
+                        "Esquema de permisos para esta cuenta",
+                        modos_u_opts,
+                        index=modos_u_opts.index(u_draft["modo"]) if u_draft["modo"] in modos_u_opts else 0,
+                        format_func=lambda x: modos_u_lbls[x],
+                        key=k_umodo,
+                        on_change=_cb_uov_field,
+                        args=(u_l, "modo", k_umodo),
+                    )
+
+                    if u_draft["modo"] == "custom":
+                        st.markdown("---")
+                        cp1, cp2 = st.columns([1.8, 1.0], vertical_alignment="bottom")
+                        src_copy_p = cp1.selectbox(
+                            "Copiar como punto de partida desde un perfil base",
+                            list(PERFILES_ACCESO_KEYS),
+                            index=3,
+                            format_func=lambda k: PERFILES_ACCESO_LONG[k],
+                            key=f"uov_copy_src_{u_l}",
+                        )
+                        if cp2.button("📋 Copiar Perfil", use_container_width=True, key=f"uov_copy_btn_{u_l}"):
+                            u_draft["permitir_exportaciones"] = bool(permisos_u_panel["permitir_exportaciones"].get(src_copy_p, src_copy_p != "otros"))
+                            u_draft["tabs"] = {
+                                s: (False if s == "🔊 Alertas por Voz" else bool(permisos_u_panel["tabs"][s].get(src_copy_p, True)))
+                                for s in SECCIONES_MENU
+                            }
+                            u_draft["widgets"] = {
+                                wk: bool(permisos_u_panel["widgets"][wk].get(src_copy_p, True))
+                                for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                            }
+                            st.session_state[f"uov_rev_{u_l}"] = u_rev + 1
+                            st.session_state["admin_modal_open_sec"] = "usuarios"
+                            st.rerun()
+
+                        k_uexp = f"uov_exp_{u_l}_v{u_rev}"
+                        st.checkbox(
+                            "📥 Permitir Exportaciones (PDF / Excel / PNG / CSV) para esta cuenta",
+                            value=bool(u_draft["permitir_exportaciones"]),
+                            key=k_uexp,
+                            on_change=_cb_uov_field,
+                            args=(u_l, "permitir_exportaciones", k_uexp),
+                        )
+
+                        st.markdown("**Pestañas habilitadas para esta cuenta** *(incluye uso de 💠 BETA; sin ⚙️ Configuración)*:")
+                        secs_cfg_u = [s for s in SECCIONES_MENU if s != "🔊 Alertas por Voz"]
+                        uc_left, uc_right = st.columns(2)
+                        mitad_u = (len(secs_cfg_u) + 1) // 2
+                        for idx_su, sec_u in enumerate(secs_cfg_u):
+                            col_t = uc_left if idx_su < mitad_u else uc_right
+                            lbl_su = "💠 BETA (Solo uso — sin config.)" if sec_u == "💠 BETA" else ETIQUETAS_MENU.get(sec_u, sec_u)
+                            k_ut = f"uov_tab_{u_l}_{idx_su}_v{u_rev}"
+                            col_t.checkbox(
+                                lbl_su,
+                                value=bool(u_draft["tabs"].get(sec_u, False)),
+                                key=k_ut,
+                                on_change=_cb_uov_tab,
+                                args=(u_l, sec_u, k_ut),
+                            )
+
+                        st.markdown("**Ajuste fino de secciones / gráficos / exportaciones (opcional):**")
+                        k_ufine = f"uov_fine_sel_{u_l}"
+                        sel_uf_idx = st.selectbox(
+                            "Pestaña a ajustar en detalle",
+                            list(range(len(WIDGETS_POR_PESTANA))),
+                            format_func=lambda i_w: ETIQUETAS_MENU.get(WIDGETS_POR_PESTANA[i_w][0], WIDGETS_POR_PESTANA[i_w][0]),
+                            key=k_ufine,
+                            on_change=lambda: st.session_state.__setitem__("admin_modal_open_sec", "usuarios"),
+                        )
+                        t_uf_nom, items_uf = WIDGETS_POR_PESTANA[sel_uf_idx]
+                        t_uf_on = bool(u_draft["tabs"].get(t_uf_nom, False))
+                        u_exp_on = bool(u_draft["permitir_exportaciones"])
+                        if not t_uf_on:
+                            st.caption(f"🔒 Activa arriba **{ETIQUETAS_MENU.get(t_uf_nom, t_uf_nom)}** para editar sus bloques internos.")
+                        for wk_u, wlbl_u in items_uf:
+                            es_exp_u = wk_u in EXPORT_WIDGET_KEYS
+                            val_wu = False if (es_exp_u and not u_exp_on) else bool(u_draft["widgets"].get(wk_u, True))
+                            k_uw = f"uov_w_{u_l}_{wk_u}_v{u_rev}"
+                            st.checkbox(
+                                wlbl_u + (" [EXPORT]" if es_exp_u else ""),
+                                value=val_wu,
+                                disabled=(not t_uf_on) or (es_exp_u and not u_exp_on),
+                                key=k_uw,
+                                on_change=_cb_uov_widget,
+                                args=(u_l, wk_u, k_uw),
+                            )
+
+                    ub1, ub2 = st.columns([1.4, 0.8])
+                    if ub1.button(f"💾 Guardar Permisos de @{u['username']}", type="primary", use_container_width=True, key=f"uov_save_{u_l}"):
+                        if u_draft["modo"] == "custom" and not any(v for s, v in u_draft["tabs"].items() if s != "🔊 Alertas por Voz"):
+                            st.session_state["admin_usr_cod_err"] = "⚠️ Selecciona al menos una pestaña habilitada para esta cuenta."
+                        else:
+                            perm_full_now = get_permisos_portal(cfg)
+                            ov_all = dict(perm_full_now.get("usuarios_override") or {})
+                            if u_draft["modo"] == "auto":
+                                ov_all.pop(u_l, None)
+                                msg_ov = f"Cuenta @{u['username']} restaurada a permisos automáticos ({auto_lbl_u})."
+                            elif u_draft["modo"] == "gerencial":
+                                ov_all[u_l] = {"modo": "gerencial"}
+                                msg_ov = f"Cuenta @{u['username']} asignada a 🏛️ Nivel Gerencial."
+                            else:
+                                exp_u_sv = bool(u_draft["permitir_exportaciones"])
+                                ov_all[u_l] = {
+                                    "modo": "custom",
+                                    "permitir_exportaciones": exp_u_sv,
+                                    "tabs": {
+                                        s: (False if s == "🔊 Alertas por Voz" else bool(u_draft["tabs"].get(s, False)))
+                                        for s in SECCIONES_MENU
+                                    },
+                                    "widgets": {
+                                        wk: (False if (wk in EXPORT_WIDGET_KEYS and not exp_u_sv) else bool(u_draft["widgets"].get(wk, True)))
+                                        for _, iw in WIDGETS_POR_PESTANA for wk, _ in iw
+                                    },
+                                }
+                                n_cu = sum(1 for v in ov_all[u_l]["tabs"].values() if v)
+                                b_tag = "con 💠 BETA" if ov_all[u_l]["tabs"].get("💠 BETA") else "sin BETA"
+                                msg_ov = f"Permisos personalizados guardados para @{u['username']} ({n_cu} pestañas, {b_tag})."
+                            perm_full_now["usuarios_override"] = ov_all
+                            cfg["permisos_portal"] = perm_full_now
+                            db.save_config(cfg)
+                            st.session_state.pop(f"uov_draft_{u_l}", None)
+                            st.session_state["edit_user_perm_target"] = None
+                            st.session_state["admin_usr_cod_msg"] = f"✅ {msg_ov}"
+                        st.session_state["admin_modal_open_sec"] = "usuarios"
+                        st.rerun()
+                    if ub2.button("✖️ Cerrar", use_container_width=True, key=f"uov_cancel_{u_l}"):
+                        st.session_state.pop(f"uov_draft_{u_l}", None)
+                        st.session_state["edit_user_perm_target"] = None
                         st.session_state["admin_modal_open_sec"] = "usuarios"
                         st.rerun()
 
@@ -7550,6 +7994,96 @@ def _render_bloque_solicitudes_urgentes(anio=None, mes=None, can_reassign=False,
             st.success("✅ No hay solicitudes urgentes abiertas en este momento.")
 
 
+def _render_pantalla_inicio_sin_beta(user, cfg, tabs_perm, w_perm, grupo_dept, sede_activa="Todas las Sedes", multi_sede_activo=False):
+    """
+    Pantalla de Inicio limpia (sin esfera ni micrófono de BETA) para cuentas
+    que tienen habilitada 🏠 Pantalla de Inicio pero NO tienen habilitado el uso de 💠 BETA.
+    """
+    now_h = datetime.now()
+    anio_h = str(now_h.year)
+    mes_h = logic.NOMBRES_MESES[now_h.month - 1]
+    areas_f = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
+
+    nivel_lbl = {
+        "gerencial": "🏛️ Nivel Gerencial",
+        "admin_interno": "👔 Administrador Interno",
+        "custom": "🎛️ Acceso Personalizado",
+        "mantenimiento": "🔧 Mantenimiento",
+        "otros": f"🏢 {user.get('departamento', 'Planta')}",
+    }.get(grupo_dept, f"🏢 {user.get('departamento', 'Planta')}")
+
+    st.markdown(_html_compact(f"""
+    <div style="background:linear-gradient(135deg,#0f294a 0%,#163b69 65%,#0284c7 100%);
+                border-radius:16px; padding:20px 24px; color:#ffffff; margin-bottom:14px;
+                box-shadow:0 4px 16px rgba(15,41,74,0.14);">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+                <div style="font-size:1.35rem; font-weight:900; letter-spacing:-0.2px;">
+                    🏠 Bienvenido, {html.escape(str(user.get('name', 'Usuario')))}
+                </div>
+                <div style="font-size:0.88rem; color:#bae6fd; margin-top:4px;">
+                    Resumen Operativo de Planta • {mes_h} {anio_h} {f'• {html.escape(sede_activa)}' if multi_sede_activo else ''}
+                </div>
+            </div>
+            <span style="background:rgba(255,255,255,0.16); border:1px solid rgba(255,255,255,0.35);
+                         padding:5px 12px; border-radius:999px; font-size:0.8rem; font-weight:700;">
+                {html.escape(nivel_lbl)}
+            </span>
+        </div>
+    </div>
+    """), unsafe_allow_html=True)
+
+    accesos_cand = [
+        (SECCIONES_MENU[0], "📝 Nueva Solicitud"),
+        (SECCIONES_MENU[1], "📋 Visor de Solicitudes"),
+        (SECCIONES_MENU[3], "🗓️ Plan Preventivo"),
+        (SECCIONES_MENU[5], "📊 Visor de Resultados"),
+        (SECCIONES_MENU[13], "🏭 Control de Máquinas"),
+        (SECCIONES_MENU[12], "💰 Control de Costos"),
+    ]
+    accesos_ok = [(k, lbl) for k, lbl in accesos_cand if tabs_perm.get(k, False)][:4]
+    if accesos_ok:
+        q_cols = st.columns(len(accesos_ok))
+        for q_c, (sec_k, sec_lbl) in zip(q_cols, accesos_ok):
+            if q_c.button(sec_lbl, use_container_width=True, key=f"home_nobeta_go_{sec_k}"):
+                st.session_state.seccion_activa = sec_k
+                st.rerun()
+
+    if w_perm.get("home_kpis_vivo", True):
+        abiertos = [t for t in db.get_tickets("Abierto") if areas_f is None or t.get("area") in areas_f]
+        crit_ab = sum(1 for t in abiertos if (t.get("prioridad") or "") == "Crítica")
+        alarmas_act = db.get_alertas_automaticas_live(solo_activas=True, limite=100)
+        prox_7 = db.get_proximos_mantenimientos_semana(dias=7)
+        if areas_f is not None:
+            prox_7 = [p for p in prox_7 if p.get("Área") in areas_f]
+        reps_bajos = [r for r in db.get_repuestos_inventario() if r["stock_actual"] <= r["stock_minimo"]]
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("🎫 OTs Abiertas", len(abiertos), delta=f"{crit_ab} críticas" if crit_ab else "Sin críticas", delta_color="inverse" if crit_ab else "normal")
+        k2.metric("🚨 Alarmas Activas", len(alarmas_act))
+        k3.metric("📆 PMs Próx. 7 Días", len(prox_7))
+        k4.metric("📦 Repuestos Stock Bajo", len(reps_bajos))
+
+    if w_perm.get("home_kpis_pmp", True):
+        matriz_h = db.get_matriz_solicitudes()
+        filas_m = [x for x in matriz_h.get(anio_h, {}).get(mes_h, []) if areas_f is None or x.get("area") in areas_f]
+        p_prog = sum(int(x.get("prevProgramados", 0)) for x in filas_m)
+        p_real = sum(int(x.get("prevRealizados", 0)) for x in filas_m)
+        p_pend = max(0, p_prog - p_real)
+        pct_pmp = round((p_real / p_prog) * 100.0, 1) if p_prog > 0 else 0.0
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("🗓️ PMs Programados", p_prog)
+        m2.metric("✅ PMs Ejecutados", p_real)
+        m3.metric("⏳ Pendientes (Backlog)", p_pend)
+        m4.metric("📈 Cumplimiento PMP", f"{pct_pmp:.1f}%")
+
+    if w_perm.get("home_urgentes", True):
+        _render_bloque_solicitudes_urgentes(anio=anio_h, mes=mes_h, can_reassign=False, key_prefix="home_nb_urg", max_height=420)
+
+    if w_perm.get("home_prox_7d", True):
+        _render_bloque_proximos_7_dias(max_height=420)
+
+
 def render_dashboard():
     user = st.session_state.current_user
     user_role = get_user_role(user)
@@ -7647,10 +8181,15 @@ def render_dashboard():
     if not multi_sede_activo and st.session_state.get("seccion_activa") == "🏢 Control por Sede":
         st.session_state.seccion_activa = "🧭 Empieza aquí"
 
-    # Garantizar que la pestaña activa esté habilitada para el departamento del usuario
+    # Garantizar que la pestaña activa esté habilitada para el perfil / permisos del usuario
     _beta_ok_usr = bool(
-        tabs_perm.get(SECCIONES_MENU[19], True)
-        and modulo_beta.usuario_puede_usar_beta(user, db.get_beta_config(cfg), is_admin=is_admin)
+        modulo_beta.usuario_puede_usar_beta(
+            user,
+            db.get_beta_config(cfg),
+            is_admin=is_admin,
+            is_superadmin=is_superadmin,
+            tab_beta_permitido=bool(tabs_perm.get(SECCIONES_MENU[19], True)),
+        )
     )
     if (
         not tabs_perm.get(st.session_state.get("seccion_activa"), True)
@@ -7685,13 +8224,17 @@ def render_dashboard():
     u_cod_emp_sb = (user.get("codigo_empleado") or "").strip()
     u_depto_base = "Acceso Global (Sin departamento)" if is_superadmin else str(user.get("departamento", ""))
     u_depto_esc = html.escape(f"{u_depto_base} • 🪪 {u_cod_emp_sb}" if u_cod_emp_sb else u_depto_base)
-    rol_pill_html = (
-        '<span style="display:inline-block; margin-top:6px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👑 Admin Principal</span>'
-        if is_superadmin else (
-            '<span style="display:inline-block; margin-top:6px; background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👔 Admin Interno</span>'
-            if is_admin_interno else ''
-        )
-    )
+    if is_superadmin:
+        rol_pill_html = '<span style="display:inline-block; margin-top:6px; background:#fef3c7; color:#92400e; border:1px solid #fcd34d; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👑 Admin Principal</span>'
+    elif is_admin_interno:
+        _sub_p = " • 🎛️ Custom" if grupo_dept == "custom" else (" • 🏛️ Gerencial" if grupo_dept == "gerencial" else "")
+        rol_pill_html = f'<span style="display:inline-block; margin-top:6px; background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">👔 Admin Interno{_sub_p}</span>'
+    elif grupo_dept == "gerencial":
+        rol_pill_html = '<span style="display:inline-block; margin-top:6px; background:#ecfdf5; color:#065f46; border:1px solid #6ee7b7; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">🏛️ Nivel Gerencial</span>'
+    elif grupo_dept == "custom":
+        rol_pill_html = '<span style="display:inline-block; margin-top:6px; background:#f0f9ff; color:#0369a1; border:1px solid #7dd3fc; padding:2px 9px; border-radius:999px; font-size:0.72rem; font-weight:800;">🎛️ Acceso Personalizado</span>'
+    else:
+        rol_pill_html = ''
     rev_pill_sb_html = '<div class="ec-sb-rev">Rev. 2.1</div>' if iot_visible else ''
     rev_pill_top_html = (
         '<span style="background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; padding:2px 8px; border-radius:999px; font-size:0.76rem; font-weight:800;">Rev. 2.1</span>'
@@ -7702,7 +8245,7 @@ def render_dashboard():
     # En Modo Pantalla Taller el lateral está oculto; mostramos la franja superior compacta como respaldo
     # (excepto en Pantalla de Inicio / BETA, donde el HUD holográfico ocupa toda la ventana e incluye su propio botón ☰ Menú)
     _sec_actual_top = st.session_state.get("seccion_activa")
-    if st.session_state.get("modo_pantalla_taller", False) and _sec_actual_top not in (SECCIONES_MENU[14], SECCIONES_MENU[19]):
+    if st.session_state.get("modo_pantalla_taller", False) and not (_beta_ok_usr and _sec_actual_top in (SECCIONES_MENU[14], SECCIONES_MENU[19])):
         st.markdown(_html_compact(f"""
         <div class="ec-topbar">
             <div class="ec-topbar-brand">{brand_top_html}</div>
@@ -7812,7 +8355,7 @@ def render_dashboard():
             exp_cfg_sb = _sb_grupo_expandido("⚙️ Configuración", st.session_state.seccion_activa in (sec_beta_sb, sec_voz_sb))
             with st.expander("⚙️ Configuración", expanded=exp_cfg_sb):
                 # 1. Control de escucha continua de BETA (solo Administrador Principal)
-                modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=True, mostrar_divider=False)
+                modulo_beta.render_beta_sidebar_control(db=db, cfg=cfg, user=user, is_admin=True, is_superadmin=True, mostrar_divider=False)
 
                 st.divider()
 
@@ -7869,10 +8412,15 @@ def render_dashboard():
                         st.session_state["modal_excel_abierto"] = True
 
                 if is_superadmin:
-                    n_m_sb = sum(1 for v in permisos["tabs"].values() if v["mantenimiento"])
-                    n_o_sb = sum(1 for v in permisos["tabs"].values() if v["otros"])
-                    if n_m_sb < len(SECCIONES_MENU) or n_o_sb < len(SECCIONES_MENU):
-                        st.caption(f"🎛️ Mant.: **{n_m_sb}/{len(SECCIONES_MENU)}** • Otros: **{n_o_sb}/{len(SECCIONES_MENU)}**")
+                    n_m_sb = sum(1 for s, v in permisos["tabs"].items() if s != "🔊 Alertas por Voz" and v["mantenimiento"])
+                    n_o_sb = sum(1 for s, v in permisos["tabs"].items() if s != "🔊 Alertas por Voz" and v["otros"])
+                    n_ai_sb = sum(1 for s, v in permisos["tabs"].items() if s != "🔊 Alertas por Voz" and v["admin_interno"])
+                    n_g_sb = sum(1 for s, v in permisos["tabs"].items() if s != "🔊 Alertas por Voz" and v["gerencial"])
+                    n_ov_sb = len(permisos.get("usuarios_override") or {})
+                    st.caption(
+                        f"🎛️ Mant:{n_m_sb} • Demás:{n_o_sb} • AI:{n_ai_sb} • Ger:{n_g_sb}"
+                        + (f" • {n_ov_sb} indiv." if n_ov_sb else "")
+                    )
 
         st.divider()
         st.markdown(_html_compact(f"""
@@ -8318,7 +8866,7 @@ def render_dashboard():
 
         # 4. AUTO-ACTUALIZACIÓN EN VIVO DEL HUD DE BETA (Flota, OTs por técnico, Alarmas, IoT, Stock)
         #    Solo refresca la pantalla si realmente cambió alguna condición en la BD (cero parpadeo en reposo).
-        _en_vista_beta_hud = st.session_state.get("seccion_activa") in (SECCIONES_MENU[14], SECCIONES_MENU[19])
+        _en_vista_beta_hud = _beta_ok_usr and (st.session_state.get("seccion_activa") in (SECCIONES_MENU[14], SECCIONES_MENU[19]))
         _sin_flujo_activo = (
             not modal_abierto_global
             and not st.session_state.get("beta_ticket_wizard")
@@ -8365,12 +8913,13 @@ def render_dashboard():
                 pass
 
     _monitor_global_ot_y_alertas()
-    if tabs_perm.get(SECCIONES_MENU[19], True) or tabs_perm.get(SECCIONES_MENU[14], True):
+    if _beta_ok_usr:
         modulo_beta.render_beta_global_overlay(
-            db, logic, cfg=cfg, user=user, is_admin=is_admin,
+            db, logic, cfg=cfg, user=user, is_admin=is_admin, is_superadmin=is_superadmin,
             sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
             tab_beta_key=SECCIONES_MENU[14],
             allow_export_pdf=bool(w_perm.get("beta_exportar_pdf", True) and allow_export_global),
+            tabs_perm=tabs_perm,
         )
     else:
         modulo_beta._inject_beta_wake_word_js(False)
@@ -11963,11 +12512,17 @@ def render_dashboard():
     # PESTAÑA 15: PANTALLA DE INICIO (BETA — HUD HOLOGRÁFICO A PANTALLA COMPLETA)
     # ==========================================================
     elif seccion_activa == SECCIONES_MENU[14]:
-        modulo_beta.render_beta_tab(
-            db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
-            user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-            w_perm=w_perm,
-        )
+        if _beta_ok_usr:
+            modulo_beta.render_beta_tab(
+                db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
+                user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+                w_perm=w_perm, tabs_perm=tabs_perm,
+            )
+        else:
+            _render_pantalla_inicio_sin_beta(
+                user=user, cfg=cfg, tabs_perm=tabs_perm, w_perm=w_perm,
+                grupo_dept=grupo_dept, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
+            )
 
     # ==========================================================
     # PESTAÑA 16: CONTROL DE HERRAMIENTAS E INSTRUMENTOS
@@ -12015,7 +12570,7 @@ def render_dashboard():
         modulo_beta.render_beta_tab(
             db, logic, is_admin=is_admin, is_superadmin=is_superadmin,
             user=user, sede_activa=sede_activa_sb, multi_sede_activo=multi_sede_activo,
-            w_perm=w_perm,
+            w_perm=w_perm, tabs_perm=tabs_perm,
         )
 
 

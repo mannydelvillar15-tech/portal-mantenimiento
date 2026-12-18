@@ -1390,9 +1390,25 @@ def _resolver_grupo_navegacion(texto_q: str, is_admin: bool = False, is_superadm
     return None
 
 
-def usuario_puede_usar_beta(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
-    if is_admin:
+def usuario_puede_usar_beta(
+    user: dict | None,
+    jcfg: dict,
+    is_admin: bool = False,
+    is_superadmin: bool | None = None,
+    tab_beta_permitido: bool | None = None,
+) -> bool:
+    """
+    Evalúa si el usuario puede utilizar BETA (hablar/chatear/consultar).
+    - El Administrador Principal (superadmin) siempre tiene acceso.
+    - Si Control de Módulos / excepción individual entrega `tab_beta_permitido` (True/False),
+      esa decisión manda para Admin Interno, Nivel Gerencial, Mantenimiento y Demás deptos.
+    - Nunca otorga acceso a la configuración global de BETA (reservada a superadmin).
+    """
+    es_sa = bool(is_superadmin) if is_superadmin is not None else _es_superadmin_user(user)
+    if es_sa:
         return True
+    if tab_beta_permitido is not None:
+        return bool(tab_beta_permitido)
     deptos = jcfg.get("deptos_habilitados") or ["TODOS"]
     if "TODOS" in deptos:
         return True
@@ -1400,8 +1416,14 @@ def usuario_puede_usar_beta(user: dict | None, jcfg: dict, is_admin: bool = Fals
     return any(str(x).strip().lower() == d_u for x in deptos)
 
 
-def usuario_puede_acciones_beta(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
-    if is_admin:
+def usuario_puede_acciones_beta(
+    user: dict | None,
+    jcfg: dict,
+    is_admin: bool = False,
+    is_superadmin: bool | None = None,
+) -> bool:
+    es_sa = bool(is_superadmin) if is_superadmin is not None else _es_superadmin_user(user)
+    if es_sa or is_admin:
         return True
     deptos = jcfg.get("deptos_acciones") or ["Mantenimiento"]
     if "TODOS" in deptos:
@@ -1410,9 +1432,22 @@ def usuario_puede_acciones_beta(user: dict | None, jcfg: dict, is_admin: bool = 
     return any(str(x).strip().lower() == d_u for x in deptos)
 
 
-def usuario_puede_costos_beta(user: dict | None, jcfg: dict, is_admin: bool = False) -> bool:
-    if is_admin:
+def usuario_puede_costos_beta(
+    user: dict | None,
+    jcfg: dict,
+    is_admin: bool = False,
+    is_superadmin: bool | None = None,
+    tab_costos_permitido: bool | None = None,
+) -> bool:
+    """
+    BETA solo revela datos de costos si el usuario es Administrador Principal o tiene
+    habilitado el módulo 💰 Control de Costos en su perfil / permisos personalizados.
+    """
+    es_sa = bool(is_superadmin) if is_superadmin is not None else _es_superadmin_user(user)
+    if es_sa:
         return True
+    if tab_costos_permitido is not None:
+        return bool(tab_costos_permitido)
     deptos = jcfg.get("deptos_costos") or ["Mantenimiento"]
     if "TODOS" in deptos:
         return True
@@ -8891,6 +8926,7 @@ def render_beta_tab(
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
     w_perm: dict | None = None,
+    tabs_perm: dict | None = None,
 ) -> None:
     """
     Renderiza BETA como Pantalla de Inicio holográfica a ventana completa (sin scroll vertical):
@@ -9015,11 +9051,19 @@ def render_beta_tab(
     cfg = db.get_config()
     jcfg = db.get_beta_config(cfg)
     areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
-    if not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin):
-        st.warning("🔒 El acceso a **BETA** no está habilitado para tu departamento. Solicítalo al Administrador.")
+    _tab_beta_ok = tabs_perm.get("💠 BETA") if isinstance(tabs_perm, dict) and "💠 BETA" in tabs_perm else None
+    _tab_costos_ok = tabs_perm.get("💰 Control de Costos") if isinstance(tabs_perm, dict) and "💰 Control de Costos" in tabs_perm else None
+    if not usuario_puede_usar_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=is_superadmin, tab_beta_permitido=_tab_beta_ok
+    ):
+        st.warning("🔒 El acceso a **BETA** no está habilitado para tu cuenta. Solicítalo al Administrador Principal.")
         return
-    puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
-    puede_acciones = usuario_puede_acciones_beta(user, jcfg, is_admin=is_admin)
+    puede_ver_costos = usuario_puede_costos_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=is_superadmin, tab_costos_permitido=_tab_costos_ok
+    )
+    puede_acciones = usuario_puede_acciones_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=is_superadmin
+    )
     wp_b = w_perm or {}
     ver_beta_cmds = wp_b.get("beta_comandos_rapidos", True)
     ver_beta_vis = wp_b.get("beta_vision_manuales", True)
@@ -9508,15 +9552,16 @@ def render_beta_sidebar_control(
     cfg: dict | None = None,
     user: dict | None = None,
     is_admin: bool = False,
+    is_superadmin: bool | None = None,
     mostrar_divider: bool = True,
 ) -> None:
     """
     Muestra el estado global de 'BETA Siempre Activo' bajo ⚙️ Configuración -> BETA.
-    - Siempre encendido por defecto para todo departamento autorizado.
-    - Solo el Administrador puede apagarlo o volverlo a encender (persistido en BD).
+    - Solo el Administrador Principal (superadmin) puede apagarlo o volverlo a encender (persistido en BD).
     """
+    es_sa = bool(is_superadmin) if is_superadmin is not None else _es_superadmin_user(user)
     jcfg = db.get_beta_config(cfg) if db is not None else {}
-    if user is not None and not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin):
+    if user is not None and not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin, is_superadmin=es_sa):
         return
 
     cur_global = bool(jcfg.get("siempre_activo_global", True))
@@ -9535,7 +9580,7 @@ def render_beta_sidebar_control(
     if mostrar_divider:
         st.divider()
 
-    if is_admin and db is not None:
+    if es_sa and db is not None:
         activo_sb = st.toggle(
             "🎙️ BETA Siempre Activo",
             key="beta_global_toggle_sb",
@@ -9747,10 +9792,12 @@ def render_beta_global_overlay(
     cfg: dict,
     user: dict,
     is_admin: bool = False,
+    is_superadmin: bool | None = None,
     sede_activa: str = "Todas las Sedes",
     multi_sede_activo: bool = False,
     tab_beta_key: str = "🧭 Empieza aquí",
     allow_export_pdf: bool = True,
+    tabs_perm: dict | None = None,
 ) -> None:
     """
     Puente global de BETA activo en TODAS las pestañas del portal:
@@ -9760,14 +9807,23 @@ def render_beta_global_overlay(
     """
     user = user or {}
     jcfg = db.get_beta_config(cfg)
-    if not usuario_puede_usar_beta(user, jcfg, is_admin=is_admin):
+    es_sa_ov = bool(is_superadmin) if is_superadmin is not None else _es_superadmin_user(user)
+    _tab_beta_ov = tabs_perm.get("💠 BETA") if isinstance(tabs_perm, dict) and "💠 BETA" in tabs_perm else None
+    _tab_costos_ov = tabs_perm.get("💰 Control de Costos") if isinstance(tabs_perm, dict) and "💰 Control de Costos" in tabs_perm else None
+    if not usuario_puede_usar_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=es_sa_ov, tab_beta_permitido=_tab_beta_ov
+    ):
         _inject_beta_wake_word_js(False, jcfg=jcfg)
         return
     activo = bool(jcfg.get("siempre_activo_global", True))
     api_conectada = bool(_get_gemini_api_key())
     areas_filtro = set(db.get_areas_de_sede(sede_activa, cfg)) if multi_sede_activo else None
-    puede_ver_costos = usuario_puede_costos_beta(user, jcfg, is_admin=is_admin)
-    puede_acciones = usuario_puede_acciones_beta(user, jcfg, is_admin=is_admin)
+    puede_ver_costos = usuario_puede_costos_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=es_sa_ov, tab_costos_permitido=_tab_costos_ov
+    )
+    puede_acciones = usuario_puede_acciones_beta(
+        user, jcfg, is_admin=is_admin, is_superadmin=es_sa_ov
+    )
 
     # Ocultar el input puente fuera de pantalla (siempre enfocable para clic en esfera y voz continua)
     st.markdown("""
