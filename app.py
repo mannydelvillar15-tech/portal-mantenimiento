@@ -1052,23 +1052,53 @@ def render_auth_screen():
 
     with col_izq:
         st.markdown("""
-        <div style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-                    padding: 36px 32px; border-radius: 18px; color: white;">
-            <div style="background:#4f46e5; width:56px; height:56px; border-radius:14px;
-                        display:flex; align-items:center; justify-content:center; font-size:28px; margin-bottom:20px;">
-                ⚙️
+        <style>
+            /* Estilos exclusivos de la pantalla de Inicio de Sesión (no afectan el resto del portal) */
+            .block-container,
+            [data-testid="stMainBlockContainer"] {
+                padding-top: 0.75rem !important;
+                padding-bottom: 3.6rem !important;
+            }
+            div[data-testid="stColumn"]:has(.ec-login-hero) > div > div[data-testid="stVerticalBlock"],
+            div[data-testid="column"]:has(.ec-login-hero) > div > div[data-testid="stVerticalBlock"] {
+                gap: 0.45rem !important;
+            }
+            div[data-testid="stColumn"]:has(.ec-login-hero) div[data-testid="stElementContainer"]:has(iframe[height="0"]),
+            div[data-testid="column"]:has(.ec-login-hero) div[data-testid="stElementContainer"]:has(iframe[height="0"]),
+            div[data-testid="stColumn"]:has(.ec-login-hero) div.element-container:has(iframe[height="0"]) {
+                position: absolute !important;
+                width: 0 !important;
+                height: 0 !important;
+                min-height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                overflow: hidden !important;
+                pointer-events: none !important;
+            }
+            div[data-testid="stColumn"]:has(.ec-login-hero) [data-testid="stForm"],
+            div[data-testid="column"]:has(.ec-login-hero) [data-testid="stForm"] {
+                padding: 12px 14px !important;
+            }
+        </style>
+        <div class="ec-login-hero" style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+                    padding: 15px 19px; border-radius: 16px; color: white; margin-bottom: 2px;">
+            <div style="display:flex; align-items:center; gap:12px; margin-bottom:9px;">
+                <div style="background:#4f46e5; width:38px; height:38px; min-width:38px; border-radius:10px;
+                            display:flex; align-items:center; justify-content:center; font-size:20px;">
+                    ⚙️
+                </div>
+                <div style="font-size: 1.5rem; font-weight: 900; line-height: 1.1; margin: 0;">
+                    Portal de <span style="color: #818cf8;">Mantenimiento</span>
+                </div>
             </div>
-            <h1 style="font-size: 2.25rem; font-weight: 900; margin-bottom: 10px; line-height: 1.1;">
-                Portal de <span style="color: #818cf8;">Mantenimiento</span>
-            </h1>
-            <p style="color: #cbd5e1; font-size: 1.0rem; line-height: 1.55;">
+            <p style="color: #cbd5e1; font-size: 0.87rem; line-height: 1.4; margin: 0 0 10px 0;">
                 Gestión inteligente de activos, control de averías, telemetría IoT Universal (Rev. 2.1) y planificación preventiva centralizada en una sola plataforma sincronizada.
             </p>
-           <div style="margin-top:22px; padding:11px 15px; background:rgba(251, 191, 36, 0.12); border:1px solid rgba(251, 191, 36, 0.4); border-radius:10px; display:flex; align-items:center; gap:10px;">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="#fbbf24" style="flex-shrink:0;">
+            <div style="padding:7px 12px; background:rgba(251, 191, 36, 0.12); border:1px solid rgba(251, 191, 36, 0.4); border-radius:9px; display:flex; align-items:center; gap:8px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="#fbbf24" style="flex-shrink:0;">
                     <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
                 </svg>
-                <span style="color:#fef3c7; font-size:0.92rem; font-weight:600;">Acceso exclusivo para personal autorizado de planta.</span>
+                <span style="color:#fef3c7; font-size:0.84rem; font-weight:600;">Acceso exclusivo para personal autorizado de planta.</span>
             </div>
         </div>
         """, unsafe_allow_html=True)
