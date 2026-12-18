@@ -1020,30 +1020,65 @@ except Exception:
 # PANTALLA DE AUTENTICACIÓN (LOGIN / REGISTRO)
 # ==========================================
 def render_auth_screen():
+    cfg = db.get_config()
+    departamentos = cfg.get("departamentos", db.DEFAULT_DEPARTAMENTOS)
+
+    def _completar_login_portal(user_match):
+        db.log_login(user_match)
+        st.session_state.current_user = user_match
+        st.session_state.authenticated = True
+        st.session_state.seccion_activa = "🧭 Empieza aquí"
+        st.session_state["last_human_activity_ts"] = time.time()
+        st.session_state["beta_login_greeting_pending"] = True
+        for _clr_lg in (
+            "beta_login_greeting_done_sig", "beta_login_greeting_card",
+            "beta_global_response", "beta_login_flow", "beta_login_ui_feedback",
+            "beta_login_ui_speak", "reg_prefill_sig", "reg_cod_emp",
+            "reg_solicitante", "reg_origen",
+        ):
+            st.session_state.pop(_clr_lg, None)
+        pol_u = db.resolver_politica_sesion_usuario(user_match)
+        st.session_state["modo_pantalla_taller"] = bool(pol_u.get("modo_taller_auto", False))
+        try:
+            if pol_u["timeout_min"] == 0 or pol_u["accion_expiracion"] == "inicio":
+                st.query_params["kiosk"] = db.generar_token_sesion_persistente(user_match["username"])
+            elif "kiosk" in st.query_params:
+                del st.query_params["kiosk"]
+        except Exception:
+            pass
+        st.rerun()
+
     col_izq, col_der = st.columns([1.1, 1], gap="large")
 
     with col_izq:
         st.markdown("""
         <div style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-                    padding: 48px 36px; border-radius: 18px; color: white; height: 100%;">
-            <div style="background:#4f46e5; width:60px; height:60px; border-radius:14px;
-                        display:flex; align-items:center; justify-content:center; font-size:30px; margin-bottom:24px;">
+                    padding: 36px 32px; border-radius: 18px; color: white;">
+            <div style="background:#4f46e5; width:56px; height:56px; border-radius:14px;
+                        display:flex; align-items:center; justify-content:center; font-size:28px; margin-bottom:20px;">
                 ⚙️
             </div>
-            <h1 style="font-size: 2.4rem; font-weight: 900; margin-bottom: 12px; line-height: 1.1;">
+            <h1 style="font-size: 2.25rem; font-weight: 900; margin-bottom: 10px; line-height: 1.1;">
                 Portal de <span style="color: #818cf8;">Mantenimiento</span>
             </h1>
-            <p style="color: #cbd5e1; font-size: 1.05rem; line-height: 1.6;">
+            <p style="color: #cbd5e1; font-size: 1.0rem; line-height: 1.55;">
                 Gestión inteligente de activos, control de averías, telemetría IoT Universal (Rev. 2.1) y planificación preventiva centralizada en una sola plataforma sincronizada.
             </p>
-           <div style="margin-top:28px; padding:12px 16px; background:rgba(251, 191, 36, 0.12); border:1px solid rgba(251, 191, 36, 0.4); border-radius:10px; display:flex; align-items:center; gap:10px;">
+           <div style="margin-top:22px; padding:11px 15px; background:rgba(251, 191, 36, 0.12); border:1px solid rgba(251, 191, 36, 0.4); border-radius:10px; display:flex; align-items:center; gap:10px;">
                 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="#fbbf24" style="flex-shrink:0;">
                     <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zM9 6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9V6z"/>
                 </svg>
-                <span style="color:#fef3c7; font-size:0.95rem; font-weight:600;">Acceso exclusivo para personal autorizado de planta.</span>
+                <span style="color:#fef3c7; font-size:0.92rem; font-weight:600;">Acceso exclusivo para personal autorizado de planta.</span>
             </div>
         </div>
         """, unsafe_allow_html=True)
+
+        # Asistente BETA en modo acceso seguro (Modo Híbrido: Voz + RFID + PIN / Palabra)
+        modulo_beta.render_beta_login_assistant(
+            db=db,
+            cfg=cfg,
+            on_login_success=_completar_login_portal,
+        )
 
     with col_der:
         def generar_usuario_auto(nombre_str):
@@ -1058,16 +1093,10 @@ def render_auth_screen():
             return sin_tildes
 
         tab_login, tab_reg = st.tabs(["🔐 Iniciar Sesión", "📝 Crear Cuenta"])
-        cfg = db.get_config()
-        departamentos = cfg.get("departamentos", db.DEFAULT_DEPARTAMENTOS)
 
         with tab_login:
             st.subheader("Bienvenido de nuevo")
             st.caption("Ingresa tus credenciales para continuar.")
-            modulo_beta._inject_beta_wake_word_js(False)
-            _lgt_sp = st.session_state.pop("auth_logout_speak_pending", None)
-            if _lgt_sp and _lgt_sp.get("texto"):
-                modulo_beta.reproducir_voz_beta_js(_lgt_sp["texto"], _lgt_sp["nonce"], con_chime=True)
             if st.session_state.get("auth_logout_beta_msg"):
                 st.info(st.session_state.pop("auth_logout_beta_msg"))
             if st.session_state.get("auth_timeout_msg"):
@@ -1082,27 +1111,7 @@ def render_auth_screen():
                     else:
                         user_match = db.authenticate_user(u_login.strip(), p_login.strip())
                         if user_match:
-                            db.log_login(user_match)
-                            st.session_state.current_user = user_match
-                            st.session_state.authenticated = True
-                            st.session_state.seccion_activa = "🧭 Empieza aquí"
-                            st.session_state["last_human_activity_ts"] = time.time()
-                            st.session_state["beta_login_greeting_pending"] = True
-                            st.session_state.pop("beta_login_greeting_done_sig", None)
-                            st.session_state.pop("beta_login_greeting_card", None)
-                            st.session_state.pop("beta_global_response", None)
-                            for _rk in ("reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen"):
-                                st.session_state.pop(_rk, None)
-                            pol_u = db.resolver_politica_sesion_usuario(user_match)
-                            st.session_state["modo_pantalla_taller"] = bool(pol_u.get("modo_taller_auto", False))
-                            try:
-                                if pol_u["timeout_min"] == 0 or pol_u["accion_expiracion"] == "inicio":
-                                    st.query_params["kiosk"] = db.generar_token_sesion_persistente(user_match["username"])
-                                elif "kiosk" in st.query_params:
-                                    del st.query_params["kiosk"]
-                            except Exception:
-                                pass
-                            st.rerun()
+                            _completar_login_portal(user_match)
                         else:
                             st.error("Usuario o contraseña incorrectos.")
 
@@ -3283,17 +3292,29 @@ def modal_historial_accesos():
                     opts_u_fch.append(u_a)
                     u_fch_lbls[u_a] = f"@{u_a}"
 
-            ses_act_ok = db.sesion_autorizada_fichaje(
+            auth_fch_cur = db.evaluar_autorizacion_fichaje(
                 cur_u, cfg=cfg, modo_taller_on=bool(st.session_state.get("modo_pantalla_taller", False))
             )
+            if auth_fch_cur["autorizado"]:
+                lbl_est_fch = "🟢 **Autorizada como estación de fichaje**"
+            elif auth_fch_cur["motivo"] == "deshabilitado":
+                lbl_est_fch = "🔴 **Fichaje deshabilitado globalmente**"
+            elif auth_fch_cur["falta_modo_taller"]:
+                lbl_est_fch = "🟡 **En lista, pero requiere activar Modo Pantalla Taller (o desmarcar la casilla derecha)**"
+            else:
+                lbl_est_fch = "⚪ **No autorizada actualmente** *(añade tu cuenta abajo y pulsa Guardar)*"
             st.caption(
-                f"Sesión actual: **`@{cur_u.get('username', '')}`** ({cur_u.get('name', '')}) — "
-                + ("🟢 **Autorizada como estación de fichaje**" if ses_act_ok else "⚪ **No autorizada actualmente**")
+                f"Sesión actual: **`@{cur_u.get('username', '')}`** ({cur_u.get('name', '')}) — {lbl_est_fch}"
             )
 
             fc_a1, fc_a2 = st.columns([1.0, 1.35])
             fch_hab = fc_a1.checkbox("⏱️ Habilitar Fichaje RFID + PIN en Taller", value=fcfg_adm["habilitado"], key="fch_adm_hab")
-            fch_req_taller = fc_a2.checkbox("📺 Exigir Modo Pantalla Taller activo para mostrar fichaje", value=fcfg_adm["requerir_modo_taller"], key="fch_adm_taller")
+            fch_req_taller = fc_a2.checkbox(
+                "📺 Exigir Modo Pantalla Taller activo para mostrar fichaje",
+                value=fcfg_adm["requerir_modo_taller"],
+                help="Aplica a cuentas de taller/estándar: exige ocultar el menú lateral (Modo Pantalla Taller). Si @admin figura en la lista autorizada, puede fichar incluso con el menú visible.",
+                key="fch_adm_taller",
+            )
 
             fch_users_sel = st.multiselect(
                 "Cuentas / sesiones autorizadas para fichar",
@@ -3405,6 +3426,99 @@ def modal_historial_accesos():
                 st.session_state["admin_sesion_msg"] = (
                     f"✅ Cierre de sesión por BETA actualizado: **{'Activo' if cs_hab else 'Desactivado'}** "
                     f"({modos_cs_lbls[cs_modo_sel]})."
+                )
+                st.rerun()
+
+            st.markdown("---")
+            st.markdown("**💠 Inicio de Sesión Asistido por BETA (Modo Híbrido)**")
+            st.caption(
+                "Habilita a **BETA** en la pantalla de acceso únicamente para las cuentas seleccionadas aquí "
+                "(siempre validando su permiso de uso de BETA y sin exponer datos de planta antes de iniciar sesión)."
+            )
+            lb_act_cur = bool(jcfg_ses.get("login_beta_activo", True))
+            lb_modo_cur = str(jcfg_ses.get("login_beta_modo") or "hibrido")
+            lb_users_cur = list(jcfg_ses.get("login_beta_usuarios") or ["admin"])
+            lb_pal_cur = str(jcfg_ses.get("login_beta_palabra") or "Acceso Planta")
+
+            modos_lb_opts = ["hibrido", "rfid_pin", "pin", "rfid"]
+            if lb_modo_cur not in modos_lb_opts:
+                lb_modo_cur = "hibrido"
+            modos_lb_lbls = {
+                "hibrido": "🔀 Híbrido (Token RFID, PIN/Contraseña o Palabra de Autorización)",
+                "rfid_pin": "💳 Token RFID o PIN / Contraseña de la cuenta",
+                "pin": "🔢 Solo PIN / Contraseña de la cuenta",
+                "rfid": "💳 Solo Token RFID vinculado al técnico",
+            }
+
+            lb_r1_c1, lb_r1_c2 = st.columns([1.05, 1.45], vertical_alignment="center")
+            lb_hab = lb_r1_c1.checkbox(
+                "🎙️ Habilitar BETA en Inicio de Sesión",
+                value=lb_act_cur,
+                help="Muestra a BETA en modo acceso en la pantalla de login para las cuentas autorizadas.",
+                key="ses_beta_login_hab",
+            )
+            lb_modo_sel = lb_r1_c2.selectbox(
+                "Método de verificación al ingresar",
+                modos_lb_opts,
+                index=modos_lb_opts.index(lb_modo_cur),
+                format_func=lambda k: modos_lb_lbls[k],
+                disabled=not lb_hab,
+                key="ses_beta_login_modo",
+            )
+
+            u_lb_opts = [u["username"] for u in users_ses_list]
+            u_lb_lbls = {
+                u["username"]: f"@{u['username']} — {u['name']} ({'Admin Principal' if u.get('role') == 'superadmin' else u.get('departamento', '')})"
+                for u in users_ses_list
+            }
+            for u_ex_lb in lb_users_cur:
+                if u_ex_lb not in u_lb_opts:
+                    u_lb_opts.append(u_ex_lb)
+                    u_lb_lbls[u_ex_lb] = f"@{u_ex_lb}"
+
+            lb_users_sel = st.multiselect(
+                "Cuentas con permiso para iniciar sesión con BETA",
+                u_lb_opts,
+                default=[u for u in lb_users_cur if u in u_lb_opts],
+                format_func=lambda k: u_lb_lbls.get(k, k),
+                disabled=not lb_hab,
+                help="Solo estas cuentas (y siempre que tengan permiso de uso de BETA) podrán acceder mediante BETA.",
+                key="ses_beta_login_users",
+            )
+
+            lb_r2_c1, lb_r2_c2 = st.columns([1.85, 0.75], vertical_alignment="bottom")
+            lb_ver_pal = lb_r2_c2.checkbox(
+                "👁️ Mostrar",
+                value=False,
+                disabled=(not lb_hab or lb_modo_sel != "hibrido"),
+                key="ses_beta_login_show",
+            )
+            lb_pal_inp = lb_r2_c1.text_input(
+                "Palabra o frase de autorización para acceso (solo Modo Híbrido)",
+                value=lb_pal_cur,
+                type="default" if lb_ver_pal else "password",
+                max_chars=60,
+                disabled=(not lb_hab or lb_modo_sel != "hibrido"),
+                placeholder="Ej. Acceso Planta, Llave Taller...",
+                help="Permite validar el acceso dictando esta frase además de Token RFID o PIN (ignora mayúsculas y tildes).",
+                key="ses_beta_login_pal",
+            )
+
+            if st.button("💾 Guardar Inicio de Sesión con BETA", type="primary", use_container_width=True, key="btn_save_beta_login_cfg"):
+                pal_lb_clean = (lb_pal_inp or "").strip()
+                if lb_hab and lb_modo_sel == "hibrido" and len(pal_lb_clean) < 2:
+                    st.session_state["admin_sesion_err"] = "⚠️ La palabra de autorización de acceso debe tener al menos 2 caracteres."
+                    st.rerun()
+                nuevo_jcfg_lb = dict(db.get_beta_config(cfg))
+                nuevo_jcfg_lb["login_beta_activo"] = bool(lb_hab)
+                nuevo_jcfg_lb["login_beta_modo"] = lb_modo_sel
+                nuevo_jcfg_lb["login_beta_usuarios"] = list(lb_users_sel)
+                if pal_lb_clean:
+                    nuevo_jcfg_lb["login_beta_palabra"] = pal_lb_clean
+                db.save_beta_config(nuevo_jcfg_lb)
+                st.session_state["admin_sesion_msg"] = (
+                    f"✅ Inicio de sesión con BETA actualizado: **{'Activo' if lb_hab else 'Desactivado'}** "
+                    f"({modos_lb_lbls[lb_modo_sel]} • {len(lb_users_sel)} cuenta(s) autorizada(s))."
                 )
                 st.rerun()
 
@@ -7737,7 +7851,7 @@ def render_dashboard():
             for _bk in (
                 "beta_login_greeting_pending", "beta_login_greeting_done_sig",
                 "beta_login_greeting_card", "beta_login_speak_nonce",
-                "beta_global_response", "beta_messages", "beta_hist_loaded_user", "beta_logout_auth_pending", "sb_expand_grupos", "sb_expand_nonce",
+                "beta_global_response", "beta_messages", "beta_hist_loaded_user", "beta_logout_auth_pending", "beta_login_flow", "beta_login_ui_feedback", "beta_login_ui_speak", "sb_expand_grupos", "sb_expand_nonce",
                 "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
             ):
                 st.session_state.pop(_bk, None)

@@ -8402,7 +8402,7 @@ def _aplicar_pending_actions(p_acts: dict) -> bool:
             "beta_login_greeting_pending", "beta_login_greeting_done_sig",
             "beta_login_greeting_card", "beta_login_speak_nonce",
             "beta_global_response", "beta_messages", "beta_hist_loaded_user",
-            "beta_logout_auth_pending", "sb_expand_grupos", "sb_expand_nonce",
+            "beta_logout_auth_pending", "beta_login_flow", "beta_login_ui_feedback", "beta_login_ui_speak", "sb_expand_grupos", "sb_expand_nonce",
             "reg_prefill_sig", "reg_cod_emp", "reg_solicitante", "reg_origen",
         ):
             st.session_state.pop(_bk_out, None)
@@ -10148,4 +10148,745 @@ def render_beta_global_overlay(
             if gb4.button("✖️ Cerrar", use_container_width=True, key="btn_jg_close"):
                 st.session_state.pop("beta_global_response", None)
                 st.session_state["beta_global_stop_nonce"] = f"gw_cl_{datetime.now().strftime('%H%M%S%f')}"
+                st.rerun()
+
+
+# ==============================================================================
+# 6. INICIO DE SESIÓN ASISTIDO POR BETA (MODO HÍBRIDO: VOZ + RFID + PIN / PALABRA)
+# ==============================================================================
+
+_MODOS_LOGIN_BETA_INFO = {
+    "hibrido": ("🔀 HÍBRIDO: VOZ • RFID • PIN • PALABRA", "acerca tu token RFID, dime tu PIN o la palabra de autorización"),
+    "rfid_pin": ("💳 RFID + PIN / CONTRASEÑA", "acerca tu token RFID o dime tu PIN de cuenta"),
+    "pin": ("🔢 VOZ + PIN / CONTRASEÑA", "dime o escribe el PIN de tu cuenta"),
+    "rfid": ("💳 SOLO TOKEN RFID", "acerca tu token RFID al lector USB"),
+}
+
+
+def _resolver_usuario_login_beta_por_texto(
+    texto_in: str,
+    db,
+    cfg: dict,
+    jcfg: dict,
+) -> tuple[dict | None, bool, bool]:
+    """
+    Busca una cuenta que tenga permiso explícito de inicio de sesión con BETA
+    a partir de texto dictado o escrito (username, nombre completo o alias de admin).
+    Nunca retorna ni expone cuentas no autorizadas.
+    Retorna `(user_dict_o_None, es_ambiguo, texto_tenia_candidato)`.
+    """
+    norm = _normalizar_texto_auth(texto_in)
+    if not norm:
+        return None, False, False
+
+    stop_login = {
+        "beta", "veta", "oye", "hola", "hey", "por", "favor",
+        "iniciar", "inicia", "iniciame", "abrir", "abre", "abreme",
+        "sesion", "cuenta", "entrar", "entra", "ingresar", "ingresa",
+        "acceder", "accede", "acceso", "conectar", "conectame", "conectarme",
+        "login", "como", "con", "de", "del", "para", "al", "el", "la",
+        "mi", "soy", "usuario", "cambiar", "cambia", "portal", "sistema", "quiero",
+    }
+    toks = [t for t in norm.split() if t and t not in stop_login]
+    cand_txt = " ".join(toks).strip()
+    if not cand_txt:
+        return None, False, False
+
+    users_all = db.get_all_users() or []
+    autorizados = [
+        u for u in users_all
+        if db.usuario_autorizado_login_beta(u, cfg=cfg, jcfg=jcfg)
+    ]
+    if not autorizados:
+        return None, False, True
+
+    scored: list[tuple[int, dict]] = []
+    for u in autorizados:
+        uname = str(u.get("username") or "").strip()
+        name = str(u.get("name") or "").strip()
+        u_norm = _normalizar_texto_auth(uname)
+        u_compact = re.sub(r"[^a-z0-9]", "", u_norm)
+        n_norm = _normalizar_texto_auth(name)
+        c_compact = re.sub(r"[^a-z0-9]", "", cand_txt)
+
+        sc = 0
+        if uname.lower() == "admin" and (
+            cand_txt in ("admin", "administrador", "administrador principal", "admin principal", "superadmin", "principal")
+            or "administrador" in cand_txt
+        ):
+            sc = 120
+        elif cand_txt == u_norm or (u_compact and c_compact == u_compact):
+            sc = 115
+        elif n_norm and cand_txt == n_norm:
+            sc = 112
+        elif n_norm and len(cand_txt) >= 4 and (cand_txt in n_norm or n_norm in cand_txt):
+            sc = 95
+        elif u_norm and len(cand_txt) >= 4 and (cand_txt in u_norm or u_norm in cand_txt):
+            sc = 90
+        else:
+            ref_toks = set(u_norm.split()) | set(n_norm.split())
+            ref_toks = {rt for rt in ref_toks if len(rt) >= 2}
+            if toks and ref_toks:
+                hits = 0
+                for qt in toks:
+                    if qt in ref_toks:
+                        hits += 1
+                    elif len(qt) >= 3 and any(rt.startswith(qt) or qt.startswith(rt) for rt in ref_toks if len(rt) >= 3):
+                        hits += 1
+                if hits > 0:
+                    sc = int(78 * hits / max(len(toks), 1)) + hits * 6
+
+        if sc >= 62:
+            scored.append((sc, u))
+
+    if not scored:
+        return None, False, True
+    scored.sort(key=lambda kv: kv[0], reverse=True)
+    if len(scored) > 1 and (scored[0][0] - scored[1][0]) < 8 and scored[0][0] < 110:
+        return None, True, True
+    return scored[0][1], False, True
+
+
+def _validar_credencial_login_beta(texto_in: str, target_user: dict, db, jcfg: dict) -> tuple[bool, str]:
+    """
+    Valida la verificación de segundo paso en pantalla de login según `login_beta_modo`:
+      - 'pin' / 'rfid_pin' / 'hibrido': valida PIN o contraseña real contra `db.authenticate_user`.
+      - 'hibrido': también acepta la palabra/frase de autorización configurada (`login_beta_palabra`).
+    Nunca revela la clave ni la palabra esperada.
+    """
+    modo = str(jcfg.get("login_beta_modo") or "hibrido").strip().lower()
+    raw_s = str(texto_in or "").strip()
+    norm_in = _normalizar_texto_auth(raw_s)
+    if not raw_s:
+        return False, ""
+
+    if modo in ("hibrido", "rfid_pin", "pin"):
+        uname = str((target_user or {}).get("username") or "").strip()
+        if uname:
+            cands = [raw_s]
+            raw_compact = re.sub(r"\s+", "", raw_s)
+            if raw_compact and raw_compact not in cands:
+                cands.append(raw_compact)
+            digs_only = re.sub(r"\D", "", raw_s)
+            if digs_only and digs_only not in cands:
+                cands.append(digs_only)
+            digs_voz = _extraer_digitos_pin_voz(raw_s)
+            if digs_voz and digs_voz not in cands:
+                cands.append(digs_voz)
+            for cand in cands:
+                try:
+                    if db.authenticate_user(uname, cand):
+                        return True, "PIN / Contraseña"
+                except Exception:
+                    pass
+
+    if modo == "hibrido":
+        pal_cfg = _normalizar_texto_auth(jcfg.get("login_beta_palabra") or "Acceso Planta")
+        if pal_cfg and len(pal_cfg) >= 2:
+            if norm_in == pal_cfg or re.search(r"(?:^|\s)" + re.escape(pal_cfg) + r"(?:$|\s)", norm_in):
+                return True, "Palabra de autorización"
+
+    return False, ""
+
+
+def _procesar_comando_login_beta(cmd_txt: str, db, cfg: dict, jcfg: dict) -> dict:
+    """
+    Motor conversacional seguro de BETA en la pantalla de Inicio de Sesión (sin acceso a datos de planta).
+    """
+    raw = str(cmd_txt or "").strip()
+    if not raw:
+        return {"texto_ui": "", "texto_voz": "", "nivel": "info", "auto_arm": False, "login_user": None, "metodo": ""}
+
+    norm = _normalizar_texto_auth(raw)
+    norm_clean = re.sub(r"^(?:(?:oye|hola|hey)\s+)?(?:beta|veta)\s+", "", norm).strip()
+    modo = str(jcfg.get("login_beta_modo") or "hibrido").strip().lower()
+    _, req_voz_modo = _MODOS_LOGIN_BETA_INFO.get(modo, _MODOS_LOGIN_BETA_INFO["hibrido"])
+
+    ahora = time.time()
+    flow = st.session_state.get("beta_login_flow")
+    if isinstance(flow, dict) and ahora > float(flow.get("expira_ts") or 0.0):
+        st.session_state.pop("beta_login_flow", None)
+        flow = None
+
+    es_cancelar = bool(
+        re.search(r"\b(?:cancelar|cancela|anular|anula|olvidalo|detener|salir|abortar|no\s+entrar)\b", norm_clean)
+        or norm_clean in ("no", "cancel")
+    )
+
+    def _iniciar_verificacion_para(u_obj: dict) -> dict:
+        st.session_state["beta_login_flow"] = {
+            "step": "verificar",
+            "user": u_obj,
+            "expira_ts": time.time() + 75.0,
+            "intentos": 0,
+        }
+        nom_u = str(u_obj.get("name") or u_obj.get("username") or "").strip()
+        if modo == "rfid":
+            ui_m = f"💳 Cuenta seleccionada: **{nom_u}** (`@{u_obj['username']}`). Acerca tu **token RFID** al lector USB para entrar (o di *«cancelar»*)."
+        elif modo == "pin":
+            ui_m = f"🔢 Cuenta seleccionada: **{nom_u}** (`@{u_obj['username']}`). Di o escribe tu **PIN / contraseña** para ingresar (o di *«cancelar»*)."
+        elif modo == "rfid_pin":
+            ui_m = f"🔐 Cuenta seleccionada: **{nom_u}** (`@{u_obj['username']}`). Acerca tu **token RFID** o indica tu **PIN / contraseña** para entrar."
+        else:
+            ui_m = f"🔀 Cuenta seleccionada: **{nom_u}** (`@{u_obj['username']}`). Acerca tu **token RFID**, dime tu **PIN / contraseña** o la **palabra de autorización**."
+        return {
+            "texto_ui": ui_m,
+            "texto_voz": f"Hola {nom_u}. Para iniciar sesión, {req_voz_modo}.",
+            "nivel": "info",
+            "auto_arm": (modo != "rfid"),
+            "login_user": None,
+            "metodo": "",
+        }
+
+    # --- FLUJO ACTIVO: PASO DE VERIFICACIÓN ---
+    if isinstance(flow, dict) and flow.get("step") == "verificar":
+        if es_cancelar:
+            st.session_state.pop("beta_login_flow", None)
+            return {
+                "texto_ui": "✖️ Inicio de sesión con BETA cancelado.",
+                "texto_voz": "Inicio de sesión cancelado.",
+                "nivel": "info",
+                "auto_arm": False,
+                "login_user": None,
+                "metodo": "",
+            }
+
+        if re.search(r"\b(?:cambiar\s+usuario|otro\s+usuario|(?:iniciar|inicia)\s+sesion\s+(?:como|con))\b", norm_clean):
+            u_new, amb_n, had_c = _resolver_usuario_login_beta_por_texto(norm_clean, db, cfg, jcfg)
+            if u_new:
+                return _iniciar_verificacion_para(u_new)
+            st.session_state["beta_login_flow"] = {"step": "usuario", "expira_ts": ahora + 60.0, "intentos": 0}
+            return {
+                "texto_ui": "Indica el nombre o usuario autorizado con el que deseas iniciar sesión.",
+                "texto_voz": "¿Con qué usuario autorizado deseas iniciar sesión?",
+                "nivel": "info",
+                "auto_arm": True,
+                "login_user": None,
+                "metodo": "",
+            }
+
+        target_u = flow.get("user") or {}
+        if modo == "rfid":
+            flow["expira_ts"] = ahora + 75.0
+            st.session_state["beta_login_flow"] = flow
+            return {
+                "texto_ui": f"💳 Modo **Solo Token RFID** activo. Acerca el token RFID de **{target_u.get('name', '')}** al lector USB o di *«cancelar»*.",
+                "texto_voz": "Acerca tu token RFID al lector para completar el acceso, o di cancelar.",
+                "nivel": "warn",
+                "auto_arm": False,
+                "login_user": None,
+                "metodo": "",
+            }
+
+        ok_v, met_v = _validar_credencial_login_beta(raw, target_u, db, jcfg)
+        if ok_v:
+            st.session_state.pop("beta_login_flow", None)
+            return {
+                "texto_ui": f"✅ Acceso autorizado ({met_v}) para **{target_u.get('name', '')}**.",
+                "texto_voz": "",
+                "nivel": "ok",
+                "auto_arm": False,
+                "login_user": target_u,
+                "metodo": met_v,
+            }
+
+        intentos = int(flow.get("intentos") or 0) + 1
+        if intentos >= 3:
+            st.session_state.pop("beta_login_flow", None)
+            return {
+                "texto_ui": "🔒 Verificación rechazada tras **3 intentos fallidos**. Solicitud cancelada por seguridad.",
+                "texto_voz": "Verificación incorrecta. Se canceló el intento de acceso por seguridad.",
+                "nivel": "err",
+                "auto_arm": False,
+                "login_user": None,
+                "metodo": "",
+            }
+
+        flow["intentos"] = intentos
+        flow["expira_ts"] = ahora + 75.0
+        st.session_state["beta_login_flow"] = flow
+        rest = 3 - intentos
+        return {
+            "texto_ui": f"⚠️ Credencial incorrecta (quedan **{rest} intento(s)**). Intenta de nuevo o di *«cancelar»*.",
+            "texto_voz": f"Credencial incorrecta. Te quedan {rest} intentos, o di cancelar.",
+            "nivel": "warn",
+            "auto_arm": True,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    # --- FLUJO ACTIVO: ESPERANDO NOMBRE DE USUARIO ---
+    if isinstance(flow, dict) and flow.get("step") == "usuario":
+        if es_cancelar:
+            st.session_state.pop("beta_login_flow", None)
+            return {
+                "texto_ui": "✖️ Inicio de sesión con BETA cancelado.",
+                "texto_voz": "Inicio de sesión cancelado.",
+                "nivel": "info",
+                "auto_arm": False,
+                "login_user": None,
+                "metodo": "",
+            }
+        u_hit, es_amb, had_c = _resolver_usuario_login_beta_por_texto(norm_clean, db, cfg, jcfg)
+        if u_hit:
+            return _iniciar_verificacion_para(u_hit)
+        if es_amb:
+            flow["expira_ts"] = ahora + 60.0
+            st.session_state["beta_login_flow"] = flow
+            return {
+                "texto_ui": "⚠️ Encontré más de una cuenta coincidente. Indica tu **nombre completo** o tu **usuario exacto** (ej. `C.Lopez`).",
+                "texto_voz": "Hay más de una coincidencia. Dime tu nombre completo o tu usuario exacto.",
+                "nivel": "warn",
+                "auto_arm": True,
+                "login_user": None,
+                "metodo": "",
+            }
+        st.session_state.pop("beta_login_flow", None)
+        return {
+            "texto_ui": "🔒 Esa cuenta no está autorizada para iniciar sesión con BETA o no se reconoció. Usa el formulario de acceso tradicional.",
+            "texto_voz": "Esa cuenta no está autorizada para iniciar sesión con Beta. Usa el formulario de la derecha.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    # --- SIN FLUJO ACTIVO: DETECTAR INTENCIÓN DE ACCESO ---
+    quiere_login = bool(re.search(
+        r"\b(?:iniciar|inicia|iniciame|abrir|abre|entrar|entra|ingresar|ingresa|acceder|accede|acceso|conectar|conectame|conectarme|login|sesion|soy)\b",
+        norm_clean,
+    ))
+    u_direct, amb_direct, had_cand = _resolver_usuario_login_beta_por_texto(norm_clean, db, cfg, jcfg)
+
+    if quiere_login or (u_direct is not None and len(norm_clean.split()) <= 4):
+        if u_direct:
+            return _iniciar_verificacion_para(u_direct)
+        if amb_direct:
+            st.session_state["beta_login_flow"] = {"step": "usuario", "expira_ts": ahora + 60.0, "intentos": 0}
+            return {
+                "texto_ui": "⚠️ Varias cuentas coinciden con ese nombre. Indica tu **nombre completo** o tu **usuario**.",
+                "texto_voz": "Varias cuentas coinciden. Dime tu nombre completo o tu usuario.",
+                "nivel": "warn",
+                "auto_arm": True,
+                "login_user": None,
+                "metodo": "",
+            }
+        if not had_cand:
+            st.session_state["beta_login_flow"] = {"step": "usuario", "expira_ts": ahora + 60.0, "intentos": 0}
+            return {
+                "texto_ui": "💠 **Modo Acceso BETA:** ¿Con qué usuario autorizado deseas iniciar sesión?",
+                "texto_voz": "Con gusto. ¿Con qué usuario autorizado deseas iniciar sesión?",
+                "nivel": "info",
+                "auto_arm": True,
+                "login_user": None,
+                "metodo": "",
+            }
+        return {
+            "texto_ui": "🔒 Esa cuenta no tiene permiso para iniciar sesión con BETA o no fue reconocida. Ingresa con tus credenciales en el formulario.",
+            "texto_voz": "Esa cuenta no tiene permiso para iniciar sesión con Beta. Ingresa usando el formulario.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    if re.search(r"\b(?:hola|buenos\s+dias|buenas\s+tardes|buenas\s+noches|hey|saludos)\b", norm_clean):
+        return {
+            "texto_ui": "👋 Hola, soy **BETA** en modo de acceso. Di *«Beta, inicia sesión como [tu usuario]»* o acerca tu token RFID.",
+            "texto_voz": "Hola, soy Beta en modo de acceso. Dime inicia sesión seguido de tu usuario autorizado, o acerca tu token RFID.",
+            "nivel": "info",
+            "auto_arm": True,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    return {
+        "texto_ui": "🔒 **Modo Acceso:** inicia sesión primero diciendo *«Beta, inicia sesión como [tu usuario]»*, pasando tu token RFID o usando el formulario.",
+        "texto_voz": "Estoy en modo de acceso. Inicia sesión primero indicando tu usuario autorizado o pasando tu token RFID.",
+        "nivel": "warn",
+        "auto_arm": False,
+        "login_user": None,
+        "metodo": "",
+    }
+
+
+def _procesar_rfid_login_beta(uid_raw: str, db, cfg: dict, jcfg: dict) -> dict:
+    """Valida una lectura RFID USB en la pantalla de Inicio de Sesión (acceso directo o 2° paso)."""
+    modo = str(jcfg.get("login_beta_modo") or "hibrido").strip().lower()
+    if modo not in ("hibrido", "rfid_pin", "rfid"):
+        return {
+            "texto_ui": "🔒 El acceso por **Token RFID** no está habilitado en el método actual. Ingresa con PIN o contraseña.",
+            "texto_voz": "El acceso por token RFID no está habilitado. Usa tu PIN o contraseña.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    u_rfid, tec_rfid = db.buscar_usuario_login_beta_por_rfid(uid_raw, cfg=cfg)
+    flow = st.session_state.get("beta_login_flow")
+    if isinstance(flow, dict) and time.time() > float(flow.get("expira_ts") or 0.0):
+        st.session_state.pop("beta_login_flow", None)
+        flow = None
+
+    if not tec_rfid:
+        return {
+            "texto_ui": "⚠️ Token RFID no reconocido en el sistema. Solicita al Administrador vincular tu llavero.",
+            "texto_voz": "Token RFID no reconocido en el sistema.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    if not u_rfid:
+        return {
+            "texto_ui": f"⚠️ El token de **{tec_rfid.get('nombre', '')}** no tiene un **Usuario del Portal** vinculado en Control de Personal.",
+            "texto_voz": "Tu token no tiene una cuenta de portal vinculada. Pide al administrador vincularla en Control de Personal.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    if not db.usuario_autorizado_login_beta(u_rfid, cfg=cfg, jcfg=jcfg):
+        return {
+            "texto_ui": f"🔒 La cuenta **`@{u_rfid['username']}`** no tiene permiso habilitado para iniciar sesión con BETA. Ingresa por el formulario.",
+            "texto_voz": "Tu cuenta no tiene permiso para iniciar sesión con Beta. Ingresa por el formulario tradicional.",
+            "nivel": "warn",
+            "auto_arm": False,
+            "login_user": None,
+            "metodo": "",
+        }
+
+    if isinstance(flow, dict) and flow.get("step") == "verificar":
+        target_u = flow.get("user") or {}
+        if str(target_u.get("username") or "").strip().lower() != str(u_rfid.get("username") or "").strip().lower():
+            return {
+                "texto_ui": (
+                    f"⚠️ Ese token pertenece a **{u_rfid.get('name', '')}**, pero estoy verificando el acceso de "
+                    f"**{target_u.get('name', '')}**. Acerca el token correcto o pulsa Cancelar."
+                ),
+                "texto_voz": "Ese token no corresponde a la cuenta solicitada. Acerca el token correcto o di cancelar.",
+                "nivel": "warn",
+                "auto_arm": False,
+                "login_user": None,
+                "metodo": "",
+            }
+
+    st.session_state.pop("beta_login_flow", None)
+    return {
+        "texto_ui": f"✅ Token RFID verificado para **{u_rfid.get('name', '')}**. Abriendo portal...",
+        "texto_voz": "",
+        "nivel": "ok",
+        "auto_arm": False,
+        "login_user": u_rfid,
+        "metodo": "Token RFID",
+    }
+
+
+def render_beta_login_assistant(db, cfg: dict, on_login_success) -> None:
+    """
+    Renderiza el asistente BETA en modo de acceso seguro dentro de la pantalla de Inicio de Sesión:
+      - Escucha activa ("Beta, inicia sesión como ...") + clic en esfera para activar micrófono en 1 gesto.
+      - Modo Híbrido configurable desde Panel Admin: Token RFID USB sin clic, PIN/Contraseña o Palabra de Autorización.
+      - Restringido estrictamente a las cuentas autorizadas en `login_beta_usuarios` que tengan permiso de uso de BETA.
+      - Cero acceso a datos operativos de planta antes de completar la autenticación.
+    """
+    import modulo_asistencia_extras as _mae
+
+    jcfg = db.get_beta_config(cfg)
+    activo_login = bool(jcfg.get("login_beta_activo", True))
+
+    if not activo_login:
+        _inject_beta_wake_word_js(False, jcfg=jcfg)
+        _mae._inject_rfid_global_listener_js(False)
+        _lgt_sp_off = st.session_state.pop("auth_logout_speak_pending", None)
+        if _lgt_sp_off and _lgt_sp_off.get("texto"):
+            reproducir_voz_beta_js(_lgt_sp_off["texto"], _lgt_sp_off["nonce"], con_chime=True, jcfg=jcfg)
+        return
+
+    modo = str(jcfg.get("login_beta_modo") or "hibrido").strip().lower()
+    rfid_habilitado = modo in ("hibrido", "rfid_pin", "rfid")
+    modo_badge, _ = _MODOS_LOGIN_BETA_INFO.get(modo, _MODOS_LOGIN_BETA_INFO["hibrido"])
+
+    st.markdown("""
+    <style>
+        .st-key-beta_global_wake_bridge,
+        .st-key-rfid_global_bridge {
+            position: fixed !important;
+            left: -9999px !important;
+            top: 0px !important;
+            width: 40px !important;
+            height: 24px !important;
+            opacity: 0.001 !important;
+            overflow: hidden !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    raw_wake_login = st.text_input("beta_wake_bridge", key="beta_global_wake_bridge", label_visibility="collapsed")
+    if rfid_habilitado:
+        raw_rfid_login = st.text_input("rfid_global_bridge", key="rfid_global_bridge", label_visibility="collapsed")
+    else:
+        raw_rfid_login = ""
+
+    st.session_state["beta_wake_word_lbl"] = str(jcfg.get("wake_word") or "Beta").strip() or "Beta"
+    _inject_beta_wake_word_js(True, jcfg=jcfg)
+
+    flow_cur = st.session_state.get("beta_login_flow")
+    if isinstance(flow_cur, dict) and time.time() > float(flow_cur.get("expira_ts") or 0.0):
+        st.session_state.pop("beta_login_flow", None)
+        flow_cur = None
+
+    if rfid_habilitado:
+        await_rfid = isinstance(flow_cur, dict) and flow_cur.get("step") == "verificar"
+        await_lbl = (
+            f"💳 Pasa token RFID de {(flow_cur.get('user') or {}).get('name', '')}"
+            if await_rfid else "💳 RFID Acceso Listo"
+        )
+        _mae._inject_rfid_global_listener_js(True, awaiting_token=await_rfid, awaiting_label=await_lbl)
+    else:
+        _mae._inject_rfid_global_listener_js(False)
+
+    def _aplicar_res_login(res_l: dict, nonce_tag: str) -> None:
+        if not res_l:
+            return
+        if res_l.get("login_user"):
+            st.session_state.pop("beta_login_ui_feedback", None)
+            st.session_state.pop("beta_login_ui_speak", None)
+            on_login_success(res_l["login_user"])
+            return
+        if res_l.get("texto_ui"):
+            st.session_state["beta_login_ui_feedback"] = {
+                "texto": res_l["texto_ui"],
+                "nivel": res_l.get("nivel", "info"),
+            }
+        if res_l.get("texto_voz"):
+            st.session_state["beta_login_ui_speak"] = {
+                "texto": res_l["texto_voz"],
+                "nonce": f"blg_{nonce_tag}_{datetime.now().strftime('%H%M%S%f')}",
+                "auto_arm": bool(res_l.get("auto_arm", False)),
+            }
+
+    if rfid_habilitado and raw_rfid_login and "||" in raw_rfid_login:
+        sig_rf, uid_rf = raw_rfid_login.split("||", 1)
+        uid_rf = uid_rf.strip()
+        if sig_rf and uid_rf and sig_rf != st.session_state.get("rfid_last_global_sig"):
+            st.session_state["rfid_last_global_sig"] = sig_rf
+            res_rf = _procesar_rfid_login_beta(uid_rf, db, cfg, jcfg)
+            _aplicar_res_login(res_rf, f"rf_{sig_rf}")
+            st.rerun()
+
+    if raw_wake_login and "||" in raw_wake_login:
+        sig_w, cmd_w = raw_wake_login.split("||", 1)
+        cmd_w = cmd_w.strip()
+        if sig_w and cmd_w and sig_w != st.session_state.get("beta_last_wake_sig"):
+            st.session_state["beta_last_wake_sig"] = sig_w
+            if not _es_eco_propio_beta(cmd_w):
+                res_w = _procesar_comando_login_beta(cmd_w, db, cfg, jcfg)
+                _aplicar_res_login(res_w, f"wk_{sig_w}")
+                st.rerun()
+
+    _lgt_sp = st.session_state.pop("auth_logout_speak_pending", None)
+    _lg_sp = st.session_state.pop("beta_login_ui_speak", None)
+    if _lg_sp and _lg_sp.get("texto"):
+        reproducir_voz_beta_js(
+            _lg_sp["texto"],
+            _lg_sp["nonce"],
+            con_chime=True,
+            jcfg=jcfg,
+            forzar_completo=True,
+            auto_arm_after=bool(_lg_sp.get("auto_arm", False)),
+        )
+    elif _lgt_sp and _lgt_sp.get("texto"):
+        reproducir_voz_beta_js(_lgt_sp["texto"], _lgt_sp["nonce"], con_chime=True, jcfg=jcfg)
+
+    wake_lbl = html.escape(str(jcfg.get("wake_word") or "Beta"))
+    badge_esc = html.escape(modo_badge)
+    hint_line = (
+        f"Haz clic aquí o di «{wake_lbl}, inicia sesión como [tu usuario]»"
+        + (" • o acerca tu token RFID" if rfid_habilitado else "")
+    )
+    hint_esc = html.escape(hint_line)
+
+    mini_hud_html = f"""<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{ width: 100%; height: 100%; background: transparent; font-family: 'Inter', 'Segoe UI', system-ui, sans-serif; overflow: hidden; }}
+  .b-login-card {{
+    width: 100%; height: 100%;
+    background: linear-gradient(135deg, #071429 0%, #0d2749 60%, #083d63 100%);
+    border: 1.5px solid rgba(56, 189, 248, 0.55);
+    border-radius: 15px;
+    padding: 12px 16px;
+    display: flex; align-items: center; gap: 14px;
+    color: #f8fafc;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(2, 132, 199, 0.22);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    user-select: none;
+  }}
+  .b-login-card:hover {{
+    border-color: #7dd3fc;
+    box-shadow: 0 8px 28px rgba(56, 189, 248, 0.36);
+  }}
+  .orb-wrap {{
+    position: relative; width: 54px; height: 54px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+  }}
+  .ring-o {{
+    position: absolute; inset: 0; border-radius: 50%;
+    border: 2px dashed #38bdf8;
+    animation: spin 12s linear infinite;
+  }}
+  .ring-i {{
+    position: absolute; inset: 6px; border-radius: 50%;
+    border: 2px solid transparent; border-top-color: #7dd3fc; border-right-color: #38bdf8;
+    animation: spinRev 5s linear infinite;
+  }}
+  .core {{
+    width: 24px; height: 24px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #e0f2fe, #38bdf8 55%, #0369a1);
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.9);
+  }}
+  @keyframes spin {{ from {{ transform: rotate(0deg); }} to {{ transform: rotate(360deg); }} }}
+  @keyframes spinRev {{ from {{ transform: rotate(360deg); }} to {{ transform: rotate(0deg); }} }}
+  .info {{ min-width: 0; flex: 1; }}
+  .top-line {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .title {{ font-family: 'JetBrains Mono', Consolas, monospace; font-size: 13.5px; font-weight: 900; letter-spacing: 2px; color: #ffffff; }}
+  .badge {{
+    font-family: 'JetBrains Mono', Consolas, monospace; font-size: 9.5px; font-weight: 800;
+    padding: 2px 8px; border-radius: 999px; background: rgba(2, 12, 27, 0.72);
+    border: 1px solid rgba(56, 189, 248, 0.55); color: #bae6fd;
+  }}
+  .status {{ font-family: 'JetBrains Mono', Consolas, monospace; font-size: 10.5px; font-weight: 800; color: #38bdf8; margin-top: 4px; }}
+  .hint {{ font-size: 11.5px; color: #cbd5e1; margin-top: 2px; line-height: 1.3; }}
+  .mic-cta {{
+    flex-shrink: 0; font-family: 'JetBrains Mono', Consolas, monospace;
+    font-size: 10.5px; font-weight: 800; color: #ffffff;
+    background: linear-gradient(135deg, #0284c7, #0ea5e9);
+    border: 1px solid #7dd3fc; border-radius: 999px;
+    padding: 7px 12px; white-space: nowrap;
+  }}
+</style>
+</head>
+<body>
+<div class="b-login-card" id="betaLoginBtn" title="Haz clic para activar el micrófono y hablar con BETA">
+  <div class="orb-wrap">
+    <div class="ring-o" id="ringO"></div>
+    <div class="ring-i" id="ringI"></div>
+    <div class="core" id="coreEl"></div>
+  </div>
+  <div class="info">
+    <div class="top-line">
+      <span class="title">B.E.T.A • ACCESO</span>
+      <span class="badge">{badge_esc}</span>
+    </div>
+    <div class="status" id="stTxt">● LISTO PARA INICIO DE SESIÓN</div>
+    <div class="hint">{hint_esc}</div>
+  </div>
+  <div class="mic-cta" id="ctaTxt">🎙️ Hablar</div>
+</div>
+<script>
+(function() {{
+  var W = window.parent || window;
+  var card = document.getElementById("betaLoginBtn");
+  var stTxt = document.getElementById("stTxt");
+  var ctaTxt = document.getElementById("ctaTxt");
+  var coreEl = document.getElementById("coreEl");
+  var ringO = document.getElementById("ringO");
+
+  card.onclick = function() {{
+    try {{
+      if (W.__ecBetaEngine && W.__ecBetaEngine.triggerMicClick) {{
+        W.__ecBetaEngine.triggerMicClick();
+      }}
+    }} catch (e) {{}}
+  }};
+
+  setInterval(function() {{
+    try {{
+      var E = W.__ecBetaEngine;
+      if (!E || !E.getVisualState) return;
+      var s = E.getVisualState();
+      var col = "#38bdf8";
+      var lbl = "● LISTO • DI «{wake_lbl}, INICIA SESIÓN...»";
+      var btn = "🎙️ Hablar";
+      if (s.mode === "armed") {{ col = "#22c55e"; lbl = "● ESCUCHANDO TU VOZ..."; btn = "🟢 Oyendo"; }}
+      else if (s.mode === "thinking") {{ col = "#f59e0b"; lbl = "● VERIFICANDO ACCESO..."; btn = "⏳ ..."; }}
+      else if (s.mode === "speaking") {{ col = "#38bdf8"; lbl = "● BETA HABLANDO (CLIC PARA SILENCIAR)"; btn = "🔊 Voz"; }}
+      stTxt.style.color = col;
+      stTxt.textContent = lbl;
+      ctaTxt.textContent = btn;
+      ringO.style.borderColor = col;
+      coreEl.style.boxShadow = "0 0 18px " + col;
+    }} catch (e2) {{}}
+  }}, 220);
+}})();
+</script>
+</body>
+</html>"""
+
+    st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+    components.html(mini_hud_html, height=106, scrolling=False)
+
+    fb = st.session_state.get("beta_login_ui_feedback")
+    if isinstance(fb, dict) and fb.get("texto"):
+        niv = fb.get("nivel", "info")
+        if niv == "ok":
+            st.success(fb["texto"])
+        elif niv == "err":
+            st.error(fb["texto"])
+        elif niv == "warn":
+            st.warning(fb["texto"])
+        else:
+            st.info(fb["texto"])
+
+    flow_cur = st.session_state.get("beta_login_flow")
+    if isinstance(flow_cur, dict) and flow_cur.get("step") == "verificar":
+        tu = flow_cur.get("user") or {}
+        if modo != "rfid":
+            with st.form("form_beta_login_verify", clear_on_submit=True):
+                sec_lbl = (
+                    "PIN / Contraseña o Palabra de Autorización (privado)"
+                    if modo == "hibrido" else
+                    "PIN / Contraseña de la cuenta (privado)"
+                )
+                sec_in = st.text_input(
+                    f"🔐 Verificación para {tu.get('name', tu.get('username', ''))} — {sec_lbl}",
+                    type="password",
+                    placeholder="Dicta por voz, pasa tu token RFID o escríbelo aquí...",
+                    key="beta_login_secret_inp",
+                )
+                vc1, vc2 = st.columns([1.6, 0.9])
+                sub_v = vc1.form_submit_button("✅ Verificar y Entrar", type="primary", use_container_width=True)
+                can_v = vc2.form_submit_button("✖️ Cancelar", use_container_width=True)
+                if can_v:
+                    st.session_state.pop("beta_login_flow", None)
+                    st.session_state["beta_login_ui_feedback"] = {"texto": "✖️ Inicio de sesión con BETA cancelado.", "nivel": "info"}
+                    st.rerun()
+                if sub_v and sec_in.strip():
+                    res_v = _procesar_comando_login_beta(sec_in.strip(), db, cfg, jcfg)
+                    _aplicar_res_login(res_v, "form_v")
+                    st.rerun()
+        else:
+            if st.button("✖️ Cancelar espera de Token RFID", use_container_width=True, key="btn_beta_login_cancel_rfid"):
+                st.session_state.pop("beta_login_flow", None)
+                st.session_state["beta_login_ui_feedback"] = {"texto": "✖️ Inicio de sesión con BETA cancelado.", "nivel": "info"}
+                st.rerun()
+    else:
+        with st.form("form_beta_login_cmd", clear_on_submit=True):
+            lc1, lc2 = st.columns([2.4, 0.95], vertical_alignment="bottom")
+            txt_cmd = lc1.text_input(
+                "💬 Comando rápido a BETA (opcional si no usas micrófono)",
+                placeholder="Ej. Inicia sesión como Administrador...",
+                key="beta_login_cmd_txt",
+            )
+            sub_l = lc2.form_submit_button("💠 Enviar", use_container_width=True)
+            if sub_l and txt_cmd.strip():
+                res_t = _procesar_comando_login_beta(txt_cmd.strip(), db, cfg, jcfg)
+                _aplicar_res_login(res_t, "form_t")
                 st.rerun()

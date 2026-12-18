@@ -13388,6 +13388,10 @@ DEFAULT_BETA_CONFIG = {
     "cerrar_sesion_voz_activo": True,
     "cerrar_sesion_modo": "palabra",
     "cerrar_sesion_palabra": "Código Azul",
+    "login_beta_activo": True,
+    "login_beta_modo": "hibrido",
+    "login_beta_usuarios": ["admin"],
+    "login_beta_palabra": "Acceso Planta",
 }
 
 
@@ -13432,7 +13436,138 @@ def get_beta_config(cfg=None):
     out["cerrar_sesion_modo"] = modo_cs
     pal_cs = str(out.get("cerrar_sesion_palabra") or "").strip()[:60]
     out["cerrar_sesion_palabra"] = pal_cs if len(pal_cs) >= 2 else "Código Azul"
+    out["login_beta_activo"] = bool(out.get("login_beta_activo", True))
+    modo_lb = str(out.get("login_beta_modo") or "hibrido").strip().lower()
+    if modo_lb not in ("hibrido", "rfid_pin", "pin", "rfid"):
+        modo_lb = "hibrido"
+    out["login_beta_modo"] = modo_lb
+    raw_lbu = out.get("login_beta_usuarios")
+    if not isinstance(raw_lbu, list):
+        raw_lbu = list(DEFAULT_BETA_CONFIG["login_beta_usuarios"])
+    lbu_clean = []
+    seen_lbu = set()
+    for u_lb in raw_lbu:
+        us_lb = str(u_lb or "").strip().lstrip("@")
+        if us_lb and us_lb.lower() not in seen_lbu:
+            seen_lbu.add(us_lb.lower())
+            lbu_clean.append(us_lb)
+    out["login_beta_usuarios"] = lbu_clean
+    pal_lb = str(out.get("login_beta_palabra") or "").strip()[:60]
+    out["login_beta_palabra"] = pal_lb if len(pal_lb) >= 2 else "Acceso Planta"
     return out
+
+
+def get_user_by_username(username):
+    """Retorna el diccionario normalizado de un usuario por username (sin contraseña) o None."""
+    u_q = str(username or "").strip().lstrip("@")
+    if not u_q:
+        return None
+    conn, db_type = get_connection()
+    c = conn.cursor()
+    _ensure_users_cols(conn, c, db_type)
+    ph = _ph(db_type)
+    c.execute(
+        f"SELECT username, name, departamento, role, COALESCE(codigo_empleado, '') FROM users WHERE LOWER(username) = LOWER({ph}) LIMIT 1",
+        (u_q,),
+    )
+    row = c.fetchone()
+    if not row:
+        conn.close()
+        return None
+    cod_emp = _resolver_codigo_empleado_usuario(c, db_type, row[0], row[4])
+    conn.close()
+    return {
+        "username": row[0],
+        "name": row[1],
+        "departamento": row[2],
+        "role": _normalizar_role(row[0], row[3]),
+        "codigo_empleado": cod_emp,
+    }
+
+
+def usuario_autorizado_login_beta(user_or_username, cfg=None, jcfg=None):
+    """
+    Verifica si una cuenta tiene permiso efectivo para iniciar sesión mediante BETA:
+      1. El acceso asistido por BETA debe estar habilitado (`login_beta_activo`).
+      2. La cuenta debe estar en la lista blanca `login_beta_usuarios`.
+      3. La cuenta debe tener permiso de uso de BETA según su rol/departamento y Control de Módulos.
+    """
+    if cfg is None:
+        cfg = get_config()
+    jc = jcfg if isinstance(jcfg, dict) else get_beta_config(cfg)
+    if not jc.get("login_beta_activo", True):
+        return False
+
+    if isinstance(user_or_username, dict):
+        u_obj = user_or_username
+    else:
+        u_obj = get_user_by_username(str(user_or_username or ""))
+    if not isinstance(u_obj, dict) or not u_obj.get("username"):
+        return False
+
+    uname_l = str(u_obj.get("username") or "").strip().lower()
+    permitidos = {str(x or "").strip().lstrip("@").lower() for x in (jc.get("login_beta_usuarios") or [])}
+    if uname_l not in permitidos:
+        return False
+
+    role_u = _normalizar_role(u_obj.get("username"), u_obj.get("role"))
+    if role_u == "superadmin":
+        return True
+
+    # Validar permiso de BETA en Control de Módulos (permisos_portal)
+    perm_raw = cfg.get("permisos_portal") if isinstance(cfg, dict) else {}
+    tabs_raw = (perm_raw or {}).get("tabs") if isinstance(perm_raw, dict) else {}
+    grp_u = "mantenimiento" if str(u_obj.get("departamento") or "").strip().lower() == "mantenimiento" else "otros"
+    if isinstance(tabs_raw, dict) and "💠 BETA" in tabs_raw:
+        tab_beta = tabs_raw.get("💠 BETA")
+        if isinstance(tab_beta, dict):
+            if not bool(tab_beta.get(grp_u, True)):
+                return False
+        elif tab_beta is False:
+            return False
+
+    # Validar permiso de departamento dentro de beta_cfg
+    if role_u == "admin_interno":
+        return True
+    deptos_hab = jc.get("deptos_habilitados") or ["TODOS"]
+    if "TODOS" in deptos_hab:
+        return True
+    d_u = str(u_obj.get("departamento") or "").strip().lower()
+    return any(str(x or "").strip().lower() == d_u for x in deptos_hab)
+
+
+def buscar_usuario_login_beta_por_rfid(codigo_rfid, cfg=None):
+    """
+    A partir de un UID RFID leído en la pantalla de acceso, resuelve el técnico activo
+    y su cuenta de portal vinculada (priorizando `usuario_vinculado`, luego `codigo_empleado`
+    y finalmente coincidencia exacta de nombre).
+    Retorna `(user_dict_o_None, tecnico_dict_o_None)`.
+    """
+    tec = buscar_tecnico_por_rfid(codigo_rfid)
+    if not tec:
+        return None, None
+
+    u_vinc = str(tec.get("usuario_vinculado") or "").strip()
+    if u_vinc:
+        u_obj = get_user_by_username(u_vinc)
+        if u_obj:
+            return u_obj, tec
+
+    users_all = get_all_users()
+    cod_t = str(tec.get("codigo_empleado") or "").strip().lower()
+    if cod_t:
+        for u in users_all:
+            if str(u.get("codigo_empleado") or "").strip().lower() == cod_t:
+                return u, tec
+
+    nom_t_n, nom_t_c = _norm_identidad_fichaje(tec.get("nombre"))
+    if nom_t_n:
+        for u in users_all:
+            un_n, un_c = _norm_identidad_fichaje(u.get("name"))
+            if (un_n and un_n == nom_t_n) or (un_c and un_c == nom_t_c):
+                return u, tec
+
+    return None, tec
 
 
 def save_beta_config(j_cfg):
@@ -14437,20 +14572,31 @@ def _norm_uid_rfid(codigo_rfid):
     return exact, compact, sin_ceros
 
 
-def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
+def evaluar_autorizacion_fichaje(user, cfg=None, modo_taller_on=False):
     """
-    Determina si la sesión actualmente abierta está autorizada como estación de fichaje
-    (evitando fichajes remotos desde casa o dispositivos no autorizados).
-    Soporta coincidencia flexible por username o nombre visible (sin tildes/espacios/mayúsculas)
-    y autoriza automáticamente cuentas configuradas con Modo Pantalla Taller en Sesiones/Taller.
+    Evalúa en detalle si la sesión actual está autorizada como estación de fichaje RFID/PIN.
+    - Si el Administrador Principal (@admin / superadmin) fue añadido explícitamente a
+      `usuarios_autorizados`, queda autorizado aunque el menú lateral esté visible
+      (sin bloquearse por `requerir_modo_taller`).
+    - Retorna: {'autorizado': bool, 'motivo': str, 'cuenta_en_lista': bool, 'falta_modo_taller': bool}
     """
     if cfg is None:
         cfg = get_config()
     fcfg = get_fichaje_config(cfg)
     if not fcfg["habilitado"]:
-        return False
+        return {
+            "autorizado": False,
+            "motivo": "deshabilitado",
+            "cuenta_en_lista": False,
+            "falta_modo_taller": False,
+        }
     if not isinstance(user, dict):
-        return False
+        return {
+            "autorizado": False,
+            "motivo": "sin_usuario",
+            "cuenta_en_lista": False,
+            "falta_modo_taller": False,
+        }
 
     cands_norm = set()
     cands_compact = set()
@@ -14461,7 +14607,12 @@ def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
         if c_v:
             cands_compact.add(c_v)
     if not cands_norm:
-        return False
+        return {
+            "autorizado": False,
+            "motivo": "sin_usuario",
+            "cuenta_en_lista": False,
+            "falta_modo_taller": False,
+        }
 
     permitidos_norm = set()
     permitidos_compact = set()
@@ -14486,12 +14637,45 @@ def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
     except Exception:
         pass
 
-    autorizado = bool((cands_norm & permitidos_norm) or (cands_compact & permitidos_compact))
-    if not autorizado:
-        return False
-    if fcfg["requerir_modo_taller"] and not modo_taller_on:
-        return False
-    return True
+    cuenta_en_lista = bool((cands_norm & permitidos_norm) or (cands_compact & permitidos_compact))
+    if not cuenta_en_lista:
+        return {
+            "autorizado": False,
+            "motivo": "no_en_lista",
+            "cuenta_en_lista": False,
+            "falta_modo_taller": False,
+        }
+
+    es_superadmin_u = (
+        str(user.get("username") or "").strip().lower() == "admin"
+        or str(user.get("role") or "").strip().lower() == "superadmin"
+    )
+    if fcfg["requerir_modo_taller"] and not modo_taller_on and not es_superadmin_u:
+        return {
+            "autorizado": False,
+            "motivo": "requiere_modo_taller",
+            "cuenta_en_lista": True,
+            "falta_modo_taller": True,
+        }
+
+    return {
+        "autorizado": True,
+        "motivo": "ok",
+        "cuenta_en_lista": True,
+        "falta_modo_taller": False,
+    }
+
+
+def sesion_autorizada_fichaje(user, cfg=None, modo_taller_on=False):
+    """
+    Determina si la sesión actualmente abierta está autorizada como estación de fichaje
+    (evitando fichajes remotos desde casa o dispositivos no autorizados).
+    Soporta coincidencia flexible por username o nombre visible (sin tildes/espacios/mayúsculas),
+    autoriza automáticamente cuentas con Modo Pantalla Taller en Sesiones/Taller, y permite
+    fichaje al Administrador Principal cuando figura en la lista de cuentas autorizadas
+    sin exigir que oculte el menú lateral.
+    """
+    return bool(evaluar_autorizacion_fichaje(user, cfg=cfg, modo_taller_on=modo_taller_on)["autorizado"])
 
 
 def buscar_tecnico_por_rfid(codigo_rfid):
